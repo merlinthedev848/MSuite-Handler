@@ -32,7 +32,7 @@ PBX_TRANSPORT="${PBX_TRANSPORT:-UDP}"
 LICENSE_KEY="${LICENSE_KEY:-MANAGED-STANDARD}"
 GIT_BRANCH="${GIT_BRANCH:-main}"
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-https://nexus.chriskendall.media}"
-MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
+MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-msk_Y5bHTl6j3k1bDMxqvtk_d9uGLpIv77Emxzh1nC4U8VA}"
 NEXUS_REPO="merlinthedev848/MSuite-Handler"
 
 while [[ "$#" -gt 0 ]]; do

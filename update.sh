@@ -23,7 +23,7 @@ if [ -f "${APP_DIR}/.env" ]; then
 fi
 
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-https://nexus.chriskendall.media}"
-MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
+MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-msk_Y5bHTl6j3k1bDMxqvtk_d9uGLpIv77Emxzh1nC4U8VA}"
 
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
