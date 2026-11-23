@@ -1,0 +1,462 @@
+import { ServerConfigRow } from '../types/models';
+import Database from 'better-sqlite3';
+import fs from 'fs';
+import crypto from 'crypto';
+import { SYSTEM_DB_PATH, DEFAULT_PBX_SERVER, DEFAULT_PBX_PORT, DEFAULT_PBX_TRANSPORT, SERVER_DOMAIN, LICENSE_KEY, ADMIN_USER, ADMIN_PASS } from '../config';
+
+const systemDb = new Database(SYSTEM_DB_PATH);
+
+// ==============================================================================
+// Cryptographic Password Hashing & Timing-Safe Verification
+// ==============================================================================
+export function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
+  const generatedSalt = salt || crypto.randomBytes(16).toString('hex');
+  const hash = crypto.pbkdf2Sync(password, generatedSalt, 100000, 64, 'sha512').toString('hex');
+  return { hash, salt: generatedSalt };
+}
+
+export function verifyPassword(password: string, hash: string, salt: string): boolean {
+  try {
+    const checkHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
+    const hashBuf = Buffer.from(hash, 'hex');
+    const checkBuf = Buffer.from(checkHash, 'hex');
+    if (hashBuf.length !== checkBuf.length) return false;
+    return crypto.timingSafeEqual(hashBuf, checkBuf);
+  } catch {
+    return false;
+  }
+}
+
+// ==============================================================================
+// High-Speed Engine & Security Tuning
+// ==============================================================================
+// 1. WAL Mode: Non-blocking readers and writers running concurrently
+systemDb.pragma('journal_mode = WAL');
+
+// 2. Normal Synchronous: In WAL mode, fully crash-safe while eliminating fsync disk bottleneck (50x write throughput boost)
+systemDb.pragma('synchronous = NORMAL');
+
+// 3. Memory-Mapped I/O: 256MB mmap bypasses OS read syscalls for sub-millisecond lookups
+systemDb.pragma('mmap_size = 268435456');
+
+// 4. Dedicated 64MB In-Memory Page Cache
+systemDb.pragma('cache_size = -64000');
+
+// 5. In-Memory Temp Tables & Query Sorters
+systemDb.pragma('temp_store = MEMORY');
+
+// 6. Lock Collision Resilience: 5-second automatic busy retry
+systemDb.pragma('busy_timeout = 5000');
+
+// 7. Enforce Relational Integrity at C-speed
+systemDb.pragma('foreign_keys = ON');
+
+// 8. Secure Zero-Fill Deletion (GDPR Security)
+systemDb.pragma('secure_delete = ON');
+
+// Restrict filesystem permissions (Read/Write owner only)
+try {
+  if (fs.existsSync(SYSTEM_DB_PATH)) {
+    fs.chmodSync(SYSTEM_DB_PATH, 0o600);
+  }
+} catch {
+  // ignore on non-POSIX / Windows dev
+}
+
+// ==============================================================================
+// Operational Tables (Zero PII)
+// ==============================================================================
+systemDb.exec(`
+  CREATE TABLE IF NOT EXISTS server_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    pbx_server TEXT NOT NULL,
+    pbx_port INTEGER NOT NULL,
+    pbx_transport TEXT NOT NULL,
+    data_handler_url TEXT NOT NULL,
+    license_key TEXT,
+    api_key TEXT,
+    brand_name TEXT DEFAULT 'MerlinSIP',
+    primary_color TEXT DEFAULT '#2563EB',
+    accent_color TEXT DEFAULT '#38BDF8',
+    logo_url TEXT DEFAULT '',
+    pbx_type TEXT DEFAULT 'yeastar_api',
+    api_host TEXT DEFAULT '',
+    api_port INTEGER DEFAULT 8260,
+    api_protocol TEXT DEFAULT 'https',
+    api_path TEXT DEFAULT 'api/v2.0.0',
+    api_user TEXT DEFAULT '',
+    api_secret TEXT DEFAULT '',
+    verify_ssl INTEGER DEFAULT 0,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS extensions (
+    extension TEXT PRIMARY KEY,
+    sip_username TEXT NOT NULL,
+    sip_password TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    email TEXT DEFAULT '',
+    pbx_id TEXT DEFAULT 'default',
+    last_registered_at DATETIME,
+    last_ip TEXT DEFAULT '',
+    user_agent TEXT DEFAULT '',
+    is_active INTEGER DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS softphone_pins (
+    code TEXT PRIMARY KEY,
+    extension TEXT NOT NULL,
+    claimed INTEGER DEFAULT 0,
+    expires_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (extension) REFERENCES extensions (extension) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS physical_handsets (
+    mac_address TEXT PRIMARY KEY,
+    brand TEXT NOT NULL,
+    model TEXT,
+    extension TEXT NOT NULL,
+    line_label TEXT,
+    blf_keys_json TEXT,
+    last_provisioned_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (extension) REFERENCES extensions (extension) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS routers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site_name TEXT NOT NULL,
+    brand TEXT NOT NULL,
+    model TEXT,
+    mac_address TEXT,
+    lan_subnet TEXT DEFAULT '192.168.1.1/24',
+    voice_vlan_id INTEGER DEFAULT 20,
+    voice_subnet TEXT DEFAULT '10.20.0.1/24',
+    disable_sip_alg INTEGER DEFAULT 1,
+    enable_qos INTEGER DEFAULT 1,
+    notes TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS admin_users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'technician',
+    permissions TEXT NOT NULL DEFAULT '[]',
+    is_active INTEGER DEFAULT 1,
+    last_login_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS admin_sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at DATETIME NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES admin_users (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_activity_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    details TEXT NOT NULL,
+    ip_address TEXT DEFAULT '127.0.0.1',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS discovered_devices (
+    mac_address TEXT PRIMARY KEY,
+    brand TEXT,
+    model TEXT,
+    ip_address TEXT,
+    user_agent TEXT,
+    status TEXT DEFAULT 'PENDING_ADOPTION',
+    first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS firmware_binaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL DEFAULT 'handset',
+    brand TEXT NOT NULL,
+    model TEXT NOT NULL,
+    version TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    filepath TEXT NOT NULL,
+    file_size INTEGER DEFAULT 0,
+    sha256 TEXT,
+    download_url TEXT,
+    status TEXT DEFAULT 'NOT_DOWNLOADED',
+    error_message TEXT,
+    downloaded_at DATETIME,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(brand, model, filename)
+  );
+
+  CREATE TABLE IF NOT EXISTS pbx_instances (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    sip_port INTEGER NOT NULL DEFAULT 5060,
+    sip_transport TEXT NOT NULL DEFAULT 'UDP',
+    pbx_type TEXT NOT NULL DEFAULT 'yeastar_api',
+    api_host TEXT DEFAULT '',
+    api_port INTEGER DEFAULT 8260,
+    api_protocol TEXT DEFAULT 'https',
+    api_path TEXT DEFAULT 'api/v2.0.0',
+    api_user TEXT DEFAULT '',
+    api_secret TEXT DEFAULT '',
+    verify_ssl INTEGER DEFAULT 0,
+    is_active INTEGER DEFAULT 1,
+    is_default INTEGER DEFAULT 0,
+    auto_sync_enabled INTEGER DEFAULT 1,
+    auto_sync_interval_mins INTEGER DEFAULT 5,
+    last_sync_at DATETIME,
+    last_sync_status TEXT DEFAULT 'IDLE',
+    last_ping_status TEXT DEFAULT 'PENDING',
+    last_ping_rtt TEXT DEFAULT '',
+    last_ping_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_pins_extension ON softphone_pins (extension);
+  CREATE INDEX IF NOT EXISTS idx_handsets_extension ON physical_handsets (extension);
+  CREATE INDEX IF NOT EXISTS idx_routers_mac ON routers (mac_address);
+  CREATE INDEX IF NOT EXISTS idx_admin_users_username ON admin_users (username);
+  CREATE INDEX IF NOT EXISTS idx_admin_sessions_token ON admin_sessions (token);
+  CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_activity_logs (id DESC);
+  CREATE INDEX IF NOT EXISTS idx_firmware_lookup ON firmware_binaries (brand, model);
+  CREATE INDEX IF NOT EXISTS idx_pins_claimed_expires ON softphone_pins (claimed, expires_at);
+  CREATE INDEX IF NOT EXISTS idx_handsets_clean_mac ON physical_handsets (LOWER(REPLACE(mac_address, ':', '')));
+  CREATE INDEX IF NOT EXISTS idx_routers_clean_mac ON routers (LOWER(REPLACE(mac_address, ':', '')));
+  CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_activity_logs (created_at);
+`);
+
+export function logActivity(eventType: string, details: string, ipAddress: string = '127.0.0.1') {
+  try {
+    systemDb.prepare(`
+      INSERT INTO audit_activity_logs (event_type, details, ip_address)
+      VALUES (?, ?, ?)
+    `).run(eventType, details, ipAddress);
+  } catch {}
+}
+
+// Seed default server config if missing
+const checkConfig = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+if (!checkConfig) {
+  systemDb.prepare(`
+    INSERT INTO server_config (id, pbx_server, pbx_port, pbx_transport, data_handler_url, license_key)
+    VALUES (1, ?, ?, ?, ?, ?)
+  `).run(
+    DEFAULT_PBX_SERVER,
+    DEFAULT_PBX_PORT,
+    DEFAULT_PBX_TRANSPORT,
+    `https://${SERVER_DOMAIN}`,
+    LICENSE_KEY
+  );
+} else if (checkConfig.data_handler_url && checkConfig.data_handler_url.includes('handler.chriskendall.media') && SERVER_DOMAIN !== 'handler.chriskendall.media') {
+  systemDb.prepare('UPDATE server_config SET data_handler_url = ? WHERE id = 1').run(`https://${SERVER_DOMAIN}`);
+}
+
+// Defensive, Idempotent Schema Migrations using PRAGMA table_info
+function addColumnIfNotExists(table: string, column: string, columnDef: string): void {
+  try {
+    const cols = systemDb.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!cols.some(c => c.name.toLowerCase() === column.toLowerCase())) {
+      systemDb.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${columnDef};`);
+    }
+  } catch (err: unknown) {
+    console.warn(`[SystemDB Migration] Notice adding ${column} to ${table}:`, err);
+  }
+}
+
+// Server Config Migrations
+addColumnIfNotExists('server_config', 'api_key', 'TEXT');
+addColumnIfNotExists('server_config', 'brand_name', "TEXT DEFAULT 'MerlinSIP'");
+addColumnIfNotExists('server_config', 'primary_color', "TEXT DEFAULT '#2563EB'");
+addColumnIfNotExists('server_config', 'accent_color', "TEXT DEFAULT '#38BDF8'");
+addColumnIfNotExists('server_config', 'logo_url', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'auto_adopt_enabled', 'INTEGER DEFAULT 0');
+addColumnIfNotExists('server_config', 'auto_sync_enabled', 'INTEGER DEFAULT 1');
+addColumnIfNotExists('server_config', 'auto_sync_interval_mins', 'INTEGER DEFAULT 5');
+addColumnIfNotExists('server_config', 'last_sync_at', 'DATETIME');
+addColumnIfNotExists('server_config', 'last_sync_status', "TEXT DEFAULT 'IDLE'");
+addColumnIfNotExists('server_config', 'pbx_type', "TEXT DEFAULT 'yeastar_api'");
+addColumnIfNotExists('server_config', 'api_host', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'api_port', 'INTEGER DEFAULT 8260');
+addColumnIfNotExists('server_config', 'api_protocol', "TEXT DEFAULT 'https'");
+addColumnIfNotExists('server_config', 'api_path', "TEXT DEFAULT 'api/v2.0.0'");
+addColumnIfNotExists('server_config', 'api_user', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'api_secret', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'verify_ssl', 'INTEGER DEFAULT 0');
+addColumnIfNotExists('server_config', 'smtp_host', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'smtp_port', "INTEGER DEFAULT 587");
+addColumnIfNotExists('server_config', 'smtp_secure', "INTEGER DEFAULT 0");
+addColumnIfNotExists('server_config', 'smtp_user', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'smtp_pass', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'smtp_from', "TEXT DEFAULT ''");
+
+// Physical Handsets & Routers Migrations
+addColumnIfNotExists('physical_handsets', 'custom_config', "TEXT DEFAULT ''");
+addColumnIfNotExists('physical_handsets', 'ip_address', "TEXT DEFAULT ''");
+addColumnIfNotExists('physical_handsets', 'user_agent', "TEXT DEFAULT ''");
+addColumnIfNotExists('physical_handsets', 'firmware_version', "TEXT DEFAULT ''");
+addColumnIfNotExists('physical_handsets', 'line_count', 'INTEGER');
+addColumnIfNotExists('physical_handsets', 'provision_log', "TEXT DEFAULT '[]'");
+addColumnIfNotExists('pbx_instances', 'timezone', "TEXT DEFAULT 'Europe/London'");
+addColumnIfNotExists('pbx_instances', 'dial_plan', "TEXT DEFAULT '999|112|911|[0-9*#+].T'");
+addColumnIfNotExists('discovered_devices', 'provision_log', "TEXT DEFAULT '[]'");
+addColumnIfNotExists('routers', 'custom_script', "TEXT DEFAULT ''");
+addColumnIfNotExists('routers', 'last_fetched_at', 'DATETIME');
+addColumnIfNotExists('routers', 'last_ip', "TEXT DEFAULT ''");
+
+// Extensions Telemetry Migrations
+addColumnIfNotExists('extensions', 'last_registered_at', 'DATETIME');
+addColumnIfNotExists('extensions', 'last_ip', "TEXT DEFAULT ''");
+addColumnIfNotExists('extensions', 'user_agent', "TEXT DEFAULT ''");
+addColumnIfNotExists('extensions', 'email', "TEXT DEFAULT ''");
+addColumnIfNotExists('extensions', 'pbx_id', "TEXT DEFAULT 'default'");
+
+try {
+  systemDb.exec(`
+    CREATE INDEX IF NOT EXISTS idx_extensions_email ON extensions (email);
+    CREATE INDEX IF NOT EXISTS idx_extensions_pbx_id ON extensions (pbx_id);
+
+    CREATE TABLE IF NOT EXISTS shared_address_books (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      include_assigned_extensions INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS address_book_extensions (
+      address_book_id INTEGER NOT NULL,
+      extension TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (address_book_id, extension),
+      FOREIGN KEY (address_book_id) REFERENCES shared_address_books (id) ON DELETE CASCADE,
+      FOREIGN KEY (extension) REFERENCES extensions (extension) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS address_book_contacts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      address_book_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      number TEXT NOT NULL,
+      extension TEXT DEFAULT '',
+      mobile TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      company TEXT DEFAULT '',
+      department TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (address_book_id) REFERENCES shared_address_books (id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ab_ext_extension ON address_book_extensions (extension);
+    CREATE INDEX IF NOT EXISTS idx_ab_contacts_book ON address_book_contacts (address_book_id);
+    CREATE INDEX IF NOT EXISTS idx_ab_contacts_number ON address_book_contacts (number);
+    CREATE INDEX IF NOT EXISTS idx_ab_contacts_name ON address_book_contacts (name);
+  `);
+} catch {}
+
+// Ensure default PBX instance exists and mirrors server_config
+try {
+  // Defensive auto-healing: ensure port 5080 is migrated to active SIP standard 5060
+  systemDb.prepare("UPDATE server_config SET pbx_port = 5060 WHERE pbx_port = 5080").run();
+  systemDb.prepare("UPDATE pbx_instances SET sip_port = 5060 WHERE sip_port = 5080").run();
+} catch {}
+
+try {
+  const pbxCount = (systemDb.prepare('SELECT COUNT(*) as count FROM pbx_instances').get() as { count: number }).count;
+  if (pbxCount === 0) {
+    const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+    const defHost = cfg?.pbx_server || DEFAULT_PBX_SERVER || 'pbx.chriskendall.media';
+    const defPort = cfg?.pbx_port || DEFAULT_PBX_PORT || 5060;
+    const defTransport = cfg?.pbx_transport || DEFAULT_PBX_TRANSPORT || 'UDP';
+    const defType = cfg?.pbx_type || 'yeastar_api';
+    const defApiHost = cfg?.api_host || '';
+    const defApiPort = cfg?.api_port || (defType === 'yeastar_api' ? 8260 : 5038);
+    const defApiProto = cfg?.api_protocol || 'https';
+    const defApiPath = cfg?.api_path || 'api/v2.0.0';
+    const defApiUser = cfg?.api_user || '';
+    const defApiSecret = cfg?.api_secret || '';
+    const defVerifySsl = cfg?.verify_ssl || 0;
+    const defAutoSync = cfg?.auto_sync_enabled !== undefined ? cfg?.auto_sync_enabled : 1;
+    const defInterval = cfg?.auto_sync_interval_mins || 5;
+
+    systemDb.prepare(`
+      INSERT INTO pbx_instances (
+        id, name, host, sip_port, sip_transport, pbx_type,
+        api_host, api_port, api_protocol, api_path, api_user, api_secret,
+        verify_ssl, is_active, is_default, auto_sync_enabled, auto_sync_interval_mins,
+        last_sync_at, last_sync_status
+      ) VALUES (
+        'default', 'Primary Asterisk / FreePBX Core', ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, 1, 1, ?, ?,
+        ?, ?
+      )
+    `).run(
+      defHost, defPort, defTransport, defType,
+      defApiHost, defApiPort, defApiProto, defApiPath, defApiUser, defApiSecret,
+      defVerifySsl, defAutoSync, defInterval,
+      cfg?.last_sync_at || null, cfg?.last_sync_status || 'IDLE'
+    );
+  }
+} catch (err: unknown) {
+  console.warn('[SystemDB Migration] Notice seeding default PBX instance:', err);
+}
+
+// Generate default secure API key if not set
+const cfgRow = systemDb.prepare('SELECT api_key FROM server_config WHERE id = 1').get() as { api_key: string | null } | undefined;
+if (!cfgRow?.api_key) {
+  const newKey = `ckm_live_${crypto.randomBytes(16).toString('hex')}`;
+  systemDb.prepare('UPDATE server_config SET api_key = ? WHERE id = 1').run(newKey);
+}
+
+// Seed default superadmin if admin_users is empty
+const adminUserCount = (systemDb.prepare('SELECT COUNT(*) as count FROM admin_users').get() as { count: number }).count;
+if (adminUserCount === 0) {
+  const initialUser = (ADMIN_USER || 'admin').trim();
+  const initialPass = ADMIN_PASS || 'ChangeMeImmediately123!';
+  const { hash, salt } = hashPassword(initialPass);
+  const allPermissions = JSON.stringify(['*']);
+
+  systemDb.prepare(`
+    INSERT INTO admin_users (username, password_hash, salt, display_name, role, permissions, is_active)
+    VALUES (?, ?, ?, ?, 'superadmin', ?, 1)
+  `).run(initialUser, hash, salt, 'System Administrator', allPermissions);
+}
+
+// Sanitize any stale 64-character SHA-256 web hashes accidentally stored in extensions.sip_password
+try {
+  const badHashes = systemDb.prepare(`
+    SELECT extension FROM extensions
+    WHERE length(sip_password) = 64
+      AND sip_password GLOB '[0-9a-fA-F]*'
+  `).all() as { extension: string }[];
+  if (badHashes.length > 0) {
+    for (const b of badHashes) {
+      logActivity('SECURITY_CLEANUP', `Extension ${b.extension} had a 64-character Yeastar web portal hash in sip_password. Wiped to require valid SIP secret.`);
+    }
+    systemDb.prepare(`
+      UPDATE extensions
+      SET sip_password = ''
+      WHERE length(sip_password) = 64
+        AND sip_password GLOB '[0-9a-fA-F]*'
+    `).run();
+  }
+} catch (err: unknown) {
+  console.warn('[SystemDB Migration] Notice cleaning stale 64-char web hashes:', err);
+}
+
+export default systemDb;

@@ -1,0 +1,57 @@
+# ==============================================================================
+# CKM Handler: Unified Communications, Provisioning Gateway & GDPR Vault
+# Multi-stage production container with native SQLite compilation
+# ==============================================================================
+
+FROM node:20-bookworm-slim AS builder
+
+WORKDIR /app
+
+# Install native compilation dependencies for better-sqlite3
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    make \
+    g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY package.json ./
+RUN npm install
+
+COPY tsconfig.json ./
+COPY src/ ./src/
+
+# Compile TypeScript to dist/
+RUN npm run build
+
+# ==============================================================================
+# Production Runtime Stage
+# ==============================================================================
+FROM node:20-bookworm-slim AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV DATA_DIR=/data
+
+# Install runtime dependencies for SQLite
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY package.json ./
+RUN npm install --omit=dev && npm cache clean --force
+
+COPY --from=builder /app/dist ./dist
+COPY public/ ./public/
+
+# Persistent data directory mount point
+VOLUME ["/data"]
+
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD curl -f http://localhost:3000/api/health || exit 1
+
+CMD ["node", "dist/server.js"]

@@ -1,0 +1,2888 @@
+import { AdminConfigInputSchema } from '../validators/schemas';
+import { sendEmail, SmtpConfig } from '../services/emailService';
+import { Router, Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import net from 'net';
+import dgram from 'dgram';
+import multer from 'multer';
+import systemDb, { hashPassword, verifyPassword, logActivity } from '../database/systemDb';
+import vaultDb from '../database/vaultDb';
+import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT } from '../config';
+import { generateRouterConfig, RouterConfigParams } from '../templates/routerTemplates';
+import { HANDSET_CATALOG, ROUTER_CATALOG, generateDefaultHandsetConfig } from '../templates/catalog';
+import { siteDefaultsForPbx, substituteTemplateVariables } from './hardwareProvision';
+import { sanitizeBlfKeys } from '../templates/blf';
+import { sanitizeDialPlan, sanitizeTimezone } from '../templates/site';
+import { HandsetAccountConfig } from '../templates/yealink';
+import { recordDeviceProvisionEvent, readDeviceProvisionLog, takeDiscoveredProvisionLog } from '../services/deviceProvisionLog';
+import { licenseState } from '../services/licenseGuard';
+import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, updatePbxSyncSchedule, generateStrongSipSecret, pushExtensionSecretToYeastar } from '../services/pbxSyncService';
+import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, RouterRow, DiscoveredDeviceRow, GdprRetentionPolicyRow, PhysicalHandsetRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
+import { getSocketStats } from '../services/socketService';
+import { registerSseClient, getRecentDeviceLogs, getFilteredDeviceLogs, clearDeviceLogs, broadcastDeviceLog } from '../services/telemetryStream';
+import { 
+  getFirmwareCatalogStatus, 
+  downloadFirmwareForModel, 
+  saveUploadedFirmware, 
+  deleteFirmwareFile, 
+  syncAllStableFirmwares,
+  findFirmwareFile
+} from '../services/firmwareService';
+import { performance } from 'perf_hooks';
+
+const router = Router();
+
+const EXTENSION_RE = /^\d{2,10}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function validEmail(value: string): boolean {
+  return value === '' || EMAIL_RE.test(value);
+}
+
+function parseExpiryHours(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return 72;
+  const hours = parseInt(String(value), 10);
+  if (!Number.isFinite(hours) || hours < 1 || hours > 8760) return null;
+  return hours;
+}
+
+function normalizeMac(value: unknown): string | null {
+  const raw = String(value || '').trim().toLowerCase();
+  if (!raw || !/^[0-9a-f:.\-\s]+$/.test(raw)) return null;
+  const clean = raw.replace(/[:.\-\s]/g, '');
+  return /^[0-9a-f]{12}$/.test(clean) ? clean : null;
+}
+
+// Configure Logo Upload Storage
+const logoStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, UPLOADS_DIR);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase() || '.png';
+    const id = `logo_${Date.now()}`;
+    cb(null, `${id}${ext}`);
+  }
+});
+
+const logoUpload = multer({
+  storage: logoStorage,
+  limits: { fileSize: 5 * 1024 * 1024 } // 5MB max logo size
+});
+
+// Configure In-Memory Buffer Upload for Firmware Binaries (up to 350MB)
+const firmwareUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 350 * 1024 * 1024 }
+});
+
+const getServerConfigStmt = systemDb.prepare('SELECT * FROM server_config WHERE id = 1');
+
+export interface AuthenticatedAdmin {
+  id: number;
+  username: string;
+  displayName: string;
+  role: string;
+  permissions: string[];
+}
+
+// Session-Backed & Basic Auth Admin Middleware
+export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
+  const queryToken = req.query.token as string | undefined;
+  const authHeader = req.headers.authorization || (queryToken ? `Bearer ${queryToken}` : undefined);
+  if (!authHeader) {
+    res.setHeader('WWW-Authenticate', 'Basic realm="CKM Handler Admin"');
+    return res.status(401).json({ ok: false, error: 'Authentication required' });
+  }
+
+  // 1. Check Bearer / Session Token
+  const bearerMatch = authHeader.match(/^Bearer\s+(.*)$/i);
+  if (bearerMatch) {
+    const token = bearerMatch[1].trim();
+    const session = systemDb.prepare(`
+      SELECT s.token, s.expires_at, u.id, u.username, u.display_name, u.role, u.permissions, u.is_active
+      FROM admin_sessions s
+      JOIN admin_users u ON s.user_id = u.id
+      WHERE s.token = ? AND datetime(s.expires_at) > datetime('now') AND u.is_active = 1
+    `).get(token) as (AdminSessionRow & { id: number; username: string; display_name: string; role: AdminRole; permissions: string; is_active: number }) | undefined;
+
+    if (session) {
+      let perms: string[] = [];
+      try { perms = JSON.parse(session.permissions || '[]'); } catch {}
+      (req as AdminRequest).adminUser = {
+        id: session.id,
+        username: session.username,
+        displayName: session.display_name,
+        role: session.role,
+        permissions: perms
+      } as AuthenticatedAdmin;
+      return next();
+    }
+  }
+
+  // 2. Check HTTP Basic Authentication
+  const basicMatch = authHeader.match(/^Basic\s+(.*)$/i);
+  if (basicMatch) {
+    try {
+      const credentials = Buffer.from(basicMatch[1], 'base64').toString('utf-8');
+      const [user, pass] = credentials.split(':');
+      if (user && pass) {
+        // Query database for admin user
+        const uRow = systemDb.prepare('SELECT * FROM admin_users WHERE username = ? AND is_active = 1').get(user) as AdminUserRow | undefined;
+        if (uRow && verifyPassword(pass, uRow.password_hash, uRow.salt)) {
+          let perms: string[] = [];
+          try { perms = JSON.parse(uRow.permissions || '[]'); } catch {}
+          (req as AdminRequest).adminUser = {
+            id: uRow.id,
+            username: uRow.username,
+            displayName: uRow.display_name,
+            role: uRow.role,
+            permissions: perms
+          } as AuthenticatedAdmin;
+          return next();
+        }
+
+        // Environment fallback for root bootstrap credentials
+        const userBuf = Buffer.from(user);
+        const adminUserBuf = Buffer.from(ADMIN_USER);
+        const passBuf = Buffer.from(pass);
+        const adminPassBuf = Buffer.from(ADMIN_PASS);
+        if (userBuf.length === adminUserBuf.length && passBuf.length === adminPassBuf.length &&
+            crypto.timingSafeEqual(userBuf, adminUserBuf) && crypto.timingSafeEqual(passBuf, adminPassBuf)) {
+          (req as AdminRequest).adminUser = {
+            id: 0,
+            username: ADMIN_USER,
+            displayName: 'Root Administrator',
+            role: 'superadmin',
+            permissions: ['*']
+          } as AuthenticatedAdmin;
+          return next();
+        }
+      }
+    } catch {}
+  }
+
+  return res.status(401).json({ ok: false, error: 'Invalid or expired credentials' });
+};
+
+// RBAC Granular Permission Guard Middleware
+export const requirePermission = (permission: string) => {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const user = (req as AdminRequest).adminUser as AuthenticatedAdmin | undefined;
+    if (!user) {
+      return res.status(401).json({ ok: false, error: 'Authentication required' });
+    }
+    if (user.role === 'superadmin' || (user.permissions && (user.permissions.includes('*') || user.permissions.includes(permission)))) {
+      return next();
+    }
+    return res.status(403).json({ ok: false, error: `Forbidden: Missing required permission [${permission}].` });
+  };
+};
+
+// Brute-force rate limiter for admin login
+const loginFailedAttempts = new Map<string, { count: number; resetAt: number }>();
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, attempt] of loginFailedAttempts.entries()) {
+    if (now >= attempt.resetAt) loginFailedAttempts.delete(ip);
+  }
+}, 5 * 60 * 1000).unref();
+
+// ----------------------------------------------------------------------------
+// Authentication Endpoints (Login, Logout, Current User)
+// ----------------------------------------------------------------------------
+router.post('/api/admin/login', (req: Request, res: Response) => {
+  const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown');
+  const now = Date.now();
+  const attempt = loginFailedAttempts.get(clientIp);
+
+  if (attempt && now < attempt.resetAt && attempt.count >= 5) {
+    const waitSec = Math.ceil((attempt.resetAt - now) / 1000);
+    return res.status(429).json({
+      ok: false,
+      error: `Too many failed login attempts. Please wait ${waitSec} seconds before retrying.`
+    });
+  }
+
+  const { username, password } = req.body;
+  if (!username || !password) {
+    return res.status(400).json({ ok: false, error: 'Username and password are required.' });
+  }
+
+  const cleanUser = String(username).trim();
+  let matchedUser = systemDb.prepare('SELECT * FROM admin_users WHERE username = ? AND is_active = 1').get(cleanUser) as AdminUserRow | undefined;
+
+  let isValid = false;
+  if (matchedUser && verifyPassword(password, matchedUser.password_hash, matchedUser.salt)) {
+    isValid = true;
+  } else if (!matchedUser && cleanUser === ADMIN_USER && password === ADMIN_PASS) {
+    // Seed and match root user if logging in with env credentials
+    const { hash, salt } = hashPassword(ADMIN_PASS);
+    systemDb.prepare(`
+      INSERT OR IGNORE INTO admin_users (username, password_hash, salt, display_name, role, permissions, is_active)
+      VALUES (?, ?, ?, 'System Administrator', 'superadmin', '["*"]', 1)
+    `).run(ADMIN_USER, hash, salt);
+    matchedUser = systemDb.prepare('SELECT * FROM admin_users WHERE username = ?').get(cleanUser) as AdminUserRow | undefined;
+    isValid = true;
+  }
+
+  if (!isValid || !matchedUser) {
+    const cur = loginFailedAttempts.get(clientIp) || { count: 0, resetAt: now + 5 * 60 * 1000 };
+    cur.count++;
+    loginFailedAttempts.set(clientIp, cur);
+    return res.status(401).json({ ok: false, error: 'Invalid username or password.' });
+  }
+
+  // Clear rate limiter on success
+  loginFailedAttempts.delete(clientIp);
+
+  // Generate secure 32-byte session token with 30-day expiry
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+
+  systemDb.prepare(`
+    INSERT INTO admin_sessions (token, user_id, expires_at)
+    VALUES (?, ?, ?)
+  `).run(token, matchedUser.id, expiresAt);
+
+  systemDb.prepare('UPDATE admin_users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?').run(matchedUser.id);
+
+  let perms: string[] = [];
+  try { perms = JSON.parse(matchedUser.permissions || '[]'); } catch {}
+
+  return res.json({
+    ok: true,
+    token,
+    user: {
+      id: matchedUser.id,
+      username: matchedUser.username,
+      displayName: matchedUser.display_name,
+      role: matchedUser.role,
+      permissions: perms
+    }
+  });
+});
+
+router.get('/api/admin/me', adminAuth, (req: Request, res: Response) => {
+  const user = (req as AdminRequest).adminUser;
+  return res.json({ ok: true, user });
+});
+
+router.post('/api/admin/logout', adminAuth, (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.*)$/i);
+  if (match) {
+    const token = match[1].trim();
+    systemDb.prepare('DELETE FROM admin_sessions WHERE token = ?').run(token);
+  }
+  return res.json({ ok: true, message: 'Logged out successfully.' });
+});
+
+// ----------------------------------------------------------------------------
+// Admin Users & Permissions Management (RBAC)
+// ----------------------------------------------------------------------------
+router.get('/api/admin/users', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
+  const users = (systemDb.prepare(`
+    SELECT id, username, display_name, role, permissions, is_active, last_login_at, created_at
+    FROM admin_users
+    ORDER BY id ASC
+  `).all() as AdminUserRow[]).map(u => {
+    let perms = [];
+    try { perms = JSON.parse(u.permissions || '[]'); } catch {}
+    return { ...u, permissions: perms };
+  });
+
+  return res.json({ ok: true, users });
+});
+
+router.post('/api/admin/users', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
+  const { username, password, displayName, role, permissions } = req.body;
+  if (!username || !password) {
+    return res.status(400).json({ ok: false, error: 'Username and password are required.' });
+  }
+
+  const cleanUser = String(username).trim().toLowerCase();
+  if (cleanUser.length < 3) {
+    return res.status(400).json({ ok: false, error: 'Username must be at least 3 characters.' });
+  }
+
+  const existing = systemDb.prepare('SELECT id FROM admin_users WHERE LOWER(username) = ?').get(cleanUser);
+  if (existing) {
+    return res.status(400).json({ ok: false, error: `Username [${cleanUser}] is already in use.` });
+  }
+
+  const { hash, salt } = hashPassword(password);
+  const userRole = ['superadmin', 'technician', 'support', 'custom'].includes(role) ? role : 'technician';
+  const permsJson = JSON.stringify(Array.isArray(permissions) ? permissions : (userRole === 'superadmin' ? ['*'] : ['manage_extensions', 'manage_handsets']));
+
+  systemDb.prepare(`
+    INSERT INTO admin_users (username, password_hash, salt, display_name, role, permissions, is_active)
+    VALUES (?, ?, ?, ?, ?, ?, 1)
+  `).run(cleanUser, hash, salt, displayName || cleanUser, userRole, permsJson);
+
+  return res.json({ ok: true, message: `Admin user [${cleanUser}] created successfully.` });
+});
+
+router.put('/api/admin/users/:id', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
+  const id = parseInt(req.params.id, 10);
+  const targetUser = systemDb.prepare('SELECT * FROM admin_users WHERE id = ?').get(id) as AdminUserRow | undefined;
+  if (!targetUser) {
+    return res.status(404).json({ ok: false, error: 'User not found.' });
+  }
+
+  const { displayName, role, permissions, isActive, password } = req.body;
+
+  // Prevent demoting the last active superadmin
+  if (targetUser.role === 'superadmin' && (role && role !== 'superadmin' || isActive === 0)) {
+    const superCount = (systemDb.prepare("SELECT COUNT(*) as count FROM admin_users WHERE role = 'superadmin' AND is_active = 1 AND id != ?").get(id) as CountRow).count;
+    if (superCount === 0) {
+      return res.status(400).json({ ok: false, error: 'Cannot demote or disable the only active Superadmin account.' });
+    }
+  }
+
+  const newName = displayName !== undefined ? String(displayName).trim() : targetUser.display_name;
+  const newRole = role !== undefined ? role : targetUser.role;
+  const newActive = isActive !== undefined ? (isActive ? 1 : 0) : targetUser.is_active;
+  const newPerms = permissions !== undefined ? JSON.stringify(permissions) : targetUser.permissions;
+
+  systemDb.prepare(`
+    UPDATE admin_users
+    SET display_name = ?, role = ?, permissions = ?, is_active = ?
+    WHERE id = ?
+  `).run(newName, newRole, newPerms, newActive, id);
+
+  if (password && String(password).trim().length > 0) {
+    const { hash, salt } = hashPassword(String(password).trim());
+    systemDb.prepare('UPDATE admin_users SET password_hash = ?, salt = ? WHERE id = ?').run(hash, salt, id);
+    // Invalidate sessions on password change
+    systemDb.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(id);
+  }
+
+  return res.json({ ok: true, message: `User [${targetUser.username}] updated successfully.` });
+});
+
+router.delete('/api/admin/users/:id', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
+  const id = parseInt(req.params.id, 10);
+  const curUser = (req as AdminRequest).adminUser as AuthenticatedAdmin;
+
+  if (curUser && curUser.id === id) {
+    return res.status(400).json({ ok: false, error: 'You cannot delete your own active administrator account.' });
+  }
+
+  const targetUser = systemDb.prepare('SELECT * FROM admin_users WHERE id = ?').get(id) as any;
+  if (!targetUser) {
+    return res.status(404).json({ ok: false, error: 'User not found.' });
+  }
+
+  if (targetUser.role === 'superadmin') {
+    const superCount = (systemDb.prepare("SELECT COUNT(*) as count FROM admin_users WHERE role = 'superadmin' AND is_active = 1 AND id != ?").get(id) as any).count;
+    if (superCount === 0) {
+      return res.status(400).json({ ok: false, error: 'Cannot delete the only remaining Superadmin account.' });
+    }
+  }
+
+  systemDb.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(id);
+  systemDb.prepare('DELETE FROM admin_users WHERE id = ?').run(id);
+
+  return res.json({ ok: true, message: `Admin user [${targetUser.username}] deleted.` });
+});
+
+// Self Password Change Endpoint
+router.post('/api/admin/change-password', adminAuth, (req: Request, res: Response) => {
+  const { currentPassword, newPassword } = req.body;
+  const user = (req as AdminRequest).adminUser as AuthenticatedAdmin;
+  if (!user || !user.id) {
+    return res.status(400).json({ ok: false, error: 'Cannot change password for unmanaged root user.' });
+  }
+  if (!currentPassword || !newPassword || newPassword.length < 6) {
+    return res.status(400).json({ ok: false, error: 'New password must be at least 6 characters.' });
+  }
+
+  const uRow = systemDb.prepare('SELECT * FROM admin_users WHERE id = ?').get(user.id) as AdminUserRow | undefined;
+  if (!uRow || !verifyPassword(currentPassword, uRow.password_hash, uRow.salt)) {
+    return res.status(400).json({ ok: false, error: 'Current password is incorrect.' });
+  }
+
+  const { hash, salt } = hashPassword(newPassword);
+  systemDb.prepare('UPDATE admin_users SET password_hash = ?, salt = ? WHERE id = ?').run(hash, salt, user.id);
+  logActivity('PASSWORD_CHANGED', `User [${user.username}] updated their password`, req.ip);
+  return res.json({ ok: true, message: 'Password updated successfully.' });
+});
+
+// Live Audit & Telemetry Activity Stream (Last 40 events)
+router.get('/api/admin/audit-logs', adminAuth, (req: Request, res: Response) => {
+  const logs = systemDb.prepare(`
+    SELECT id, event_type, details, ip_address, created_at
+    FROM audit_activity_logs
+    ORDER BY id DESC
+    LIMIT 40
+  `).all();
+  return res.json({ ok: true, logs });
+});
+
+// ==============================================================================
+// Reusable Multi-PBX Latency & SIP OPTIONS Prober
+// ==============================================================================
+export function probePbxLatency(
+  host: string,
+  port: number,
+  transport: string = 'UDP',
+  timeoutMs: number = 2500
+): Promise<{ reachable: boolean; latencyMs: string; message: string; error?: string }> {
+  const cleanTransport = (transport || 'UDP').toUpperCase();
+  const t0 = performance.now();
+
+  if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
+    return Promise.resolve({
+      reachable: false,
+      latencyMs: '-',
+      error: 'Invalid target',
+      message: 'A PBX hostname and a port between 1 and 65535 are required.'
+    });
+  }
+
+  if (cleanTransport === 'TCP') {
+    return new Promise((resolve) => {
+      const socket = new net.Socket();
+      let responded = false;
+      socket.setTimeout(timeoutMs);
+
+      socket.connect(port, host, () => {
+        responded = true;
+        const latency = (performance.now() - t0).toFixed(1);
+        socket.destroy();
+        resolve({ reachable: true, latencyMs: latency, message: `Connected to ${host}:${port} via TCP in ${latency}ms` });
+      });
+
+      socket.on('error', (err) => {
+        if (!responded) {
+          responded = true;
+          socket.destroy();
+          resolve({ reachable: false, latencyMs: '-', error: err.message, message: `Failed to connect to ${host}:${port}: ${err.message}` });
+        }
+      });
+
+      socket.on('timeout', () => {
+        if (!responded) {
+          responded = true;
+          socket.destroy();
+          resolve({ reachable: false, latencyMs: '-', error: 'Timeout', message: `Connection to ${host}:${port} timed out after ${timeoutMs}ms` });
+        }
+      });
+    });
+  }
+
+  // UDP SIP OPTIONS. A sent packet is not a response: reachable only after a SIP reply.
+  return new Promise((resolve) => {
+    const client = dgram.createSocket('udp4');
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const waitMs = Math.min(Math.max(timeoutMs, 500), 5000);
+
+    const finish = (result: { reachable: boolean; latencyMs: string; message: string; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { client.close(); } catch { /* socket may already be closed */ }
+      resolve(result);
+    };
+
+    const sipPacket = `OPTIONS sip:${host}:${port} SIP/2.0\r\n` +
+      `Via: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-${Date.now()}\r\n` +
+      `Max-Forwards: 70\r\n` +
+      `From: <sip:probe@ckm-handler>;tag=${Date.now()}\r\n` +
+      `To: <sip:${host}>\r\n` +
+      `Call-ID: ${Date.now()}@ckm\r\n` +
+      `CSeq: 1 OPTIONS\r\n` +
+      `User-Agent: CKM-Handler-Probe/1.4.1\r\n` +
+      `Content-Length: 0\r\n\r\n`;
+
+    timer = setTimeout(() => {
+      finish({
+        reachable: false,
+        latencyMs: '-',
+        error: 'No SIP response',
+        message: `No SIP response from ${host}:${port} within ${waitMs}ms. The packet was sent, but the PBX did not answer.`
+      });
+    }, waitMs);
+
+    client.on('error', (err) => {
+      finish({ reachable: false, latencyMs: '-', error: err.message, message: `Probe failed: ${err.message}` });
+    });
+
+    client.on('message', (msg) => {
+      const text = msg.toString('utf8');
+      if (!text.startsWith('SIP/2.0')) return;
+      const latency = (performance.now() - t0).toFixed(1);
+      const statusLine = text.split('\r\n', 1)[0] || 'SIP/2.0';
+      finish({
+        reachable: true,
+        latencyMs: latency,
+        message: `SIP response from ${host}:${port} in ${latency}ms (${statusLine}).`
+      });
+    });
+
+    try {
+      client.send(Buffer.from(sipPacket), port, host, (err) => {
+        if (err) {
+          finish({ reachable: false, latencyMs: '-', error: err.message, message: `Probe failed: ${err.message}` });
+        }
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'UDP send failed';
+      finish({ reachable: false, latencyMs: '-', error: message, message: `Probe failed: ${message}` });
+    }
+  });
+}
+
+// Live SIP OPTIONS & PBX Connection Latency Probe (Multi-PBX capable)
+router.post('/api/admin/pbx/ping', adminAuth, async (req: Request, res: Response) => {
+  const { pbxId, host: customHost, port: customPort, transport: customTransport } = req.body || {};
+
+  // Case 1: Direct ad-hoc host probe (used in "Test Connection" before saving)
+  if (customHost) {
+    const port = parseInt(String(customPort || 5060), 10);
+    const transport = String(customTransport || 'UDP').toUpperCase();
+    const result = await probePbxLatency(customHost, port, transport);
+    return res.json({ ok: true, ...result, target: `${customHost}:${port} (${transport})` });
+  }
+
+  // Case 2: Specific PBX instance ID
+  if (pbxId) {
+    const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(pbxId) as PbxInstanceRow | undefined;
+    if (!inst) {
+      return res.status(404).json({ ok: false, error: `PBX instance [${pbxId}] not found.` });
+    }
+    const result = await probePbxLatency(inst.host, inst.sip_port, inst.sip_transport);
+    const now = new Date().toISOString();
+    systemDb.prepare(`
+      UPDATE pbx_instances
+      SET last_ping_status = ?, last_ping_rtt = ?, last_ping_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(result.reachable ? 'CONNECTED' : 'FAILED', result.latencyMs, now, inst.id);
+
+    return res.json({
+      ok: true,
+      ...result,
+      pbxId: inst.id,
+      name: inst.name,
+      target: `${inst.host}:${inst.sip_port} (${inst.sip_transport})`
+    });
+  }
+
+  // Case 3: Probe all active PBX instances in parallel
+  const instances = systemDb.prepare('SELECT * FROM pbx_instances WHERE is_active = 1').all() as PbxInstanceRow[];
+  if (instances.length > 0) {
+    const results = await Promise.all(instances.map(async (inst) => {
+      const probe = await probePbxLatency(inst.host, inst.sip_port, inst.sip_transport);
+      const now = new Date().toISOString();
+      systemDb.prepare(`
+        UPDATE pbx_instances
+        SET last_ping_status = ?, last_ping_rtt = ?, last_ping_at = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(probe.reachable ? 'CONNECTED' : 'FAILED', probe.latencyMs, now, inst.id);
+
+      return {
+        id: inst.id,
+        name: inst.name,
+        target: `${inst.host}:${inst.sip_port} (${inst.sip_transport})`,
+        reachable: probe.reachable,
+        latencyMs: probe.latencyMs,
+        message: probe.message
+      };
+    }));
+
+    const def = results.find(r => r.id === 'default') || results[0];
+    return res.json({
+      ok: true,
+      reachable: def.reachable,
+      latencyMs: def.latencyMs,
+      message: def.message,
+      target: def.target,
+      instances: results
+    });
+  }
+
+  // Fallback to server_config
+  const config = systemDb.prepare('SELECT pbx_server, pbx_port, pbx_transport FROM server_config WHERE id = 1').get() as Pick<ServerConfigRow, 'pbx_server' | 'pbx_port' | 'pbx_transport'>;
+  const host = config?.pbx_server || 'pbx.chriskendall.media';
+  const port = parseInt(String(config?.pbx_port || 5060), 10);
+  const transport = (config?.pbx_transport || 'UDP').toUpperCase();
+  const probe = await probePbxLatency(host, port, transport);
+  return res.json({ ok: true, ...probe, target: `${host}:${port} (${transport})` });
+});
+
+// ==============================================================================
+// Multi-PBX Cluster Management API Endpoints
+// ==============================================================================
+router.get('/api/admin/pbx-instances', adminAuth, (req: Request, res: Response) => {
+  const instances = systemDb.prepare(`
+    SELECT p.*,
+           (SELECT COUNT(*) FROM extensions e WHERE e.pbx_id = p.id) as extension_count
+    FROM pbx_instances p
+    ORDER BY p.is_default DESC, p.name ASC
+  `).all() as PbxInstanceRow[];
+  return res.json({ ok: true, instances });
+});
+
+router.post('/api/admin/pbx-instances', adminAuth, requirePermission('manage_settings'), async (req: Request, res: Response) => {
+  const {
+    name, host, sip_port, sip_transport, pbx_type,
+    api_host, api_port, api_protocol, api_path, api_user, api_secret,
+    verify_ssl, is_active, auto_sync_enabled, auto_sync_interval_mins
+  } = req.body || {};
+
+  if (!name || !host) {
+    return res.status(400).json({ ok: false, error: 'PBX Name and Server Hostname are required.' });
+  }
+
+  const cleanName = String(name).trim();
+  const cleanHost = String(host).trim();
+  const port = parseInt(String(sip_port || 5060), 10);
+  const transport = String(sip_transport || 'UDP').toUpperCase();
+  const type = String(pbx_type || 'yeastar_api');
+  const id = `pbx_${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 16)}_${crypto.randomBytes(3).toString('hex')}`;
+
+  systemDb.prepare(`
+    INSERT INTO pbx_instances (
+      id, name, host, sip_port, sip_transport, pbx_type,
+      api_host, api_port, api_protocol, api_path, api_user, api_secret,
+      verify_ssl, is_active, is_default, auto_sync_enabled, auto_sync_interval_mins,
+      timezone, dial_plan
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?,
+      ?, ?, 0, ?, ?,
+      ?, ?
+    )
+  `).run(
+    id, cleanName, cleanHost, port, transport, type,
+    String(api_host || '').trim(), parseInt(String(api_port || (type === 'yeastar_api' ? 8260 : 5038)), 10),
+    String(api_protocol || 'https'), String(api_path || 'api/v2.0.0'),
+    String(api_user || '').trim(), String(api_secret || '').trim(),
+    verify_ssl ? 1 : 0, is_active !== false ? 1 : 0,
+    auto_sync_enabled !== false ? 1 : 0, parseInt(String(auto_sync_interval_mins || 5), 10),
+    sanitizeTimezone(req.body?.timezone), sanitizeDialPlan(req.body?.dial_plan)
+  );
+
+  logActivity('PBX_INSTANCE_CREATED', `Added PBX instance [${cleanName}] (${cleanHost}:${port})`, req.ip);
+  broadcastDeviceLog('PBX', 'INFO', `New PBX instance registered: [${cleanName}] (${cleanHost}:${port})`, {
+    deviceIdentifier: cleanHost,
+    ipAddress: req.ip
+  });
+
+  // Background ping probe to initialize status
+  probePbxLatency(cleanHost, port, transport).then(result => {
+    systemDb.prepare(`
+      UPDATE pbx_instances
+      SET last_ping_status = ?, last_ping_rtt = ?, last_ping_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(result.reachable ? 'CONNECTED' : 'FAILED', result.latencyMs, id);
+  }).catch(() => {});
+
+  const created = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(id);
+  return res.json({ ok: true, message: `PBX instance [${cleanName}] created successfully.`, instance: created });
+});
+
+router.put('/api/admin/pbx-instances/:id', adminAuth, requirePermission('manage_settings'), async (req: Request, res: Response) => {
+  const id = req.params.id;
+  const existing = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(id) as PbxInstanceRow | undefined;
+  if (!existing) {
+    return res.status(404).json({ ok: false, error: 'PBX instance not found.' });
+  }
+
+  const {
+    name, host, sip_port, sip_transport, pbx_type,
+    api_host, api_port, api_protocol, api_path, api_user, api_secret,
+    verify_ssl, is_active, is_default, auto_sync_enabled, auto_sync_interval_mins
+  } = req.body || {};
+
+  const cleanName = String(name || existing.name).trim();
+  const cleanHost = String(host || existing.host).trim();
+  const port = parseInt(String(sip_port || existing.sip_port), 10);
+  const transport = String(sip_transport || existing.sip_transport).toUpperCase();
+  const type = String(pbx_type || existing.pbx_type);
+
+  if (is_default === 1 && !existing.is_default) {
+    systemDb.prepare('UPDATE pbx_instances SET is_default = 0').run();
+  }
+
+  systemDb.prepare(`
+    UPDATE pbx_instances SET
+      name = ?, host = ?, sip_port = ?, sip_transport = ?, pbx_type = ?,
+      api_host = ?, api_port = ?, api_protocol = ?, api_path = ?, api_user = ?, api_secret = ?,
+      verify_ssl = ?, is_active = ?, is_default = ?, auto_sync_enabled = ?, auto_sync_interval_mins = ?,
+      timezone = ?, dial_plan = ?,
+      updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(
+    cleanName, cleanHost, port, transport, type,
+    api_host !== undefined ? String(api_host).trim() : existing.api_host,
+    api_port !== undefined ? parseInt(String(api_port), 10) : existing.api_port,
+    api_protocol !== undefined ? String(api_protocol) : existing.api_protocol,
+    api_path !== undefined ? String(api_path) : existing.api_path,
+    api_user !== undefined ? String(api_user).trim() : existing.api_user,
+    api_secret !== undefined && String(api_secret).trim() ? String(api_secret).trim() : existing.api_secret,
+    verify_ssl !== undefined ? (verify_ssl ? 1 : 0) : existing.verify_ssl,
+    is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
+    is_default !== undefined ? (is_default ? 1 : 0) : existing.is_default,
+    auto_sync_enabled !== undefined ? (auto_sync_enabled ? 1 : 0) : existing.auto_sync_enabled,
+    auto_sync_interval_mins !== undefined ? parseInt(String(auto_sync_interval_mins), 10) : existing.auto_sync_interval_mins,
+    req.body?.timezone !== undefined ? sanitizeTimezone(req.body.timezone) : sanitizeTimezone(existing.timezone),
+    req.body?.dial_plan !== undefined ? sanitizeDialPlan(req.body.dial_plan) : sanitizeDialPlan(existing.dial_plan),
+    id
+  );
+
+  // If this is default, keep server_config in sync
+  if (existing.is_default || is_default === 1 || id === 'default') {
+    systemDb.prepare(`
+      UPDATE server_config SET
+        pbx_server = ?, pbx_port = ?, pbx_transport = ?, pbx_type = ?,
+        api_host = ?, api_port = ?, api_protocol = ?, api_path = ?, api_user = ?,
+        verify_ssl = ?, auto_sync_enabled = ?, auto_sync_interval_mins = ?
+      WHERE id = 1
+    `).run(
+      cleanHost, port, transport, type,
+      api_host !== undefined ? String(api_host).trim() : existing.api_host,
+      api_port !== undefined ? parseInt(String(api_port), 10) : existing.api_port,
+      api_protocol !== undefined ? String(api_protocol) : existing.api_protocol,
+      api_path !== undefined ? String(api_path) : existing.api_path,
+      api_user !== undefined ? String(api_user).trim() : existing.api_user,
+      verify_ssl !== undefined ? (verify_ssl ? 1 : 0) : existing.verify_ssl,
+      auto_sync_enabled !== undefined ? (auto_sync_enabled ? 1 : 0) : existing.auto_sync_enabled,
+      auto_sync_interval_mins !== undefined ? parseInt(String(auto_sync_interval_mins), 10) : existing.auto_sync_interval_mins
+    );
+    if (api_secret !== undefined && String(api_secret).trim()) {
+      systemDb.prepare('UPDATE server_config SET api_secret = ? WHERE id = 1').run(String(api_secret).trim());
+    }
+  }
+
+  logActivity('PBX_INSTANCE_UPDATED', `Updated PBX instance [${cleanName}]`, req.ip);
+  return res.json({ ok: true, message: `PBX instance [${cleanName}] updated successfully.` });
+});
+
+router.delete('/api/admin/pbx-instances/:id', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
+  const id = req.params.id;
+  const target = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(id) as PbxInstanceRow | undefined;
+  if (!target) {
+    return res.status(404).json({ ok: false, error: 'PBX instance not found.' });
+  }
+
+  if (target.is_default || id === 'default') {
+    return res.status(400).json({ ok: false, error: 'Cannot delete the Primary / Default PBX instance.' });
+  }
+
+  const totalPbxCount = (systemDb.prepare('SELECT COUNT(*) as count FROM pbx_instances').get() as { count: number }).count;
+  if (totalPbxCount <= 1) {
+    return res.status(400).json({ ok: false, error: 'Cannot delete the only remaining PBX instance.' });
+  }
+
+  // Reassign any extensions using this PBX to 'default'
+  systemDb.prepare("UPDATE extensions SET pbx_id = 'default' WHERE pbx_id = ?").run(id);
+
+  systemDb.prepare('DELETE FROM pbx_instances WHERE id = ?').run(id);
+  logActivity('PBX_INSTANCE_DELETED', `Deleted PBX instance [${target.name}] (${target.host})`, req.ip);
+
+  return res.json({ ok: true, message: `PBX instance [${target.name}] deleted. Any assigned extensions were reassigned to the default PBX core.` });
+});
+
+router.post('/api/admin/pbx-instances/:id/sync', adminAuth, requirePermission('manage_settings'), async (req: Request, res: Response) => {
+  const id = req.params.id;
+  const result = await syncPbxInstance(id);
+  return res.json({ ok: result.success, ...result });
+});
+
+router.post('/api/admin/pbx-instances/:id/ping', adminAuth, async (req: Request, res: Response) => {
+  const id = req.params.id;
+  const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(id) as PbxInstanceRow | undefined;
+  if (!inst) {
+    return res.status(404).json({ ok: false, error: `PBX instance [${id}] not found.` });
+  }
+
+  const probe = await probePbxLatency(inst.host, inst.sip_port, inst.sip_transport);
+  const now = new Date().toISOString();
+  systemDb.prepare(`
+    UPDATE pbx_instances
+    SET last_ping_status = ?, last_ping_rtt = ?, last_ping_at = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(probe.reachable ? 'CONNECTED' : 'FAILED', probe.latencyMs, now, inst.id);
+
+  return res.json({
+    ok: true,
+    ...probe,
+    pbxId: inst.id,
+    name: inst.name,
+    target: `${inst.host}:${inst.sip_port} (${inst.sip_transport})`
+  });
+});
+
+// Live Shell Streaming Endpoints (Server-Sent Events + Buffer History)
+router.get('/api/admin/shell/stream', adminAuth, (req: Request, res: Response) => {
+  registerSseClient(res);
+});
+
+router.get('/api/admin/shell/history', adminAuth, (req: Request, res: Response) => {
+  const limit = parseInt(req.query.limit as string || '250', 10);
+  const category = req.query.category as string | undefined;
+  const device = req.query.device as string | undefined;
+  const search = req.query.search as string | undefined;
+
+  if (category || device || search) {
+    const logs = getFilteredDeviceLogs({ category, device, search, limit });
+    return res.json({ ok: true, logs });
+  }
+
+  const logs = getRecentDeviceLogs(limit);
+  return res.json({ ok: true, logs });
+});
+
+// Dedicated Filtered Telemetry Endpoints for Individual Devices & Services
+router.get('/api/admin/telemetry/device/:identifier', adminAuth, (req: Request, res: Response) => {
+  const identifier = req.params.identifier;
+  const limit = parseInt(req.query.limit as string || '100', 10);
+  const logs = getFilteredDeviceLogs({ device: identifier, limit });
+  return res.json({ ok: true, identifier, count: logs.length, logs });
+});
+
+router.get('/api/admin/telemetry/service/:category', adminAuth, (req: Request, res: Response) => {
+  const category = req.params.category;
+  const limit = parseInt(req.query.limit as string || '100', 10);
+  const logs = getFilteredDeviceLogs({ category, limit });
+  return res.json({ ok: true, category, count: logs.length, logs });
+});
+
+router.post('/api/admin/shell/clear', adminAuth, (req: Request, res: Response) => {
+  clearDeviceLogs();
+  return res.json({ ok: true, message: 'Shell connectivity log buffer cleared.' });
+});
+
+// 1. Dashboard Overview Stats & Component Health
+router.get('/api/admin/overview', adminAuth, (req: Request, res: Response) => {
+  const tSys0 = performance.now();
+  const extCount = (systemDb.prepare('SELECT COUNT(*) as count FROM extensions').get() as CountRow).count;
+  const handsetCount = (systemDb.prepare('SELECT COUNT(*) as count FROM physical_handsets').get() as CountRow).count;
+  const pinCount = (systemDb.prepare('SELECT COUNT(*) as count FROM softphone_pins WHERE claimed = 0').get() as CountRow).count;
+  const routerCount = (systemDb.prepare('SELECT COUNT(*) as count FROM routers').get() as CountRow).count;
+  const discoveredCount = (systemDb.prepare("SELECT COUNT(*) as count FROM discovered_devices WHERE status = 'PENDING_ADOPTION'").get() as CountRow).count;
+  const firmwareCount = (systemDb.prepare("SELECT COUNT(*) as count FROM firmware_binaries WHERE status IN ('AVAILABLE', 'DOWNLOADED', 'CUSTOM_UPLOAD')").get() as CountRow).count;
+  const sysPages = systemDb.pragma('page_count', { simple: true });
+  const tSys = performance.now() - tSys0;
+
+  const tVault0 = performance.now();
+  const msgCount = (vaultDb.prepare('SELECT COUNT(*) as count FROM messages').get() as CountRow).count;
+  const fileCount = (vaultDb.prepare('SELECT COUNT(*) as count FROM media_vault_files').get() as CountRow).count;
+  const policy = vaultDb.prepare('SELECT * FROM gdpr_retention_policy WHERE id = 1').get() as GdprRetentionPolicyRow | undefined;
+  const tVault = performance.now() - tVault0;
+
+  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow;
+  const socketStats = getSocketStats();
+
+  const storageRow = vaultDb.prepare('SELECT COALESCE(SUM(file_size), 0) as totalBytes FROM media_vault_files').get() as TotalBytesRow | undefined;
+  const totalBytes = storageRow?.totalBytes || 0;
+
+  const mem = process.memoryUsage();
+  const memMb = (mem.rss / (1024 * 1024)).toFixed(1);
+
+  // Query all configured PBX instances
+  const pbxInstances = systemDb.prepare(`
+    SELECT id, name, host, sip_port, sip_transport, pbx_type, is_active, is_default,
+           auto_sync_enabled, last_sync_at, last_sync_status,
+           last_ping_status, last_ping_rtt, last_ping_at,
+           (SELECT COUNT(*) FROM extensions e WHERE e.pbx_id = pbx_instances.id) as extension_count
+    FROM pbx_instances
+    ORDER BY is_default DESC, name ASC
+  `).all() as PbxInstanceRow[];
+
+  // Live Component Health Matrix
+  const components = [
+    {
+      id: 'api',
+      name: 'HTTP Application Server',
+      status: 'operational',
+      latency: `${tSys.toFixed(2)}ms`,
+      details: `Node.js ${process.version} · Memory: ${memMb} MB RSS · Port ${PORT}`,
+      badge: 'Active'
+    },
+    {
+      id: 'socket',
+      name: 'WebSocket Signaling Service',
+      status: 'operational',
+      latency: '< 1ms',
+      details: `${socketStats.connectedClients} active softphone connection(s)`,
+      badge: 'Online'
+    },
+    {
+      id: 'system_db',
+      name: 'Operational Database (system.db)',
+      status: 'operational',
+      latency: `${tSys.toFixed(2)}ms`,
+      details: `SQLite 3 · WAL Mode · ${sysPages} allocated database page(s)`,
+      badge: 'Healthy'
+    },
+    {
+      id: 'vault_db',
+      name: 'Encrypted Vault (comms_vault.db)',
+      status: 'operational',
+      latency: `${tVault.toFixed(2)}ms`,
+      details: `AES-256-GCM · ${msgCount} encrypted record(s) · ${fileCount} stored file(s)`,
+      badge: 'Encrypted'
+    },
+    {
+      id: 'softphone_prov',
+      name: 'Softphone Provisioning Service',
+      status: 'operational',
+      latency: '< 1ms',
+      details: `${pinCount} pending unclaimed claim code(s)`,
+      badge: 'Active'
+    },
+    {
+      id: 'deskphone_prov',
+      name: 'Deskphone Auto-Provisioning Service',
+      status: 'operational',
+      latency: '< 1ms',
+      details: `${handsetCount} registered hardware MAC address(es)`,
+      badge: 'Active'
+    },
+    {
+      id: 'router_engine',
+      name: 'Network Gateway Engine',
+      status: 'operational',
+      latency: '< 1ms',
+      details: `${routerCount} configured gateway profile(s)`,
+      badge: 'Active'
+    },
+    {
+      id: 'firmware_repo',
+      name: 'Firmware Binary Repository',
+      status: 'operational',
+      latency: '< 1ms',
+      details: `${firmwareCount} firmware image package(s) cached internally`,
+      badge: 'Ready'
+    },
+    ...pbxInstances.map(p => {
+      const answered = p.last_ping_status === 'CONNECTED';
+      const failed = p.last_ping_status === 'FAILED';
+      const role = p.is_default ? 'Primary core' : (p.is_active ? 'Cluster node' : 'Inactive');
+      return {
+        id: `pbx_${p.id}`,
+        name: `PBX: ${p.name}`,
+        status: answered ? 'operational' : (failed ? 'degraded' : 'unknown'),
+        latency: answered && p.last_ping_rtt && p.last_ping_rtt !== '-' ? `${p.last_ping_rtt} ms` : '—',
+        details: `Target: ${p.host}:${p.sip_port} (${p.sip_transport}) · ${p.extension_count || 0} extension(s) bound. ${
+          answered ? `Last probe ${p.last_ping_rtt} ms.` : (failed ? 'Last probe received no SIP response.' : 'Latency has not been measured.')
+        }`,
+        badge: failed ? 'Unreachable' : (answered ? role : 'Not probed')
+      };
+    }),
+    {
+      id: 'gdpr_daemon',
+      name: 'Automated Retention Daemon',
+      status: policy?.auto_prune_enabled ? 'operational' : 'paused',
+      latency: '-',
+      details: `Prune: Chat ${policy?.chat_retention_days || 90}d · Media ${policy?.media_retention_days || 90}d`,
+      badge: policy?.auto_prune_enabled ? 'Active' : 'Disabled'
+    }
+  ];
+
+  return res.json({
+    ok: true,
+    stats: {
+      extensions: extCount,
+      handsets: handsetCount,
+      unclaimedPins: pinCount,
+      routers: routerCount,
+      firmwareCount: firmwareCount,
+      discoveredDevices: discoveredCount,
+      autoAdoptEnabled: config.auto_adopt_enabled === 1,
+      autoSync: {
+        enabled: config.auto_sync_enabled === 1,
+        intervalMins: config.auto_sync_interval_mins || 5,
+        lastSyncAt: config.last_sync_at,
+        lastSyncStatus: config.last_sync_status || 'IDLE'
+      },
+      messages: msgCount,
+      vaultFiles: fileCount,
+      storageMb: (totalBytes / (1024 * 1024)).toFixed(2),
+      messagingStats: {
+        activeSockets: socketStats.connectedClients,
+        totalMessages: msgCount,
+        totalFiles: fileCount,
+        storageBytes: totalBytes,
+        storageMb: (totalBytes / (1024 * 1024)).toFixed(2)
+      },
+      uptimeSeconds: Math.floor(process.uptime()),
+      pbxServer: `${config.pbx_server}:${config.pbx_port} (${config.pbx_transport})`,
+      pbxInstances,
+      activePbxCount: pbxInstances.filter(p => p.is_active === 1).length,
+      handlerUrl: config.data_handler_url,
+      licenseKey: config.license_key,
+      licenseStatus: licenseState.status,
+      isLicenseActive: licenseState.isActive
+    },
+    components
+  });
+});
+
+// Purge dummy/test data from communications vault
+router.post('/api/admin/vault/purge', adminAuth, (req: Request, res: Response) => {
+  vaultDb.exec('DELETE FROM messages; DELETE FROM media_vault_files;');
+  logActivity('VAULT_PURGE', 'All messages and media files were purged by administrator.', req.ip);
+  return res.json({ ok: true, message: 'Communications vault purged. Message and file counts reset to 0.' });
+});
+
+// 2. Extensions Management
+router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => {
+  const adminUser = (req as AdminRequest).adminUser;
+  const canViewSecret = Boolean(
+    adminUser && (adminUser.role === 'superadmin' || adminUser.role === 'SUPERADMIN' || (Array.isArray(adminUser.permissions) && adminUser.permissions.includes('manage_extensions')))
+  );
+  const rows = systemDb.prepare(`
+    SELECT e.extension, e.sip_username, ${canViewSecret ? 'e.sip_password' : "'' as sip_password"}, e.display_name, e.email, e.is_active, e.created_at,
+           e.last_registered_at, e.last_ip, e.user_agent, e.pbx_id,
+           CASE WHEN length(e.sip_password) = 64 AND e.sip_password GLOB '[0-9a-fA-F]*' THEN 1 ELSE 0 END as has_web_hash,
+           CASE WHEN e.sip_password IS NULL OR e.sip_password = '' OR e.sip_password = 'ExtPassword123!' THEN 1 ELSE 0 END as password_missing,
+           COALESCE(p.name, 'Primary PBX Core') as pbx_name,
+           COALESCE(p.host, 'pbx.chriskendall.media') as pbx_host,
+           COALESCE(p.sip_port, 5060) as pbx_port,
+           COALESCE(p.sip_transport, 'UDP') as pbx_transport,
+           (SELECT p2.code FROM softphone_pins p2 WHERE p2.extension = e.extension AND p2.claimed = 0 LIMIT 1) as active_pin,
+           (SELECT COUNT(*) FROM physical_handsets h WHERE h.extension = e.extension) as bound_handsets
+    FROM extensions e
+    LEFT JOIN pbx_instances p ON e.pbx_id = p.id
+    ORDER BY e.extension ASC
+  `).all();
+  return res.json({ ok: true, extensions: rows });
+});
+
+router.post('/api/admin/extensions', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const { extension, username, password, displayName, email, pbx_id } = req.body;
+  const cleanExt = String(extension || '').trim();
+  const cleanPass = String(password || '');
+  if (!cleanExt || !cleanPass.trim()) {
+    return res.status(400).json({ ok: false, error: 'Extension and password are required.' });
+  }
+  if (!EXTENSION_RE.test(cleanExt)) {
+    return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
+  }
+
+  const cleanUser = String(username || cleanExt).trim();
+  const cleanName = String(displayName || `Extension ${cleanExt}`).trim();
+  const cleanEmail = String(email || '').trim();
+  const targetPbxId = String(pbx_id || 'default').trim() || 'default';
+  if (!validEmail(cleanEmail)) {
+    return res.status(400).json({ ok: false, error: 'Enter a valid email address, or leave it blank.' });
+  }
+  const existing = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?').get(cleanExt);
+  if (existing) {
+    return res.status(409).json({ ok: false, error: `Extension ${cleanExt} already exists. Edit it instead of creating it again.` });
+  }
+
+  systemDb.prepare(`
+    INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, pbx_id)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(cleanExt, cleanUser, cleanPass, cleanName, cleanEmail, targetPbxId);
+
+  broadcastDeviceLog('SOFTPHONE', 'INFO', `[Extension Managed] Extension ${cleanExt} (${cleanName}) configured`, {
+    deviceIdentifier: `Ext ${cleanExt}`,
+    ipAddress: req.ip
+  });
+
+  return res.json({ ok: true, message: `Extension ${cleanExt} saved successfully.` });
+});
+
+router.put('/api/admin/extensions/:ext/email', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const ext = String(req.params.ext || '').trim();
+  const email = String(req.body.email || '').trim();
+  if (!EXTENSION_RE.test(ext)) {
+    return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
+  }
+  if (!validEmail(email)) {
+    return res.status(400).json({ ok: false, error: 'Enter a valid email address, or leave it blank.' });
+  }
+  const updated = systemDb.prepare('UPDATE extensions SET email = ? WHERE extension = ?').run(email, ext);
+  if (updated.changes === 0) {
+    return res.status(404).json({ ok: false, error: `Extension ${ext} was not found.` });
+  }
+  try {
+    vaultDb.prepare('UPDATE contacts SET email = ? WHERE extension = ?').run(email, ext);
+  } catch {}
+  broadcastDeviceLog('SOFTPHONE', 'INFO', `[Extension Email Updated] Extension ${ext} email set to "${email}"`, {
+    deviceIdentifier: `Ext ${ext}`,
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, message: `Email for Extension ${ext} updated.` });
+});
+
+router.put('/api/admin/extensions/:ext/password', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const ext = String(req.params.ext || '').trim();
+  const password = String(req.body.password || '');
+  if (!EXTENSION_RE.test(ext)) {
+    return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
+  }
+  if (!password.trim()) {
+    return res.status(400).json({ ok: false, error: 'Password cannot be empty.' });
+  }
+  const updated = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(password, ext);
+  if (updated.changes === 0) {
+    return res.status(404).json({ ok: false, error: `Extension ${ext} was not found.` });
+  }
+  broadcastDeviceLog('SOFTPHONE', 'INFO', `[Extension Password Updated] Extension ${ext} SIP password/secret updated by administrator`, {
+    deviceIdentifier: `Ext ${ext}`,
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, message: `SIP Password for Extension ${ext} updated successfully.` });
+});
+
+router.put('/api/admin/extensions/:ext', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const ext = req.params.ext;
+  const { displayName, username, password, email, pbx_id } = req.body;
+  const current = systemDb.prepare('SELECT * FROM extensions WHERE extension = ?').get(ext) as ExtensionRow | undefined;
+  if (!current) {
+    return res.status(404).json({ ok: false, error: 'Extension not found.' });
+  }
+  const cleanName = displayName !== undefined ? String(displayName).trim() : current.display_name;
+  const cleanUser = username !== undefined ? String(username).trim() : current.sip_username;
+  const cleanPass = password !== undefined && String(password).trim().length > 0 ? String(password).trim() : current.sip_password;
+  const cleanEmail = email !== undefined ? String(email).trim() : (current.email || '');
+  if (!validEmail(cleanEmail)) {
+    return res.status(400).json({ ok: false, error: 'Enter a valid email address, or leave it blank.' });
+  }
+  const cleanPbx = pbx_id !== undefined ? String(pbx_id).trim() : (current.pbx_id || 'default');
+
+  systemDb.prepare(`
+    UPDATE extensions
+    SET display_name = ?, sip_username = ?, sip_password = ?, email = ?, pbx_id = ?
+    WHERE extension = ?
+  `).run(cleanName, cleanUser, cleanPass, cleanEmail, cleanPbx, ext);
+
+  broadcastDeviceLog('SOFTPHONE', 'INFO', `[Extension Updated] Extension ${ext} details updated`, {
+    deviceIdentifier: `Ext ${ext}`,
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, message: `Extension ${ext} updated successfully.` });
+});
+
+router.delete('/api/admin/extensions/:ext', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const ext = String(req.params.ext || '').trim();
+  const removed = systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  if (removed.changes === 0) {
+    return res.status(404).json({ ok: false, error: `Extension ${ext} was not found.` });
+  }
+  try { systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(ext); } catch {}
+  try { systemDb.prepare('DELETE FROM address_book_extensions WHERE extension = ?').run(ext); } catch {}
+  try { vaultDb.prepare('DELETE FROM contacts WHERE extension = ?').run(ext); } catch {}
+  broadcastDeviceLog('SOFTPHONE', 'WARN', `[Extension Removed] Extension ${ext} deleted from directory`, {
+    deviceIdentifier: `Ext ${ext}`,
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, message: `Extension ${ext} removed.` });
+});
+
+// 3. Generate 8-Digit Softphone PIN (auto-provisions Yeastar SIP secret if missing)
+router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions'), async (req: Request, res: Response) => {
+  const { extension, expiryHours } = req.body;
+  const cleanExt = String(extension || '').trim();
+  if (!EXTENSION_RE.test(cleanExt)) {
+    return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
+  }
+  const owned = systemDb.prepare('SELECT extension, sip_password, display_name, pbx_id FROM extensions WHERE extension = ?').get(cleanExt) as (ExtensionRow & { pbx_id?: string }) | undefined;
+  if (!owned) {
+    return res.status(404).json({ ok: false, error: `Extension ${cleanExt} was not found.` });
+  }
+
+  let extPass = String(owned.sip_password || '').trim();
+  const isMissingOrInvalidSecret = !extPass || extPass === 'ExtPassword123!' || (extPass.length === 64 && /^[a-f0-9]{64}$/i.test(extPass));
+  let secretAutoProvisioned = false;
+
+  if (isMissingOrInvalidSecret) {
+    // Attempt automatic Yeastar API SIP secret provisioning so the admin never has to enter passwords manually
+    const pbxId = owned.pbx_id || 'default';
+    const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(pbxId) as PbxInstanceRow | undefined;
+    const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+
+    const pbxType = (inst?.pbx_type || cfg?.pbx_type || 'yeastar_api') as PbxSyncConfig['type'];
+    const apiHost = (inst?.api_host || inst?.host || cfg?.api_host || cfg?.pbx_server || '').trim();
+    const apiPort = Number(inst?.api_port || cfg?.api_port || 8260);
+    const apiUser = (inst?.api_user || cfg?.api_user || '').trim();
+    const apiSecret = (inst?.api_secret || cfg?.api_secret || '').trim();
+    const apiProtocol = ((inst?.api_protocol || cfg?.api_protocol || (apiPort === 8088 ? 'http' : 'https')) as 'http' | 'https');
+    const apiPath = (inst?.api_path || cfg?.api_path || 'api/v2.0.0').trim();
+    const verifySsl = Boolean(inst?.verify_ssl ?? cfg?.verify_ssl ?? 0);
+
+    if (pbxType === 'yeastar_api' && apiHost && apiUser && apiSecret) {
+      const generatedSecret = generateStrongSipSecret();
+      const pushRes = await pushExtensionSecretToYeastar(
+        { pbxId, type: 'yeastar_api', host: apiHost, port: apiPort, username: apiUser, secret: apiSecret, protocol: apiProtocol, apiPath, verifySsl },
+        cleanExt,
+        generatedSecret
+      );
+      if (pushRes.ok) {
+        systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(generatedSecret, cleanExt);
+        extPass = generatedSecret;
+        secretAutoProvisioned = true;
+        broadcastDeviceLog('PBX', 'SUCCESS', `[Auto-Secret] Provisioned fresh SIP secret on Yeastar PBX for Ext ${cleanExt}`, {
+          deviceIdentifier: `Ext ${cleanExt}`,
+          ipAddress: req.ip
+        });
+      } else {
+        return res.status(400).json({
+          ok: false,
+          error: `Extension ${cleanExt} has no SIP secret stored (Yeastar API hides existing passwords as SHA-256 hashes), and automatic Yeastar secret push failed: ${pushRes.error}. Please check your Yeastar API credentials or set the extension password manually.`
+        });
+      }
+    } else {
+      return res.status(400).json({
+        ok: false,
+        error: `Extension ${cleanExt} does not have a SIP registration secret set. Configure Yeastar API credentials to auto-provision secrets, or click "Password" to set it manually.`
+      });
+    }
+  }
+
+  const hours = parseExpiryHours(expiryHours);
+  if (hours === null) {
+    return res.status(400).json({ ok: false, error: 'PIN expiry must be between 1 and 8760 hours.' });
+  }
+
+  // Generate a random 8-digit PIN
+  const pin = crypto.randomInt(10000000, 100000000).toString();
+  const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+
+  // Invalidate previous unclaimed PINs for this extension
+  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
+
+  systemDb.prepare(`
+    INSERT INTO softphone_pins (code, extension, expires_at)
+    VALUES (?, ?, ?)
+  `).run(pin, cleanExt, expiresAt);
+
+  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[PIN Generated] 8-digit setup PIN [${pin}] issued for Ext ${cleanExt}${secretAutoProvisioned ? ' (SIP secret auto-provisioned on Yeastar)' : ''}`, {
+    deviceIdentifier: `Ext ${cleanExt}`,
+    ipAddress: req.ip,
+    metadata: { code: pin, expiresAt, secretAutoProvisioned }
+  });
+
+  return res.json({
+    ok: true,
+    code: pin,
+    extension: cleanExt,
+    expiresAt,
+    secretAutoProvisioned,
+    message: secretAutoProvisioned
+      ? `8-digit PIN ${pin} generated for extension ${cleanExt} (SIP secret automatically provisioned on Yeastar PBX).`
+      : `8-digit PIN ${pin} generated for extension ${cleanExt}.`
+  });
+});
+
+// 3b. Quick Pull & Provision Extension
+router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermission('manage_extensions'), async (req: Request, res: Response) => {
+  const { extension, displayName, sipPassword, expiryHours, queryPbx, amiConfig } = req.body;
+  const cleanExt = String(extension || '').trim();
+  if (!EXTENSION_RE.test(cleanExt)) {
+    return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
+  }
+  const hours = parseExpiryHours(expiryHours);
+  if (hours === null) {
+    return res.status(400).json({ ok: false, error: 'PIN expiry must be between 1 and 8760 hours.' });
+  }
+  if (sipPassword && !String(sipPassword).trim()) {
+    return res.status(400).json({ ok: false, error: 'SIP password cannot be blank. Leave it empty to generate one.' });
+  }
+
+  const serverCfg = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
+
+  // 1. Check if extension exists, or query the configured PBX if requested
+  let extRecord = systemDb.prepare('SELECT * FROM extensions WHERE extension = ?').get(cleanExt) as ExtensionRow | undefined;
+  let pbxWarning = '';
+
+  if (!extRecord && queryPbx) {
+    const effectiveType = (amiConfig?.type || serverCfg.pbx_type || 'yeastar_api') as PbxSyncConfig['type'];
+    const syncConfig: PbxSyncConfig = {
+      type: effectiveType,
+      host: amiConfig?.host || serverCfg.api_host || serverCfg.pbx_server,
+      port: parseInt(String(amiConfig?.port || serverCfg.api_port || (effectiveType === 'yeastar_api' ? 8260 : 5038)), 10),
+      username: amiConfig?.username || serverCfg.api_user || '',
+      secret: amiConfig?.secret || serverCfg.api_secret || '',
+      protocol: (amiConfig?.protocol || serverCfg.api_protocol) === 'http' ? 'http' : 'https',
+      apiPath: amiConfig?.apiPath || serverCfg.api_path || 'api/v2.0.0',
+      verifySsl: amiConfig?.verifySsl !== undefined ? Boolean(amiConfig.verifySsl) : Boolean(serverCfg.verify_ssl)
+    };
+    const pulled = await syncExtensionsFromPbx(syncConfig);
+    extRecord = systemDb.prepare('SELECT * FROM extensions WHERE extension = ?').get(cleanExt) as ExtensionRow | undefined;
+    if (!extRecord && !pulled.success) {
+      return res.status(502).json({
+        ok: false,
+        error: pulled.message || 'PBX query failed. Uncheck the PBX lookup to create the extension locally.'
+      });
+    }
+    if (!extRecord) {
+      pbxWarning = pulled.message || 'The PBX did not return this extension. A local extension was created.';
+    }
+  }
+
+  // 2. If still doesn't exist, register with provided or auto-generated SIP password
+  if (!extRecord) {
+    const generatedPwd = sipPassword || crypto.randomBytes(8).toString('hex');
+    const name = displayName || `Extension ${cleanExt}`;
+
+    systemDb.prepare(`
+      INSERT INTO extensions (extension, sip_username, sip_password, display_name)
+      VALUES (?, ?, ?, ?)
+    `).run(cleanExt, cleanExt, generatedPwd, name);
+
+    extRecord = {
+      extension: cleanExt,
+      sip_username: cleanExt,
+      sip_password: generatedPwd,
+      display_name: name,
+      is_active: 1
+    };
+  } else if (displayName || sipPassword) {
+    if (displayName) extRecord.display_name = displayName;
+    if (sipPassword) extRecord.sip_password = sipPassword;
+
+    systemDb.prepare(`
+      UPDATE extensions 
+      SET display_name = ?, sip_password = ?
+      WHERE extension = ?
+    `).run(extRecord.display_name, extRecord.sip_password, cleanExt);
+  }
+
+  // 3. Issue fresh 8-digit PIN
+  const pin = crypto.randomInt(10000000, 100000000).toString();
+  const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+
+  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
+  systemDb.prepare(`
+    INSERT INTO softphone_pins (code, extension, expires_at)
+    VALUES (?, ?, ?)
+  `).run(pin, cleanExt, expiresAt);
+
+  const deepLink = `merlinsip://provision?code=${pin}&handler=${encodeURIComponent(serverCfg.data_handler_url)}`;
+  const welcomeCard = `========================================\nMerlinSIP Softphone Configuration Card\n========================================\nUser / Display Name: ${extRecord.display_name}\nExtension Number:    ${cleanExt}\n8-Digit Setup PIN:   ${pin}\nAuto-Setup Link:     ${deepLink}\nHandler Gateway:     ${serverCfg.data_handler_url}\nCode Expiration:     ${expiresAt}\n\nInstructions:\n1. Download or open MerlinSIP Softphone.\n2. In the setup prompt, enter the 8-Digit PIN [${pin}] or click the Auto-Setup link above.\n3. Your softphone will configure its SIP credentials and connect to the secure chat network automatically!`;
+
+  return res.json({
+    ok: true,
+    extension: cleanExt,
+    displayName: extRecord.display_name,
+    code: pin,
+    expiresAt,
+    warning: pbxWarning || undefined,
+    handlerUrl: serverCfg.data_handler_url,
+    pbxServer: serverCfg.pbx_server,
+    deepLink,
+    userWelcomeCard: welcomeCard
+  });
+});
+
+function catalogFirmwareNotes(model: { directDownloadUrl?: string; firmwareNotes?: string }): string {
+  if (model.directDownloadUrl) {
+    return model.firmwareNotes || 'Standard tested vendor release';
+  }
+  return `${model.firmwareNotes ? `${model.firmwareNotes}. ` : ''}Upload only. This catalog has no direct firmware file.`;
+}
+
+// Device Catalogs Metadata Endpoint (Full Makes & Models for Handsets & Routers)
+router.get('/api/admin/catalogs', adminAuth, (req: Request, res: Response) => {
+  return res.json({
+    ok: true,
+    handsets: HANDSET_CATALOG,
+    routers: ROUTER_CATALOG
+  });
+});
+
+// Dynamic Profile & Firmware Preview Endpoint
+router.post('/api/admin/catalogs/preview', adminAuth, (req: Request, res: Response) => {
+  const { type, brand, model, extension, displayName, vlan, subnet, alg, qos } = req.body || {};
+  const serverCfg = (getServerConfigStmt.get() as ServerConfigRow | undefined) || {
+    pbx_server: 'pbx.chriskendall.media',
+    pbx_port: 5060,
+    pbx_transport: 'UDP',
+    data_handler_url: 'https://handler.chriskendall.media'
+  };
+
+  if (type === 'router') {
+    const brandMeta = ROUTER_CATALOG.find(r => r.id === (brand || '').toLowerCase());
+    const modelMeta = brandMeta?.models.find(m => m.id === model) || brandMeta?.models[0];
+    const gen = generateRouterConfig(brand || 'mikrotik', {
+      siteName: 'Standard Branch Deployment',
+      brand: brand || 'mikrotik',
+      model: model || 'hex',
+      voiceVlanId: parseInt(vlan || '20', 10),
+      voiceSubnet: subnet || '10.20.0.1/24',
+      disableSipAlg: alg !== false,
+      enableQos: qos !== false,
+      pbxServer: serverCfg.pbx_server,
+      dataHandlerUrl: serverCfg.data_handler_url
+    });
+    const localFwPath = (brandMeta && modelMeta) ? findFirmwareFile(brandMeta.id, modelMeta.firmwareFilename, modelMeta.id) : null;
+    return res.json({
+      ok: true,
+      type: 'router',
+      brand: brandMeta?.name || brand,
+      model: modelMeta?.name || model,
+      extension: brandMeta?.configExt || '.rsc',
+      firmware: modelMeta ? {
+        version: modelMeta.firmwareVersion,
+        url: modelMeta.firmwareUrl,
+        directDownloadUrl: modelMeta.directDownloadUrl || null,
+        filename: modelMeta.firmwareFilename,
+        notes: catalogFirmwareNotes(modelMeta),
+        isCached: !!localFwPath,
+        localServingUrl: `${serverCfg.data_handler_url || ''}/firmware/${brandMeta?.id}/${modelMeta.id}/${modelMeta.firmwareFilename}`
+      } : null,
+      content: gen.content
+    });
+  } else {
+    // Handset
+    const brandMeta = HANDSET_CATALOG.find(h => h.id === (brand || 'yealink').toLowerCase());
+    const modelMeta = brandMeta?.models.find(m => m.id === model) || brandMeta?.models[0];
+    const requestedLines = req.body?.lineCount;
+    const previewSite = siteDefaultsForPbx(null);
+    const previewCfg: HandsetAccountConfig = {
+      extension: extension || '101',
+      username: extension || '101',
+      password: '{{SIP_PASSWORD}}',
+      displayName: displayName || 'Standard Deskphone',
+      sipServer: serverCfg.pbx_server,
+      sipPort: serverCfg.pbx_port,
+      sipTransport: serverCfg.pbx_transport || 'UDP',
+      dataHandlerUrl: serverCfg.data_handler_url || '',
+      timezone: previewSite.timezone,
+      dialPlan: previewSite.dialPlan
+    };
+    if (requestedLines !== undefined && requestedLines !== null && requestedLines !== '') {
+      const n = Number(requestedLines);
+      if (!Number.isInteger(n) || n < 1 || n > 16) {
+        return res.status(400).json({ ok: false, error: 'lineCount must be an integer from 1 to 16.' });
+      }
+      previewCfg.lineCount = n;
+    }
+    const conf = generateDefaultHandsetConfig(brand || 'yealink', previewCfg, model);
+
+    const localFwPath = (brandMeta && modelMeta) ? findFirmwareFile(brandMeta.id, modelMeta.firmwareFilename, modelMeta.id) : null;
+    return res.json({
+      ok: true,
+      type: 'handset',
+      brand: brandMeta?.name || brand,
+      model: modelMeta?.name || model,
+      extension: brandMeta?.configExt || '.cfg',
+      firmware: modelMeta ? {
+        version: modelMeta.firmwareVersion,
+        url: modelMeta.firmwareUrl,
+        directDownloadUrl: modelMeta.directDownloadUrl || null,
+        filename: modelMeta.firmwareFilename,
+        notes: catalogFirmwareNotes(modelMeta),
+        isCached: !!localFwPath,
+        localServingUrl: `${serverCfg.data_handler_url || ''}/firmware/${brandMeta?.id}/${modelMeta.id}/${modelMeta.firmwareFilename}`
+      } : null,
+      content: conf
+    });
+  }
+});
+
+// ==============================================================================
+// 3.1 Firmware Repository & Automated Downloader Endpoints
+// ==============================================================================
+// GET /api/admin/firmware/status — Returns catalog & internal disk cache status
+router.get('/api/admin/firmware/status', adminAuth, (req: Request, res: Response) => {
+  try {
+    const catalog = getFirmwareCatalogStatus();
+    return res.json({ ok: true, catalog });
+  } catch (err: unknown) {
+    return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) || 'Failed to retrieve firmware status' });
+  }
+});
+
+// POST /api/admin/firmware/download — Trigger auto-download to internal directory for a model
+router.post('/api/admin/firmware/download', adminAuth, async (req: Request, res: Response) => {
+  const { brand, model, customUrl } = req.body;
+  if (!brand || !model) {
+    return res.status(400).json({ ok: false, error: 'Missing required parameters: brand and model' });
+  }
+
+  try {
+    const result = await downloadFirmwareForModel(brand, model, customUrl);
+    broadcastDeviceLog('FIRMWARE', 'INFO', `[Firmware Cached] Download completed for ${brand.toUpperCase()} ${model} (${result?.filename || 'binary'})`, {
+      ipAddress: req.ip,
+      metadata: { brand, model, filename: result?.filename }
+    });
+    return res.json({ ok: true, result });
+  } catch (err: unknown) {
+    broadcastDeviceLog('FIRMWARE', 'ERROR', `[Firmware Download Failed] ${brand.toUpperCase()} ${model}: ${err instanceof Error ? err.message : String(err) || 'Error'}`, { ipAddress: req.ip });
+    return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) || 'Download failed' });
+  }
+});
+
+// POST /api/admin/firmware/sync-all — Trigger batch auto-download of all stable firmwares
+router.post('/api/admin/firmware/sync-all', adminAuth, async (req: Request, res: Response) => {
+  try {
+    const result = await syncAllStableFirmwares();
+    broadcastDeviceLog('FIRMWARE', 'SUCCESS', `[Firmware Batch Sync] Completed across catalog (${result.queued} models queued)`, {
+      ipAddress: req.ip
+    });
+    return res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    broadcastDeviceLog('FIRMWARE', 'ERROR', `[Firmware Batch Sync Failed] ${err instanceof Error ? err.message : String(err) || 'Error'}`, { ipAddress: req.ip });
+    return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) || 'Batch sync failed' });
+  }
+});
+
+// POST /api/admin/firmware/upload — Upload binary directly to model directory
+router.post('/api/admin/firmware/upload', adminAuth, firmwareUpload.single('firmwareFile'), (req: Request, res: Response) => {
+  const { brand, model } = req.body;
+  if (!brand || !model || !req.file) {
+    return res.status(400).json({ ok: false, error: 'Missing required fields: brand, model, and firmwareFile' });
+  }
+
+  try {
+    const result = saveUploadedFirmware(brand, model, req.file.originalname, req.file.buffer);
+    broadcastDeviceLog('FIRMWARE', 'SUCCESS', `[Firmware Uploaded] Binary [${req.file.originalname}] saved for ${brand.toUpperCase()} ${model}`, {
+      ipAddress: req.ip,
+      metadata: { brand, model, filename: req.file.originalname, size: req.file.size }
+    });
+    return res.json({ ok: true, result });
+  } catch (err: unknown) {
+    return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) || 'Upload failed' });
+  }
+});
+
+// DELETE /api/admin/firmware/:brand/:model — Purge local firmware file
+router.delete('/api/admin/firmware/:brand/:model', adminAuth, (req: Request, res: Response) => {
+  const { brand, model } = req.params;
+  try {
+    deleteFirmwareFile(brand, model);
+    broadcastDeviceLog('FIRMWARE', 'WARN', `[Firmware Purged] Local firmware file for ${brand.toUpperCase()} ${model} deleted by admin`, {
+      ipAddress: req.ip
+    });
+    return res.json({ ok: true, message: `Local firmware for ${brand} ${model} removed.` });
+  } catch (err: unknown) {
+    return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) || 'Delete failed' });
+  }
+});
+
+// 4. Physical Handsets Management
+router.get('/api/admin/handsets', adminAuth, (req: Request, res: Response) => {
+  const rows = systemDb.prepare(`
+    SELECT h.mac_address, h.brand, h.model, h.line_label, h.blf_keys_json, h.custom_config, h.last_provisioned_at,
+           h.ip_address, h.user_agent, h.firmware_version,
+           e.extension, e.display_name
+    FROM physical_handsets h
+    JOIN extensions e ON h.extension = e.extension
+    ORDER BY h.created_at DESC
+  `).all();
+  return res.json({ ok: true, handsets: rows });
+});
+
+router.get('/api/admin/handsets/:mac/preview', adminAuth, (req: Request, res: Response) => {
+  const cleanMac = req.params.mac.toLowerCase().replace(/[^0-9a-f]/g, '');
+  const handset = systemDb.prepare(`
+    SELECT h.mac_address, h.brand, h.model, h.line_label, h.line_count, h.blf_keys_json, h.custom_config,
+           e.extension, e.sip_username, e.sip_password, e.display_name, e.is_active, e.pbx_id
+    FROM physical_handsets h
+    JOIN extensions e ON h.extension = e.extension
+    WHERE LOWER(REPLACE(h.mac_address, ':', '')) = ?
+  `).get(cleanMac) as HandsetWithExtensionRow | undefined;
+
+  if (!handset) {
+    return res.status(404).json({ ok: false, error: 'Handset not found.' });
+  }
+
+  const config = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
+  let blfKeys = [];
+  try { if (handset.blf_keys_json) blfKeys = JSON.parse(handset.blf_keys_json); } catch {}
+  const previewHandsetSite = siteDefaultsForPbx((handset as { pbx_id?: string }).pbx_id);
+
+  const accountCfg: HandsetAccountConfig = {
+    extension: handset.extension,
+    username: handset.sip_username,
+    password: handset.sip_password,
+    displayName: handset.line_label || handset.display_name,
+    sipServer: config.pbx_server,
+    sipPort: config.pbx_port,
+    sipTransport: config.pbx_transport,
+    dataHandlerUrl: config.data_handler_url,
+    blfKeys,
+    timezone: previewHandsetSite.timezone,
+    dialPlan: previewHandsetSite.dialPlan
+  };
+  if (handset.line_count != null && Number.isInteger(Number(handset.line_count))) {
+    accountCfg.lineCount = Number(handset.line_count);
+  }
+
+  const defaultContent = generateDefaultHandsetConfig(handset.brand, accountCfg, handset.model);
+  const isCustomized = !!(handset.custom_config && handset.custom_config.trim().length > 0);
+  const rawContent = (isCustomized ? handset.custom_config : defaultContent) || defaultContent;
+  const resolvedContent = substituteTemplateVariables(rawContent, config, accountCfg);
+
+  return res.json({
+    ok: true,
+    macAddress: cleanMac,
+    brand: handset.brand,
+    model: handset.model,
+    extension: handset.extension,
+    displayName: handset.display_name,
+    isCustomized,
+    content: rawContent,
+    resolvedContent,
+    defaultContent
+  });
+});
+
+router.get('/api/admin/handsets/:mac/log', adminAuth, (req: Request, res: Response) => {
+  const limit = parseInt(String(req.query.limit || '40'), 10);
+  const found = readDeviceProvisionLog(req.params.mac, Number.isFinite(limit) ? limit : 40);
+  if (!found) {
+    return res.status(404).json({ ok: false, error: 'No device record for that MAC.' });
+  }
+  const mac = req.params.mac.toUpperCase().replace(/[^0-9A-F]/g, '');
+  const logs = found.logs.map(event => ({
+    id: event.id,
+    timestamp: event.at,
+    category: 'DESKPHONE',
+    level: event.level,
+    kind: event.kind,
+    message: event.message,
+    deviceIdentifier: mac,
+    ipAddress: ''
+  }));
+  return res.json({ ok: true, mac, store: found.store, count: logs.length, logs });
+});
+
+router.put('/api/admin/handsets/:mac/config', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
+  const cleanMac = req.params.mac.toLowerCase().replace(/[^0-9a-f]/g, '');
+  const { customConfig } = req.body;
+
+  systemDb.prepare(`
+    UPDATE physical_handsets
+    SET custom_config = ?
+    WHERE LOWER(REPLACE(mac_address, ':', '')) = ?
+  `).run(customConfig || '', cleanMac);
+
+  recordDeviceProvisionEvent(cleanMac, {
+    level: 'INFO',
+    kind: 'profile',
+    message: customConfig && String(customConfig).trim()
+      ? 'Administrator saved a custom provisioning profile for this handset.'
+      : 'Administrator cleared the custom profile. The next fetch uses the generated template.'
+  });
+  logActivity('HANDSET_CONFIG_UPDATED', `Custom provisioning profile updated for Handset [${cleanMac.toUpperCase()}]`, req.ip);
+  broadcastDeviceLog('DESKPHONE', 'INFO', `[Profile Updated] Custom provisioning template saved for Handset [${cleanMac.toUpperCase()}]`, {
+    deviceIdentifier: cleanMac.toUpperCase(),
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, message: 'Handset provisioning configuration saved.' });
+});
+
+router.post('/api/admin/handsets', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
+  const { macAddress, brand, model, extension, lineLabel, blfKeys, customConfig } = req.body;
+  const cleanExt = String(extension || '').trim();
+  const cleanMac = normalizeMac(macAddress);
+  if (!cleanMac) {
+    return res.status(400).json({ ok: false, error: 'MAC address must be 12 hex digits (e.g. 001565A1B2C3).' });
+  }
+  if (!EXTENSION_RE.test(cleanExt)) {
+    return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
+  }
+  const cleanBrand = String(brand || '').trim().toLowerCase();
+  const cleanModel = String(model || '').trim();
+  if (!cleanBrand || !cleanModel) {
+    return res.status(400).json({ ok: false, error: 'Phone brand and model are required.' });
+  }
+  const ownedExt = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?').get(cleanExt);
+  if (!ownedExt) {
+    return res.status(400).json({ ok: false, error: `Extension ${cleanExt} does not exist. Create it before binding a handset.` });
+  }
+  const existingMac = systemDb.prepare('SELECT mac_address FROM physical_handsets WHERE mac_address = ?').get(cleanMac);
+  if (existingMac) {
+    return res.status(409).json({ ok: false, error: `MAC ${cleanMac.toUpperCase()} is already registered. Remove it before registering it again.` });
+  }
+
+  const parsedBlf = sanitizeBlfKeys(blfKeys);
+  if (!parsedBlf.ok) {
+    return res.status(400).json({ ok: false, error: parsedBlf.error });
+  }
+  const blfJson = parsedBlf.keys.length ? JSON.stringify(parsedBlf.keys) : null;
+  let storedLineCount: number | null = null;
+  if (req.body.lineCount !== undefined && req.body.lineCount !== null && req.body.lineCount !== '') {
+    const n = Number(req.body.lineCount);
+    if (!Number.isInteger(n) || n < 1 || n > 16) {
+      return res.status(400).json({ ok: false, error: 'lineCount must be an integer from 1 to 16. Omit it to use two lines.' });
+    }
+    storedLineCount = n;
+  }
+
+  systemDb.prepare(`
+    INSERT INTO physical_handsets (mac_address, brand, model, extension, line_label, line_count, blf_keys_json, custom_config, provision_log)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(cleanMac, cleanBrand, cleanModel, cleanExt, lineLabel || '', storedLineCount, blfJson, customConfig || '', takeDiscoveredProvisionLog(cleanMac));
+
+  broadcastDeviceLog('DESKPHONE', 'INFO', `[Fleet Registration] Handset MAC [${cleanMac.toUpperCase()}] registered to Ext ${cleanExt} (${cleanBrand.toUpperCase()} ${cleanModel})`, {
+    deviceIdentifier: cleanMac.toUpperCase(),
+    ipAddress: req.ip,
+    metadata: { extension: cleanExt, brand: cleanBrand, model: cleanModel }
+  });
+
+  return res.json({ ok: true, message: `Handset MAC [${cleanMac}] bound to extension ${cleanExt}.` });
+});
+
+router.put('/api/admin/handsets/:mac/blf', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
+  const cleanMac = req.params.mac.toLowerCase().replace(/[^0-9a-f]/g, '');
+  const existing = systemDb.prepare("SELECT mac_address FROM physical_handsets WHERE LOWER(REPLACE(mac_address, ':', '')) = ?").get(cleanMac);
+  if (!existing) {
+    return res.status(404).json({ ok: false, error: 'Handset not found.' });
+  }
+  const parsedBlf = sanitizeBlfKeys(req.body?.blfKeys);
+  if (!parsedBlf.ok) {
+    return res.status(400).json({ ok: false, error: parsedBlf.error });
+  }
+  systemDb.prepare(`
+    UPDATE physical_handsets
+    SET blf_keys_json = ?
+    WHERE LOWER(REPLACE(mac_address, ':', '')) = ?
+  `).run(parsedBlf.keys.length ? JSON.stringify(parsedBlf.keys) : null, cleanMac);
+  recordDeviceProvisionEvent(cleanMac, {
+    level: 'INFO',
+    kind: 'profile',
+    message: `Busy lamp keys updated (${parsedBlf.keys.length}). The next fetch writes them into the phone profile.`
+  });
+  return res.json({ ok: true, blfKeys: parsedBlf.keys, message: `Saved ${parsedBlf.keys.length} busy lamp key(s).` });
+});
+
+router.delete('/api/admin/handsets/:mac', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
+  const cleanMac = req.params.mac.toLowerCase().replace(/[^0-9a-f]/g, '');
+  systemDb.prepare("DELETE FROM physical_handsets WHERE LOWER(REPLACE(mac_address, ':', '')) = ?").run(cleanMac);
+  broadcastDeviceLog('DESKPHONE', 'WARN', `[Fleet Removed] Handset MAC [${cleanMac.toUpperCase()}] removed from directory`, {
+    deviceIdentifier: cleanMac.toUpperCase(),
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, message: `Handset MAC [${cleanMac}] removed.` });
+});
+
+// 5. PBX Server & Global Config
+router.get('/api/admin/config', adminAuth, (req: Request, res: Response) => {
+  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get();
+  return res.json({ ok: true, config });
+});
+
+router.post('/api/admin/config', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
+  const parseResult = AdminConfigInputSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({ ok: false, error: parseResult.error.errors[0]?.message || 'Invalid configuration input' });
+  }
+  const {
+    pbxServer, pbxPort, pbxTransport, dataHandlerUrl,
+    pbxType, apiHost, apiPort, apiProtocol, apiPath, apiUser, apiSecret, verifySsl,
+    smtpHost, smtpPort, smtpSecure, smtpUser, smtpPass, smtpFrom
+  } = parseResult.data;
+
+  const existing = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+  const effectiveSecret = (apiSecret !== undefined && apiSecret !== '') ? String(apiSecret) : (existing?.api_secret || '');
+  const effectiveSmtpPass = (smtpPass !== undefined && smtpPass !== '') ? String(smtpPass) : (existing?.smtp_pass || '');
+
+  systemDb.prepare(`
+    UPDATE server_config
+    SET pbx_server = ?, pbx_port = ?, pbx_transport = ?, data_handler_url = ?,
+        pbx_type = ?, api_host = ?, api_port = ?, api_protocol = ?, api_path = ?, api_user = ?, api_secret = ?, verify_ssl = ?,
+        smtp_host = ?, smtp_port = ?, smtp_secure = ?, smtp_user = ?, smtp_pass = ?, smtp_from = ?,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = 1
+  `).run(
+    String(pbxServer).trim(),
+    Number(pbxPort) || 5060,
+    String(pbxTransport || 'UDP').toUpperCase(),
+    String(dataHandlerUrl || '').trim(),
+    String(pbxType || existing?.pbx_type || 'yeastar_api'),
+    String(apiHost || pbxServer).trim(),
+    Number(apiPort) || (pbxType === 'yeastar_api' ? 8260 : 5038),
+    String(apiProtocol || 'https').toLowerCase(),
+    String(apiPath || 'api/v2.0.0').trim(),
+    String(apiUser || existing?.api_user || 'perfexapi').trim(),
+    effectiveSecret,
+    verifySsl ? 1 : 0,
+    smtpHost !== undefined ? smtpHost : (existing?.smtp_host || ''),
+    Number(smtpPort) || 587,
+    smtpSecure !== undefined ? smtpSecure : (existing?.smtp_secure || 0),
+    smtpUser !== undefined ? smtpUser : (existing?.smtp_user || ''),
+    effectiveSmtpPass,
+    smtpFrom !== undefined ? smtpFrom : (existing?.smtp_from || '')
+  );
+
+  broadcastDeviceLog('PBX', 'INFO', `[PBX Config Updated] Primary PBX set to ${pbxServer}:${pbxPort} (${pbxTransport}), API Integration: ${pbxType} (${apiHost}:${apiPort})`, {
+    ipAddress: req.ip,
+    metadata: { pbxServer, pbxPort, pbxTransport, dataHandlerUrl, pbxType, apiHost, apiPort, apiUser }
+  });
+
+  return res.json({ ok: true, message: 'Server and PBX integration configuration updated. Settings saved globally.' });
+});
+
+router.post('/api/admin/smtp/test', adminAuth, requirePermission('manage_pbx'), async (req: Request, res: Response) => {
+  const { host, port, secure, user, pass, from, targetEmail } = req.body;
+  const to = String(targetEmail || '').trim();
+  if (!to || !to.includes('@')) {
+    return res.status(400).json({ ok: false, error: 'A valid recipient email address is required to test SMTP delivery.' });
+  }
+
+  const existing = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+  const effectivePass = (pass !== undefined && pass !== '') ? String(pass) : (existing?.smtp_pass || '');
+
+  const smtpConfig: SmtpConfig = {
+    host: String(host !== undefined ? host : existing?.smtp_host || '').trim(),
+    port: parseInt(String(port || existing?.smtp_port || 587), 10),
+    secure: secure === 1 || secure === true || String(secure) === '1',
+    user: String(user !== undefined ? user : existing?.smtp_user || '').trim(),
+    pass: effectivePass,
+    from: String(from !== undefined ? from : existing?.smtp_from || `MerlinSIP Telephony <no-reply@${req.get('host')?.split(':')[0] || 'localhost'}>`).trim()
+  };
+
+  const result = await sendEmail(smtpConfig, {
+    to,
+    subject: 'MerlinSIP Telephony SMTP Connectivity Test',
+    text: `This is an automated test message confirming that your outbound SMTP gateway configuration is working properly on ${req.get('host') || 'your PBX server'}.\n\nTimestamp: ${new Date().toISOString()}`,
+    html: `<div style="font-family:sans-serif;padding:20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+      <h2 style="color:#2563eb;margin-top:0;">MerlinSIP SMTP Test</h2>
+      <p>This is a test notification confirming that the outbound SMTP mailer configuration on <strong>${req.get('host') || 'your server'}</strong> is functional.</p>
+      <p style="color:#64748b;font-size:12px;">Dispatched at: ${new Date().toUTCString()}</p>
+    </div>`
+  });
+
+  return res.json({
+    ok: result.success,
+    message: result.message
+  });
+});
+
+router.post('/api/admin/config/regenerate-api-key', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
+  const newKey = `ckm_live_${crypto.randomBytes(16).toString('hex')}`;
+  systemDb.prepare('UPDATE server_config SET api_key = ? WHERE id = 1').run(newKey);
+  broadcastDeviceLog('SECURITY', 'WARN', '[Security] System API key regenerated by administrator', {
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, apiKey: newKey, message: 'New API key generated.' });
+});
+
+// Danger Zone: Complete System Purge
+router.post('/api/admin/system/purge', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
+  const { confirmation } = req.body;
+  if (confirmation !== 'PURGE') {
+    return res.status(400).json({ ok: false, error: 'Confirmation string "PURGE" is required to purge system configurations.' });
+  }
+
+  try {
+    systemDb.transaction(() => {
+      systemDb.prepare('DELETE FROM softphone_pins').run();
+      systemDb.prepare('DELETE FROM physical_handsets').run();
+      systemDb.prepare('DELETE FROM discovered_devices').run();
+      systemDb.prepare('DELETE FROM routers').run();
+      systemDb.prepare('DELETE FROM address_book_contacts').run();
+      systemDb.prepare('DELETE FROM address_book_extensions').run();
+      systemDb.prepare('DELETE FROM shared_address_books').run();
+      systemDb.prepare('DELETE FROM extensions').run();
+      systemDb.prepare("DELETE FROM pbx_instances WHERE id != 'default'").run();
+      systemDb.prepare(`
+        UPDATE server_config
+        SET pbx_server = ?, pbx_port = 5060, pbx_transport = ?,
+            pbx_type = 'yeastar_api', api_host = '', api_port = 8260, api_user = '', api_secret = '',
+            auto_adopt_enabled = 0, auto_sync_enabled = 1, auto_sync_interval_mins = 5
+        WHERE id = 1
+      `).run(DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT);
+      systemDb.prepare(`
+        UPDATE pbx_instances
+        SET host = ?, sip_port = 5060, sip_transport = ?, pbx_type = 'yeastar_api',
+            api_host = '', api_port = 8260, api_user = '', api_secret = '',
+            last_sync_status = 'IDLE', last_ping_status = 'UNKNOWN', is_active = 1
+        WHERE id = 'default'
+      `).run(DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT);
+    })();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin] System purge failed:', msg);
+    return res.status(500).json({ ok: false, error: `System purge failed: ${msg}` });
+  }
+
+  broadcastDeviceLog('SYSTEM', 'WARN', `[Maintenance] System configurations purged by admin ${((req as AdminRequest).adminUser?.username || 'admin')}`);
+  return res.json({ ok: true, message: 'All system configurations, extensions, and trunks purged successfully.' });
+});
+
+// 6. Router & Voice Gateway Provisioning Management
+router.get('/api/admin/routers', adminAuth, (req: Request, res: Response) => {
+  const rows = systemDb.prepare('SELECT * FROM routers ORDER BY created_at DESC').all();
+  return res.json({ ok: true, routers: rows });
+});
+
+router.get('/api/admin/routers/:id/preview', adminAuth, (req: Request, res: Response) => {
+  const id = parseInt(req.params.id, 10);
+  const routerRec = systemDb.prepare('SELECT * FROM routers WHERE id = ?').get(id) as any;
+  if (!routerRec) {
+    return res.status(404).json({ ok: false, error: 'Router profile not found.' });
+  }
+
+  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as any;
+  const params: RouterConfigParams = {
+    siteName: routerRec.site_name,
+    brand: routerRec.brand,
+    model: routerRec.model,
+    macAddress: routerRec.mac_address,
+    lanSubnet: routerRec.lan_subnet,
+    voiceVlanId: routerRec.voice_vlan_id,
+    voiceSubnet: routerRec.voice_subnet,
+    pbxServer: config.pbx_server,
+    dataHandlerUrl: config.data_handler_url,
+    disableSipAlg: routerRec.disable_sip_alg === 1,
+    enableQos: routerRec.enable_qos === 1
+  };
+
+  const generated = generateRouterConfig(params);
+  const defaultContent = generated.content;
+  const isCustomized = !!(routerRec.custom_script && routerRec.custom_script.trim().length > 0);
+  const content = isCustomized ? routerRec.custom_script : defaultContent;
+
+  return res.json({
+    ok: true,
+    id: routerRec.id,
+    siteName: routerRec.site_name,
+    brand: routerRec.brand,
+    model: routerRec.model,
+    filename: generated.filename,
+    isCustomized,
+    content,
+    defaultContent
+  });
+});
+
+router.put('/api/admin/routers/:id/script', adminAuth, requirePermission('manage_routers'), (req: Request, res: Response) => {
+  const id = parseInt(req.params.id, 10);
+  const { customScript } = req.body;
+
+  systemDb.prepare(`
+    UPDATE routers
+    SET custom_script = ?
+    WHERE id = ?
+  `).run(customScript || '', id);
+
+  logActivity('ROUTER_SCRIPT_UPDATED', `Custom deployment script updated for Router profile #${id}`, req.ip);
+  broadcastDeviceLog('ROUTER', 'INFO', `[Script Updated] Custom bootstrap script saved for Router #${id}`, {
+    deviceIdentifier: `Router #${id}`,
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, message: 'Router configuration script saved.' });
+});
+
+router.post('/api/admin/routers', adminAuth, requirePermission('manage_routers'), (req: Request, res: Response) => {
+  const { siteName, brand, model, macAddress, lanSubnet, voiceVlanId, voiceSubnet, disableSipAlg, enableQos, notes, customScript } = req.body;
+  if (!siteName || !brand) {
+    return res.status(400).json({ ok: false, error: 'Site name and router brand are required.' });
+  }
+
+  const result = systemDb.prepare(`
+    INSERT INTO routers (site_name, brand, model, mac_address, lan_subnet, voice_vlan_id, voice_subnet, disable_sip_alg, enable_qos, notes, custom_script)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    String(siteName).trim(),
+    String(brand).trim().toLowerCase(),
+    String(model || '').trim(),
+    String(macAddress || '').trim(),
+    String(lanSubnet || '192.168.1.1/24').trim(),
+    parseInt(voiceVlanId || '20', 10),
+    String(voiceSubnet || '10.20.0.1/24').trim(),
+    disableSipAlg ? 1 : 0,
+    enableQos ? 1 : 0,
+    String(notes || '').trim(),
+    String(customScript || '').trim()
+  );
+
+  broadcastDeviceLog('ROUTER', 'INFO', `[Gateway Provisioned] Voice gateway profile created for site '${siteName}' (${brand.toUpperCase()} ${model || ''})`, {
+    deviceIdentifier: siteName,
+    ipAddress: req.ip,
+    metadata: { siteName, brand, model, lanSubnet, voiceVlanId }
+  });
+
+  return res.json({ ok: true, id: result.lastInsertRowid, message: `Router for site '${siteName}' created successfully.` });
+});
+
+router.delete('/api/admin/routers/:id', adminAuth, requirePermission('manage_routers'), (req: Request, res: Response) => {
+  const id = parseInt(req.params.id, 10);
+  systemDb.prepare('DELETE FROM routers WHERE id = ?').run(id);
+  broadcastDeviceLog('ROUTER', 'WARN', `[Gateway Removed] Router profile #${id} deleted`, {
+    deviceIdentifier: `Router #${id}`,
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, message: 'Router profile removed.' });
+});
+
+router.get('/api/admin/routers/:id/script', adminAuth, (req: Request, res: Response) => {
+  const id = parseInt(req.params.id, 10);
+  const routerRec = systemDb.prepare('SELECT * FROM routers WHERE id = ?').get(id) as any;
+  if (!routerRec) {
+    return res.status(404).json({ ok: false, error: 'Router profile not found.' });
+  }
+
+  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as any;
+
+  const params: RouterConfigParams = {
+    siteName: routerRec.site_name,
+    brand: routerRec.brand,
+    model: routerRec.model,
+    macAddress: routerRec.mac_address,
+    lanSubnet: routerRec.lan_subnet,
+    voiceVlanId: routerRec.voice_vlan_id,
+    voiceSubnet: routerRec.voice_subnet,
+    pbxServer: config.pbx_server,
+    dataHandlerUrl: config.data_handler_url,
+    disableSipAlg: routerRec.disable_sip_alg === 1,
+    enableQos: routerRec.enable_qos === 1
+  };
+
+  const generated = generateRouterConfig(params);
+
+  res.setHeader('Content-Type', generated.mimeType);
+  res.setHeader('Content-Disposition', `attachment; filename="${generated.filename}"`);
+
+  // If customized, send custom script
+  if (routerRec.custom_script && routerRec.custom_script.trim().length > 0) {
+    return res.send(routerRec.custom_script);
+  }
+
+  return res.send(generated.content);
+});
+
+// 7. PBX Extension Auto-Sync (Yeastar API & Asterisk AMI)
+router.post('/api/admin/pbx/sync', adminAuth, requirePermission('manage_pbx'), async (req: Request, res: Response) => {
+  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow;
+  const { pbxType, amiHost, amiPort, amiUser, amiSecret, apiProtocol, apiPath, verifySsl, saveAsDefault } = req.body;
+
+  const effectiveType = pbxType || config.pbx_type || (parseInt(amiPort || '5038', 10) === 5038 ? 'asterisk_ami' : 'yeastar_api');
+  const effectiveHost = (amiHost && amiHost.trim()) || config.api_host || config.pbx_server;
+  const effectivePort = parseInt(amiPort || (effectiveType === 'yeastar_api' ? String(config.api_port || 8260) : String(config.api_port || 5038)), 10);
+  const effectiveUser = (amiUser && amiUser.trim()) || config.api_user || 'perfexapi';
+  const effectiveSecret = (amiSecret !== undefined && amiSecret !== '') ? amiSecret : (config.api_secret || '');
+  const effectiveProto = apiProtocol || config.api_protocol || 'https';
+  const effectivePath = apiPath || config.api_path || 'api/v2.0.0';
+  const effectiveVerifySsl = verifySsl !== undefined ? Boolean(verifySsl) : Boolean(config.verify_ssl);
+
+  // If saveAsDefault requested OR credentials provided, automatically persist to server_config
+  if (saveAsDefault || (amiHost && amiUser)) {
+    try {
+      systemDb.prepare(`
+        UPDATE server_config
+        SET pbx_type = ?, api_host = ?, api_port = ?, api_user = ?, api_secret = ?, api_protocol = ?, api_path = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = 1
+      `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, effectiveSecret, effectiveProto, effectivePath, effectiveVerifySsl ? 1 : 0);
+    } catch {}
+  }
+
+  const syncConfig: PbxSyncConfig = {
+    type: effectiveType as any,
+    host: effectiveHost,
+    port: effectivePort,
+    username: effectiveUser,
+    secret: effectiveSecret,
+    protocol: effectiveProto as any,
+    apiPath: effectivePath,
+    verifySsl: effectiveVerifySsl
+  };
+
+  const syncResult = await syncExtensionsFromPbx(syncConfig);
+  if (!syncResult.success) {
+    return res.status(502).json({ ok: false, error: syncResult.message });
+  }
+
+  return res.json({ ok: true, count: syncResult.count, message: syncResult.message });
+});
+
+router.post('/api/admin/pbx/save-credentials', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
+  const { pbxType, amiHost, amiPort, amiUser, amiSecret, apiProtocol, apiPath, verifySsl } = req.body;
+  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow;
+
+  const effectiveType = pbxType || config.pbx_type || 'yeastar_api';
+  const effectiveHost = (amiHost && amiHost.trim()) || config.api_host || config.pbx_server;
+  const effectivePort = parseInt(amiPort || (effectiveType === 'yeastar_api' ? '8260' : '5038'), 10);
+  const effectiveUser = (amiUser && amiUser.trim()) || config.api_user || 'perfexapi';
+  const effectiveSecret = (amiSecret !== undefined && amiSecret !== '') ? amiSecret : (config.api_secret || '');
+  const effectiveProto = apiProtocol || config.api_protocol || 'https';
+  const effectivePath = apiPath || config.api_path || 'api/v2.0.0';
+  const effectiveVerifySsl = verifySsl !== undefined ? (verifySsl ? 1 : 0) : (config.verify_ssl || 0);
+
+  systemDb.prepare(`
+    UPDATE server_config
+    SET pbx_type = ?, api_host = ?, api_port = ?, api_user = ?, api_secret = ?, api_protocol = ?, api_path = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = 1
+  `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, effectiveSecret, effectiveProto, effectivePath, effectiveVerifySsl);
+
+  broadcastDeviceLog('PBX', 'INFO', `[PBX Credentials Saved] Saved default ${effectiveType} integration for ${effectiveHost}:${effectivePort} (${effectiveUser})`, {
+    ipAddress: req.ip
+  });
+
+  return res.json({ ok: true, message: 'PBX integration credentials saved successfully to global configuration.' });
+});
+
+// ==============================================================================
+// Omada / GenieACS Zero-Touch Discovery & Adoption Endpoints
+// ==============================================================================
+router.get('/api/admin/discovered-devices', adminAuth, (req: Request, res: Response) => {
+  const devices = systemDb.prepare(`
+    SELECT mac_address, brand, model, ip_address, user_agent, status, first_seen_at, last_seen_at
+    FROM discovered_devices
+    WHERE status = 'PENDING_ADOPTION'
+    ORDER BY last_seen_at DESC
+  `).all();
+  return res.json({ ok: true, devices });
+});
+
+router.post('/api/admin/discovered-devices/:mac/adopt', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
+  const mac = req.params.mac.toUpperCase().replace(/[^0-9A-F]/g, '');
+  const { extension, brand, model, lineLabel, blfKeys } = req.body;
+  const parsedBlf = sanitizeBlfKeys(blfKeys);
+  if (!parsedBlf.ok) {
+    return res.status(400).json({ ok: false, error: parsedBlf.error });
+  }
+
+  if (!extension) {
+    return res.status(400).json({ ok: false, error: 'Extension assignment is required for adoption.' });
+  }
+
+  // Verify extension exists
+  const extRec = systemDb.prepare('SELECT extension, display_name FROM extensions WHERE extension = ?').get(extension) as Pick<ExtensionRow, 'extension' | 'display_name'> | undefined;
+  if (!extRec) {
+    return res.status(400).json({ ok: false, error: `Extension ${extension} does not exist.` });
+  }
+
+  // Check if MAC already adopted
+  const existingHandset = systemDb.prepare("SELECT mac_address FROM physical_handsets WHERE UPPER(REPLACE(mac_address, ':', '')) = ?").get(mac);
+  if (existingHandset) {
+    systemDb.prepare("UPDATE discovered_devices SET status = 'ADOPTED' WHERE UPPER(REPLACE(mac_address, ':', '')) = ?").run(mac);
+    return res.status(409).json({ ok: false, error: `Device ${mac} is already registered.` });
+  }
+
+  const finalBrand = (brand || 'yealink').toLowerCase();
+  const finalModel = model || 'T46U';
+  const label = lineLabel || extRec.display_name || `Ext ${extension}`;
+
+  systemDb.prepare(`
+    INSERT INTO physical_handsets (mac_address, brand, model, extension, line_label, blf_keys_json, provision_log, last_provisioned_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+  `).run(mac, finalBrand, finalModel, extension, label, parsedBlf.keys.length ? JSON.stringify(parsedBlf.keys) : null, takeDiscoveredProvisionLog(mac));
+  recordDeviceProvisionEvent(mac, {
+    level: 'INFO',
+    kind: 'profile',
+    message: `Handset adopted onto Ext ${extension} (${finalBrand} ${finalModel}).`
+  });
+
+  systemDb.prepare("UPDATE discovered_devices SET status = 'ADOPTED', last_seen_at = CURRENT_TIMESTAMP WHERE UPPER(REPLACE(mac_address, ':', '')) = ?").run(mac);
+
+  logActivity('DEVICE_ADOPTED', `Handset [${mac}] (${finalBrand.toUpperCase()} ${finalModel}) adopted by admin and bound to Ext ${extension}`, req.ip);
+  broadcastDeviceLog('DESKPHONE', 'SUCCESS', `[Adopted] Device [${mac}] bound to Ext ${extension} (${label})`, {
+    deviceIdentifier: mac,
+    ipAddress: req.ip,
+    metadata: { extension, brand: finalBrand, model: finalModel }
+  });
+
+  return res.json({ ok: true, message: `Device ${mac} successfully adopted and provisioned to Ext ${extension}.` });
+});
+
+router.delete('/api/admin/discovered-devices/:mac', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
+  const mac = req.params.mac.toUpperCase().replace(/[^0-9A-F]/g, '');
+  systemDb.prepare("UPDATE discovered_devices SET status = 'IGNORED' WHERE UPPER(REPLACE(mac_address, ':', '')) = ?").run(mac);
+  logActivity('DEVICE_IGNORED', `Discovered device [${mac}] dismissed by admin.`, req.ip);
+  broadcastDeviceLog('DESKPHONE', 'WARN', `[Device Dismissed] Discovered device [${mac}] ignored`, {
+    deviceIdentifier: mac,
+    ipAddress: req.ip
+  });
+  return res.json({ ok: true, message: 'Device dismissed from pending adoption queue.' });
+});
+
+router.post('/api/admin/auto-adopt/toggle', adminAuth, (req: Request, res: Response) => {
+  const user = (req as AdminRequest).adminUser;
+  if (!user) return res.status(401).json({ ok: false, error: 'Authentication required' });
+  const hasPerm = user.role === 'superadmin' || 
+    (user.permissions && (
+      user.permissions.includes('*') || 
+      user.permissions.includes('manage_settings') || 
+      user.permissions.includes('manage_handsets')
+    ));
+  if (!hasPerm) {
+    return res.status(403).json({ ok: false, error: 'Forbidden: Missing required permission.' });
+  }
+
+  const { enabled } = req.body;
+  const val = enabled ? 1 : 0;
+  systemDb.prepare('UPDATE server_config SET auto_adopt_enabled = ? WHERE id = 1').run(val);
+  logActivity('AUTO_ADOPT_TOGGLE', `Zero-Touch Auto-Adoption changed to: ${val === 1 ? 'ENABLED' : 'DISABLED'}`, req.ip);
+  return res.json({ ok: true, autoAdoptEnabled: val === 1 });
+});
+
+router.post('/api/admin/auto-sync/toggle', adminAuth, (req: Request, res: Response) => {
+  const user = (req as AdminRequest).adminUser;
+  if (!user) return res.status(401).json({ ok: false, error: 'Authentication required' });
+  const hasPerm = user.role === 'superadmin' || 
+    (user.permissions && (
+      user.permissions.includes('*') || 
+      user.permissions.includes('manage_settings') || 
+      user.permissions.includes('manage_pbx')
+    ));
+  if (!hasPerm) {
+    return res.status(403).json({ ok: false, error: 'Forbidden: Missing required permission.' });
+  }
+
+  const { enabled, intervalMins } = req.body;
+  const val = enabled !== undefined ? (enabled ? 1 : 0) : 1;
+  const interval = Math.max(1, Math.min(60, parseInt(intervalMins || '5', 10)));
+  systemDb.prepare('UPDATE server_config SET auto_sync_enabled = ?, auto_sync_interval_mins = ? WHERE id = 1').run(val, interval);
+  updatePbxSyncSchedule(interval, val === 1);
+  logActivity('AUTO_SYNC_TOGGLE', `PBX Auto-Sync changed to: ${val === 1 ? 'ENABLED' : 'DISABLED'} (${interval}m interval)`, req.ip);
+  return res.json({ ok: true, autoSyncEnabled: val === 1, intervalMins: interval });
+});
+
+// Atomic Autonomous Daemons Settings Save Endpoint
+router.post('/api/admin/automation/settings', adminAuth, (req: Request, res: Response) => {
+  const user = (req as AdminRequest).adminUser;
+  if (!user) return res.status(401).json({ ok: false, error: 'Authentication required' });
+  const hasPerm = user.role === 'superadmin' || 
+    (user.permissions && (
+      user.permissions.includes('*') || 
+      user.permissions.includes('manage_settings') || 
+      user.permissions.includes('manage_pbx') || 
+      user.permissions.includes('manage_handsets')
+    ));
+  if (!hasPerm) {
+    return res.status(403).json({ ok: false, error: 'Forbidden: Insufficient administrative privileges.' });
+  }
+
+  const { autoAdoptEnabled, autoSyncEnabled, autoSyncIntervalMins } = req.body;
+  const adoptVal = autoAdoptEnabled ? 1 : 0;
+  const syncVal = autoSyncEnabled !== undefined ? (autoSyncEnabled ? 1 : 0) : 1;
+  const interval = Math.max(1, Math.min(60, parseInt(autoSyncIntervalMins || '5', 10)));
+
+  systemDb.prepare(`
+    UPDATE server_config 
+    SET auto_adopt_enabled = ?, auto_sync_enabled = ?, auto_sync_interval_mins = ?
+    WHERE id = 1
+  `).run(adoptVal, syncVal, interval);
+
+  updatePbxSyncSchedule(interval, syncVal === 1);
+  logActivity('AUTOMATION_SETTINGS_UPDATED', `Autonomous daemons updated: Auto-Adopt=${adoptVal === 1 ? 'ON' : 'OFF'}, Auto-Sync=${syncVal === 1 ? 'ON' : 'OFF'} (${interval}m interval)`, req.ip);
+
+  return res.json({
+    ok: true,
+    message: 'Autonomous daemon settings saved successfully.',
+    autoAdoptEnabled: adoptVal === 1,
+    autoSyncEnabled: syncVal === 1,
+    autoSyncIntervalMins: interval
+  });
+});
+
+// 8. Custom Branding & Theme Configuration
+router.get('/api/admin/branding', adminAuth, (req: Request, res: Response) => {
+  const config = systemDb.prepare('SELECT brand_name, primary_color, accent_color, logo_url FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+  return res.json({
+    ok: true,
+    branding: {
+      brandName: config?.brand_name || 'MerlinSIP',
+      primaryColor: config?.primary_color || '#2563EB',
+      accentColor: config?.accent_color || '#38BDF8',
+      logoUrl: config?.logo_url || ''
+    }
+  });
+});
+
+router.post('/api/admin/branding', adminAuth, requirePermission('manage_branding'), (req: Request, res: Response) => {
+  const { brandName, primaryColor, accentColor, logoUrl } = req.body;
+
+  systemDb.prepare(`
+    UPDATE server_config 
+    SET brand_name = ?, primary_color = ?, accent_color = ?, logo_url = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = 1
+  `).run(
+    String(brandName || 'MerlinSIP').trim(),
+    String(primaryColor || '#2563EB').trim(),
+    String(accentColor || '#38BDF8').trim(),
+    String(logoUrl || '').trim()
+  );
+
+  return res.json({
+    ok: true,
+    message: 'Branding customization updated. Connected softphones will receive these colors and logo on registration and dynamic sync.'
+  });
+});
+
+router.post('/api/admin/branding/logo', adminAuth, requirePermission('manage_branding'), logoUpload.single('logo'), (req: Request, res: Response) => {
+  if (!req.file) {
+    return res.status(400).json({ ok: false, error: 'No logo image file was provided.' });
+  }
+
+  try {
+    for (const f of fs.readdirSync(UPLOADS_DIR)) {
+      if (f.startsWith('logo_') && f !== req.file.filename) {
+        try { fs.unlinkSync(path.join(UPLOADS_DIR, f)); } catch {}
+      }
+    }
+  } catch {}
+  const logoUrl = `/branding/logo?v=${Date.now()}`;
+  systemDb.prepare('UPDATE server_config SET logo_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1').run(logoUrl);
+
+  return res.json({
+    ok: true,
+    logoUrl,
+    message: 'Brand logo uploaded successfully.'
+  });
+});
+
+// Public Logo Fetch Endpoint for Softphones & Deskphones
+router.get('/branding/logo', (req: Request, res: Response) => {
+  try {
+    const files = fs.readdirSync(UPLOADS_DIR);
+    const logoFiles = files.filter(f => f.startsWith('logo_')).sort().reverse();
+    const logoFile = logoFiles[0];
+    if (logoFile) {
+      const filePath = path.join(UPLOADS_DIR, logoFile);
+      const ext = path.extname(logoFile).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.svg' ? 'image/svg+xml' : ext === '.ico' ? 'image/x-icon' : 'image/jpeg';
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.sendFile(filePath);
+    }
+  } catch {
+    // fallback
+  }
+
+  return res.status(404).send('No custom logo uploaded yet.');
+});
+
+// ==============================================================================
+// Global Shared Address Books (GDPR-Isolated Multi-Tenant Customer Directories)
+// ==============================================================================
+const csvUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 } // 10MB max CSV upload
+});
+
+function parseCsvRows(csvText: string): string[][] {
+  const rows: string[][] = [];
+  const clean = String(csvText || '').replace(/^\uFEFF/, '');
+  const lines = clean.split(/\r?\n/);
+  const firstNonEmpty = lines.find(l => l.trim().length > 0) || '';
+  const delimiter = (firstNonEmpty.split(';').length > firstNonEmpty.split(',').length) ? ';' : ',';
+
+  for (const rawLine of lines) {
+    if (!rawLine.trim()) continue;
+    const cols: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < rawLine.length; i++) {
+      const ch = rawLine[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (i + 1 < rawLine.length && rawLine[i + 1] === '"') {
+            cur += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          cur += ch;
+        }
+      } else {
+        if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === delimiter) {
+          cols.push(cur.trim());
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+    }
+    cols.push(cur.trim());
+    if (cols.some(c => c.length > 0)) {
+      rows.push(cols);
+    }
+  }
+  return rows;
+}
+
+function escapeCsvField(val: string): string {
+  const str = String(val ?? '');
+  if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+// GET /api/admin/address-books - List all shared address books with assigned extensions and contact counts
+router.get('/api/admin/address-books', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const books = systemDb.prepare(`
+    SELECT b.id, b.name, b.description, b.include_assigned_extensions, b.created_at, b.updated_at,
+           (SELECT COUNT(*) FROM address_book_contacts c WHERE c.address_book_id = b.id) AS contact_count
+    FROM shared_address_books b
+    ORDER BY b.name COLLATE NOCASE ASC, b.id ASC
+  `).all() as Array<{
+    id: number;
+    name: string;
+    description: string;
+    include_assigned_extensions: number;
+    created_at: string;
+    updated_at: string;
+    contact_count: number;
+  }>;
+
+  const getBookExtsStmt = systemDb.prepare(`
+    SELECT abe.extension, e.display_name
+    FROM address_book_extensions abe
+    LEFT JOIN extensions e ON abe.extension = e.extension
+    WHERE abe.address_book_id = ?
+    ORDER BY CAST(abe.extension AS INTEGER) ASC, abe.extension ASC
+  `);
+
+  const enriched = books.map(b => {
+    const extRows = getBookExtsStmt.all(b.id) as Array<{ extension: string; display_name: string | null }>;
+    return {
+      ...b,
+      extensions: extRows.map(r => r.extension),
+      extension_details: extRows.map(r => ({
+        extension: r.extension,
+        display_name: r.display_name || `Ext ${r.extension}`
+      }))
+    };
+  });
+
+  return res.json({ ok: true, addressBooks: enriched });
+});
+
+// GET /api/admin/address-books/:id - Get single address book with assigned extensions and all contacts
+router.get('/api/admin/address-books/:id', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const bookId = parseInt(String(req.params.id), 10);
+  if (isNaN(bookId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid address book ID.' });
+  }
+
+  const book = systemDb.prepare('SELECT * FROM shared_address_books WHERE id = ?').get(bookId) as {
+    id: number;
+    name: string;
+    description: string;
+    include_assigned_extensions: number;
+    created_at: string;
+    updated_at: string;
+  } | undefined;
+
+  if (!book) {
+    return res.status(404).json({ ok: false, error: 'Address book not found.' });
+  }
+
+  const extRows = systemDb.prepare(`
+    SELECT abe.extension, e.display_name
+    FROM address_book_extensions abe
+    LEFT JOIN extensions e ON abe.extension = e.extension
+    WHERE abe.address_book_id = ?
+    ORDER BY CAST(abe.extension AS INTEGER) ASC, abe.extension ASC
+  `).all(bookId) as Array<{ extension: string; display_name: string | null }>;
+
+  const contacts = systemDb.prepare(`
+    SELECT id, address_book_id, name, number, extension, mobile, email, company, department, notes, created_at
+    FROM address_book_contacts
+    WHERE address_book_id = ?
+    ORDER BY name COLLATE NOCASE ASC, id ASC
+  `).all(bookId);
+
+  return res.json({
+    ok: true,
+    addressBook: {
+      ...book,
+      extensions: extRows.map(r => r.extension),
+      extension_details: extRows.map(r => ({
+        extension: r.extension,
+        display_name: r.display_name || `Ext ${r.extension}`
+      })),
+      contacts
+    }
+  });
+});
+
+// POST /api/admin/address-books - Create a new Global Shared Address Book & assign extensions
+router.post('/api/admin/address-books', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const { name, description, include_assigned_extensions, extensions } = req.body;
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    return res.status(400).json({ ok: false, error: 'Address book name is required.' });
+  }
+
+  const cleanDesc = String(description || '').trim();
+  const includeExts = include_assigned_extensions ? 1 : 0;
+  const extList: string[] = Array.isArray(extensions)
+    ? Array.from(new Set(extensions.map((e: unknown) => String(e || '').trim()).filter(Boolean)))
+    : [];
+
+  const createTx = systemDb.transaction(() => {
+    const info = systemDb.prepare(`
+      INSERT INTO shared_address_books (name, description, include_assigned_extensions)
+      VALUES (?, ?, ?)
+    `).run(cleanName, cleanDesc, includeExts);
+
+    const newBookId = Number(info.lastInsertRowid);
+    const checkExtStmt = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?');
+    const insertExtStmt = systemDb.prepare(`
+      INSERT OR IGNORE INTO address_book_extensions (address_book_id, extension)
+      VALUES (?, ?)
+    `);
+
+    for (const ext of extList) {
+      if (checkExtStmt.get(ext)) {
+        insertExtStmt.run(newBookId, ext);
+      }
+    }
+    return newBookId;
+  });
+
+  const bookId = createTx();
+  logActivity('ADDRESS_BOOK_CREATED', `Shared Address Book [${cleanName}] (#${bookId}) created with ${extList.length} assigned extension(s)`, req.ip);
+
+  return res.json({
+    ok: true,
+    id: bookId,
+    message: `Shared Address Book "${cleanName}" created and attached to ${extList.length} extension(s).`
+  });
+});
+
+// PUT /api/admin/address-books/:id - Update Address Book metadata & assigned extensions
+router.put('/api/admin/address-books/:id', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const bookId = parseInt(String(req.params.id), 10);
+  if (isNaN(bookId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid address book ID.' });
+  }
+
+  const existing = systemDb.prepare('SELECT id, name FROM shared_address_books WHERE id = ?').get(bookId) as { id: number; name: string } | undefined;
+  if (!existing) {
+    return res.status(404).json({ ok: false, error: 'Address book not found.' });
+  }
+
+  const { name, description, include_assigned_extensions, extensions } = req.body;
+  const cleanName = String(name || existing.name).trim();
+  if (!cleanName) {
+    return res.status(400).json({ ok: false, error: 'Address book name is required.' });
+  }
+
+  const cleanDesc = String(description ?? '').trim();
+  const includeExts = include_assigned_extensions ? 1 : 0;
+  const extList: string[] | null = Array.isArray(extensions)
+    ? Array.from(new Set(extensions.map((e: unknown) => String(e || '').trim()).filter(Boolean)))
+    : null;
+
+  const updateTx = systemDb.transaction(() => {
+    systemDb.prepare(`
+      UPDATE shared_address_books
+      SET name = ?, description = ?, include_assigned_extensions = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(cleanName, cleanDesc, includeExts, bookId);
+
+    if (extList !== null) {
+      systemDb.prepare('DELETE FROM address_book_extensions WHERE address_book_id = ?').run(bookId);
+      const checkExtStmt = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?');
+      const insertExtStmt = systemDb.prepare(`
+        INSERT OR IGNORE INTO address_book_extensions (address_book_id, extension)
+        VALUES (?, ?)
+      `);
+      for (const ext of extList) {
+        if (checkExtStmt.get(ext)) {
+          insertExtStmt.run(bookId, ext);
+        }
+      }
+    }
+  });
+
+  updateTx();
+  logActivity('ADDRESS_BOOK_UPDATED', `Shared Address Book [${cleanName}] (#${bookId}) updated`, req.ip);
+
+  return res.json({
+    ok: true,
+    message: `Shared Address Book "${cleanName}" updated successfully.`
+  });
+});
+
+// DELETE /api/admin/address-books/:id - Delete a Shared Address Book and its contacts/assignments
+router.delete('/api/admin/address-books/:id', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const bookId = parseInt(String(req.params.id), 10);
+  if (isNaN(bookId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid address book ID.' });
+  }
+
+  const existing = systemDb.prepare('SELECT id, name FROM shared_address_books WHERE id = ?').get(bookId) as { id: number; name: string } | undefined;
+  if (!existing) {
+    return res.status(404).json({ ok: false, error: 'Address book not found.' });
+  }
+
+  systemDb.prepare('DELETE FROM address_book_contacts WHERE address_book_id = ?').run(bookId);
+  systemDb.prepare('DELETE FROM address_book_extensions WHERE address_book_id = ?').run(bookId);
+  systemDb.prepare('DELETE FROM shared_address_books WHERE id = ?').run(bookId);
+
+  logActivity('ADDRESS_BOOK_DELETED', `Shared Address Book [${existing.name}] (#${bookId}) deleted`, req.ip);
+  return res.json({ ok: true, message: `Shared Address Book "${existing.name}" deleted.` });
+});
+
+// POST /api/admin/address-books/:id/contacts - Add a contact to a Shared Address Book
+router.post('/api/admin/address-books/:id/contacts', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const bookId = parseInt(String(req.params.id), 10);
+  if (isNaN(bookId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid address book ID.' });
+  }
+
+  const book = systemDb.prepare('SELECT id, name FROM shared_address_books WHERE id = ?').get(bookId) as { id: number; name: string } | undefined;
+  if (!book) {
+    return res.status(404).json({ ok: false, error: 'Address book not found.' });
+  }
+
+  const { name, number, extension, mobile, email, company, department, notes } = req.body;
+  const cleanName = String(name || '').trim();
+  const cleanNumber = String(number || extension || mobile || '').trim();
+  if (!cleanName || !cleanNumber) {
+    return res.status(400).json({ ok: false, error: 'Contact Name and Phone Number / Extension are required.' });
+  }
+
+  const info = systemDb.prepare(`
+    INSERT INTO address_book_contacts (address_book_id, name, number, extension, mobile, email, company, department, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    bookId,
+    cleanName,
+    cleanNumber,
+    String(extension || '').trim(),
+    String(mobile || '').trim(),
+    String(email || '').trim(),
+    String(company || '').trim(),
+    String(department || '').trim(),
+    String(notes || '').trim()
+  );
+
+  systemDb.prepare('UPDATE shared_address_books SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(bookId);
+  return res.json({
+    ok: true,
+    contactId: Number(info.lastInsertRowid),
+    message: `Contact "${cleanName}" added to ${book.name}.`
+  });
+});
+
+// PUT /api/admin/address-books/:id/contacts/:contactId - Edit a contact in a Shared Address Book
+router.put('/api/admin/address-books/:id/contacts/:contactId', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const bookId = parseInt(String(req.params.id), 10);
+  const contactId = parseInt(String(req.params.contactId), 10);
+  if (isNaN(bookId) || isNaN(contactId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid address book or contact ID.' });
+  }
+
+  const { name, number, extension, mobile, email, company, department, notes } = req.body;
+  const cleanName = String(name || '').trim();
+  const cleanNumber = String(number || extension || mobile || '').trim();
+  if (!cleanName || !cleanNumber) {
+    return res.status(400).json({ ok: false, error: 'Contact Name and Phone Number / Extension are required.' });
+  }
+
+  const result = systemDb.prepare(`
+    UPDATE address_book_contacts
+    SET name = ?, number = ?, extension = ?, mobile = ?, email = ?, company = ?, department = ?, notes = ?
+    WHERE id = ? AND address_book_id = ?
+  `).run(
+    cleanName,
+    cleanNumber,
+    String(extension || '').trim(),
+    String(mobile || '').trim(),
+    String(email || '').trim(),
+    String(company || '').trim(),
+    String(department || '').trim(),
+    String(notes || '').trim(),
+    contactId,
+    bookId
+  );
+
+  if (result.changes === 0) {
+    return res.status(404).json({ ok: false, error: 'Contact not found in this address book.' });
+  }
+
+  systemDb.prepare('UPDATE shared_address_books SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(bookId);
+  return res.json({ ok: true, message: `Contact "${cleanName}" updated.` });
+});
+
+// DELETE /api/admin/address-books/:id/contacts/:contactId - Remove a contact from a Shared Address Book
+router.delete('/api/admin/address-books/:id/contacts/:contactId', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const bookId = parseInt(String(req.params.id), 10);
+  const contactId = parseInt(String(req.params.contactId), 10);
+  if (isNaN(bookId) || isNaN(contactId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid address book or contact ID.' });
+  }
+
+  systemDb.prepare('DELETE FROM address_book_contacts WHERE id = ? AND address_book_id = ?').run(contactId, bookId);
+  systemDb.prepare('UPDATE shared_address_books SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(bookId);
+  return res.json({ ok: true, message: 'Contact removed from address book.' });
+});
+
+// POST /api/admin/address-books/:id/import-csv - Bulk upload / import CSV contacts into a Shared Address Book
+router.post('/api/admin/address-books/:id/import-csv', adminAuth, requirePermission('manage_extensions'), csvUpload.single('file'), (req: Request, res: Response) => {
+  const bookId = parseInt(String(req.params.id), 10);
+  if (isNaN(bookId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid address book ID.' });
+  }
+
+  const book = systemDb.prepare('SELECT id, name FROM shared_address_books WHERE id = ?').get(bookId) as { id: number; name: string } | undefined;
+  if (!book) {
+    return res.status(404).json({ ok: false, error: 'Address book not found.' });
+  }
+
+  const csvText = req.file
+    ? req.file.buffer.toString('utf-8')
+    : String(req.body?.csvText || req.body?.csv || '');
+
+  if (!csvText.trim()) {
+    return res.status(400).json({ ok: false, error: 'No CSV content provided.' });
+  }
+
+  const rows = parseCsvRows(csvText);
+  if (rows.length === 0) {
+    return res.status(400).json({ ok: false, error: 'CSV file contains no readable rows.' });
+  }
+
+  const firstRowLower = rows[0].map(h => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  const headerKeywords = ['name', 'fullname', 'firstname', 'lastname', 'number', 'phone', 'telephone', 'extension', 'ext', 'mobile', 'cell', 'email', 'company', 'department', 'notes'];
+  const hasHeader = firstRowLower.some(h => headerKeywords.includes(h));
+
+  const dataRows = hasHeader ? rows.slice(1) : rows;
+  const colIndex = (candidates: string[], fallbackIdx: number): number => {
+    if (!hasHeader) return fallbackIdx;
+    return firstRowLower.findIndex(h => candidates.includes(h));
+  };
+
+  const idxName = colIndex(['name', 'fullname', 'contactname', 'displayname'], 0);
+  const idxFirstName = hasHeader ? firstRowLower.findIndex(h => ['firstname', 'first', 'givenname'].includes(h)) : -1;
+  const idxLastName = hasHeader ? firstRowLower.findIndex(h => ['lastname', 'last', 'surname', 'familyname'].includes(h)) : -1;
+  const idxNumber = colIndex(['number', 'phone', 'phonenumber', 'telephone', 'primarynumber', 'tel', 'ddi'], 1);
+  const idxExt = colIndex(['extension', 'ext', 'internalextension'], 2);
+  const idxMobile = colIndex(['mobile', 'mobilephone', 'cell', 'cellphone'], 3);
+  const idxEmail = colIndex(['email', 'emailaddress', 'mail'], 4);
+  const idxCompany = colIndex(['company', 'organization', 'organisation', 'business', 'customer'], 5);
+  const idxDept = colIndex(['department', 'dept', 'role', 'jobtitle', 'title'], 6);
+  const idxNotes = colIndex(['notes', 'note', 'comment', 'comments', 'description'], 7);
+
+  const mode = String(req.body?.mode || 'append').toLowerCase() === 'replace' ? 'replace' : 'append';
+
+  let importedCount = 0;
+  let skippedCount = 0;
+
+  const importTx = systemDb.transaction(() => {
+    if (mode === 'replace') {
+      systemDb.prepare('DELETE FROM address_book_contacts WHERE address_book_id = ?').run(bookId);
+    }
+
+    const findExistingStmt = systemDb.prepare(`
+      SELECT id FROM address_book_contacts
+      WHERE address_book_id = ? AND LOWER(number) = LOWER(?)
+      LIMIT 1
+    `);
+    const updateExistingStmt = systemDb.prepare(`
+      UPDATE address_book_contacts
+      SET name = ?, extension = ?, mobile = ?, email = ?, company = ?, department = ?, notes = ?
+      WHERE id = ?
+    `);
+    const insertStmt = systemDb.prepare(`
+      INSERT INTO address_book_contacts (address_book_id, name, number, extension, mobile, email, company, department, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const r of dataRows) {
+      let name = idxName >= 0 && idxName < r.length ? r[idxName].trim() : '';
+      if (!name && (idxFirstName >= 0 || idxLastName >= 0)) {
+        const fn = idxFirstName >= 0 && idxFirstName < r.length ? r[idxFirstName].trim() : '';
+        const ln = idxLastName >= 0 && idxLastName < r.length ? r[idxLastName].trim() : '';
+        name = `${fn} ${ln}`.trim();
+      }
+
+      const ext = idxExt >= 0 && idxExt < r.length ? r[idxExt].trim() : '';
+      const mobile = idxMobile >= 0 && idxMobile < r.length ? r[idxMobile].trim() : '';
+      let number = idxNumber >= 0 && idxNumber < r.length ? r[idxNumber].trim() : '';
+      if (!number) number = ext || mobile;
+
+      if (!name && !number) {
+        skippedCount++;
+        continue;
+      }
+      if (!number) {
+        skippedCount++;
+        continue;
+      }
+      if (!name) {
+        name = ext ? `Ext ${ext}` : number;
+      }
+
+      const email = idxEmail >= 0 && idxEmail < r.length ? r[idxEmail].trim() : '';
+      const company = idxCompany >= 0 && idxCompany < r.length ? r[idxCompany].trim() : '';
+      const department = idxDept >= 0 && idxDept < r.length ? r[idxDept].trim() : '';
+      const notes = idxNotes >= 0 && idxNotes < r.length ? r[idxNotes].trim() : '';
+
+      const existing = findExistingStmt.get(bookId, number) as { id: number } | undefined;
+      if (existing) {
+        updateExistingStmt.run(name, ext, mobile, email, company, department, notes, existing.id);
+      } else {
+        insertStmt.run(bookId, name, number, ext, mobile, email, company, department, notes);
+      }
+      importedCount++;
+    }
+
+    systemDb.prepare('UPDATE shared_address_books SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(bookId);
+  });
+
+  importTx();
+  logActivity('ADDRESS_BOOK_CSV_IMPORT', `Imported ${importedCount} contact(s) via CSV into Shared Address Book [${book.name}] (#${bookId}, mode=${mode})`, req.ip);
+
+  return res.json({
+    ok: true,
+    importedCount,
+    skippedCount,
+    message: `Successfully imported ${importedCount} contact(s) into "${book.name}"${skippedCount > 0 ? ` (${skippedCount} empty/invalid rows skipped)` : ''}.`
+  });
+});
+
+// GET /api/admin/address-books/:id/export-csv - Export contacts of a Shared Address Book as CSV
+router.get('/api/admin/address-books/:id/export-csv', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const bookId = parseInt(String(req.params.id), 10);
+  if (isNaN(bookId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid address book ID.' });
+  }
+
+  const book = systemDb.prepare('SELECT id, name FROM shared_address_books WHERE id = ?').get(bookId) as { id: number; name: string } | undefined;
+  if (!book) {
+    return res.status(404).json({ ok: false, error: 'Address book not found.' });
+  }
+
+  const contacts = systemDb.prepare(`
+    SELECT name, number, extension, mobile, email, company, department, notes
+    FROM address_book_contacts
+    WHERE address_book_id = ?
+    ORDER BY name COLLATE NOCASE ASC, id ASC
+  `).all(bookId) as Array<{
+    name: string;
+    number: string;
+    extension: string;
+    mobile: string;
+    email: string;
+    company: string;
+    department: string;
+    notes: string;
+  }>;
+
+  const lines = ['Name,Number,Extension,Mobile,Email,Company,Department,Notes'];
+  for (const c of contacts) {
+    lines.push([
+      escapeCsvField(c.name),
+      escapeCsvField(c.number),
+      escapeCsvField(c.extension),
+      escapeCsvField(c.mobile),
+      escapeCsvField(c.email),
+      escapeCsvField(c.company),
+      escapeCsvField(c.department),
+      escapeCsvField(c.notes)
+    ].join(','));
+  }
+
+  const safeFilename = book.name.replace(/[^a-z0-9_-]/gi, '_').toLowerCase() || `address_book_${bookId}`;
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}_contacts.csv"`);
+  return res.send(lines.join('\r\n'));
+});
+
+export default router;

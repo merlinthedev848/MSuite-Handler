@@ -1,0 +1,2488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CKM Handler — Enterprise Communications & Provisioning Gateway</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="shortcut icon" href="favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=1.7.3">
+  <script>
+    // Immediately populate live host domain across endpoints on DOM ready
+    document.addEventListener('DOMContentLoaded', () => {
+      const activeHost = window.location.host;
+      const activeOrigin = window.location.origin;
+      const activeWss = (window.location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + activeHost;
+      const c = document.getElementById('epChat'); if (c) c.textContent = `${activeWss}/socket.io`;
+      const p = document.getElementById('epProv'); if (p) p.textContent = `${activeOrigin}/provision/`;
+      const b = document.getElementById('epPhonebook'); if (b) b.textContent = `${activeOrigin}/phonebook/yealink.xml`;
+      const s = document.getElementById('epSync'); if (s) s.textContent = `${activeOrigin}/api/v1/config/sync`;
+      const pin = document.getElementById('epPin'); if (pin) pin.textContent = `${activeOrigin}/pin`;
+    });
+  </script>
+</head>
+<body>
+  <div class="app-layout">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">CKM</div>
+        <div>
+          <div class="brand-title">CKM Handler</div>
+          <div class="brand-sub">Communications Gateway</div>
+        </div>
+      </div>
+      
+      <nav class="nav-menu">
+        <div class="nav-section-title">Fleet & Operations</div>
+        <button class="nav-btn active" data-tab="overview">
+          <span class="icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg></span> Overview Dashboard
+        </button>
+        <button class="nav-btn" data-tab="extensions">
+          <span class="icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg></span> Extensions & Softphones
+        </button>
+        <button class="nav-btn" data-tab="addressbooks" id="navBtnAddressBooks">
+          <span class="icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path><circle cx="12" cy="10" r="2"></circle><path d="M9 15c.6-1.5 1.8-2 3-2s2.4.5 3 2"></path></svg></span> Shared Address Books
+        </button>
+        <button class="nav-btn" data-tab="handsets" id="navBtnHandsets">
+          <span class="icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg></span> IP Deskphone Fleet
+          <span class="nav-badge-pending hidden" id="navBadgeDiscovered">0 Pending</span>
+        </button>
+        <button class="nav-btn" data-tab="routers">
+          <span class="icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"></rect><rect x="2" y="14" width="20" height="8" rx="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg></span> Network Gateways
+        </button>
+
+        <div class="nav-section-title">Services & Telemetry</div>
+        <button class="nav-btn" data-tab="firmware" id="navBtnFirmware">
+          <span class="icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg></span> Firmware Repository
+        </button>
+        <button class="nav-btn" data-tab="shell" id="navBtnShell">
+          <span class="icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg></span> Live Device Shell
+          <span class="nav-badge-live">Live</span>
+        </button>
+
+        <div class="nav-section-title">Administration & Governance</div>
+        <button class="nav-btn" data-tab="settings" id="navBtnSettings">
+          <span class="icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></span> Global System Settings
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-indicator">
+          <span class="status-dot" id="sidebarHealthDot"></span>
+          <span id="sidebarHealthText">PBX: not probed</span>
+        </div>
+        <span class="muted" style="font-size: 11px;">v1.4.1</span>
+      </div>
+    </aside>
+
+    <!-- Mobile Navigation Overlay Backdrop -->
+    <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
+
+    <!-- Main Content Area -->
+    <main class="main-content">
+      <header class="topbar">
+        <!-- Mobile Sidebar Toggle Hamburger Button -->
+        <button class="topbar-sidebar-toggle" id="btnToggleSidebar" type="button" aria-label="Toggle navigation drawer">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+        </button>
+        <div class="topbar-left">
+          <div class="topbar-breadcrumb">
+            <span class="breadcrumb-root">Fleet & Operations</span>
+            <span class="breadcrumb-sep">/</span>
+            <span class="breadcrumb-current" id="pageTitle">Overview Dashboard</span>
+          </div>
+        </div>
+
+        <button class="topbar-search-pill" id="btnOpenCommandPalette" type="button" title="Quick Search & Navigation (Ctrl+K)" aria-label="Open search and command palette">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="search-pill-label">Search anything...</span>
+          <kbd class="search-pill-kbd">Ctrl K</kbd>
+        </button>
+        <div class="topbar-right">
+          <!-- Live Service Status Group -->
+          <div class="topbar-status-group">
+            <div class="status-chip" id="pbxStatusChip" title="Asterisk / Yeastar PBX Core Connectivity (Click to view PBX settings)" style="cursor: pointer;">
+              <span class="status-dot-pulse"></span>
+              <span id="pbxBadge">PBX: Connecting...</span>
+            </div>
+            <div class="status-chip status-chip-secondary" id="licenseStatusChip" title="System Licensing State (Click for license details)" style="cursor: pointer;">
+              <span class="status-dot green"></span>
+              <span id="licenseBadge">License: Active</span>
+            </div>
+            <button class="btn btn-sm btn-secondary" id="btnToggleShellDrawer" type="button" title="Toggle Terminal Shell" aria-label="Toggle terminal shell drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg><span>Terminal Shell</span></button>
+          </div>
+
+          <div class="topbar-divider"></div>
+
+          <!-- Actions & User Profile Group -->
+          <div class="topbar-actions-group">
+            <button class="btn btn-icon btn-secondary" id="btnRefresh" type="button" title="Refresh Telemetry & Data" aria-label="Refresh telemetry and dashboard data">
+              <span class="btn-icon-symbol"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg></span>
+              <span class="btn-label">Refresh</span>
+            </button>
+
+            <div class="user-menu-pill">
+              <button class="user-pill-btn" id="btnTopbarUser" type="button" title="View Administrator Details" aria-label="Administrator account details">
+                <span class="user-avatar-badge">SA</span>
+                <span id="userRoleBadge" class="user-role-text">Loading...</span>
+              </button>
+              <button class="btn-user-action" id="btnOpenPreferences" type="button" title="Console & Telemetry Preferences" aria-label="Console preferences"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button>
+              <button class="btn-user-action" id="btnOpenChangePassModal" type="button" title="Change Password" aria-label="Change password"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-1.5 1.5L16 7l-1.5-1.5M16 7l-2-2-4 4 1.5 1.5L10 12l-1.5-1.5-4 4 2 2 1.5-1.5L9.5 16 11 14.5l4-4 2 2 4-4z"></path><circle cx="7.5" cy="16.5" r="3.5"></circle></svg></button>
+              <button class="btn-user-action logout" id="btnLogout" type="button" title="Sign Out" aria-label="Sign out"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg></button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- TAB 1: OVERVIEW -->
+      <section class="tab-pane active" id="pane-overview">
+        <!-- Omada / GenieACS Executive Pulse Banner -->
+        <div class="system-pulse-banner">
+          <div class="pulse-left">
+            <span class="pulse-radar-dot"></span>
+            <div>
+              <div class="pulse-title" id="pulseTitle">Checking services</div>
+              <div class="pulse-subtitle" id="pulseSubtitle">Loading live provisioning status.</div>
+            </div>
+          </div>
+          <div class="pulse-right">
+            <span class="pulse-chip" id="chipPbxHealth" style="cursor: pointer;" title="Click to probe active PBX Core latency">PBX: not probed</span>
+            <span class="pulse-chip" id="chipAutoAdoptStatus" style="cursor: pointer;" title="Click to toggle Zero-Touch Auto-Adoption">Auto-Adopt: Disabled</span>
+            <span class="pulse-chip" id="chipAutoSyncStatus" style="cursor: pointer;" title="Click to trigger PBX extension sync">Auto-Sync: Active (5m)</span>
+            <button class="btn btn-sm btn-light" id="btnOpenEndpointsModal" type="button" title="View Public Client & Provisioning URLs" aria-label="View public client and provisioning URLs">Client Endpoints</button>
+          </div>
+        </div>
+
+        <!-- Omada-Style Discovered Devices Notification Banner -->
+        <div id="bannerDiscoveredDevices" class="discovered-alert-card hidden">
+          <div class="alert-card-left">
+            <div class="alert-icon-ring">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+            </div>
+            <div>
+              <div class="alert-title"><span id="discoveredCountBanner">0</span> Unadopted Hardware Deskphone(s) Discovered</div>
+              <div class="alert-desc">New VoIP handsets sent boot requests via DHCP Option 66. Ready for instant zero-touch adoption.</div>
+            </div>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btnGoToAdoption">Review & Adopt Devices</button>
+        </div>
+
+        <!-- Primary Fleet Metrics -->
+        <div class="metrics-grid">
+          <div class="metric-card" onclick="switchTab('extensions')" style="cursor: pointer;" title="Click to manage PBX extensions and softphone credentials">
+            <div class="metric-header">
+              <span class="metric-title">Active Extensions</span>
+              <div class="metric-icon-bubble">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+              </div>
+            </div>
+            <div class="metric-val" id="statExt">0</div>
+            <div class="metric-sub">PBX Synchronized Accounts</div>
+          </div>
+
+          <div class="metric-card" onclick="switchTab('handsets')" style="cursor: pointer;" title="Click to manage physical IP deskphones">
+            <div class="metric-header">
+              <span class="metric-title">Adopted Deskphones</span>
+              <div class="metric-icon-bubble">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+              </div>
+            </div>
+            <div class="metric-val" id="statHandsets">0</div>
+            <div class="metric-sub">Managed Hardware Bindings</div>
+          </div>
+
+          <div class="metric-card" onclick="switchTab('handsets')" style="cursor: pointer;" title="Click to review pending network deskphones">
+            <div class="metric-header">
+              <span class="metric-title">Discovered (Pending)</span>
+              <div class="metric-icon-bubble" style="background: rgba(245, 158, 11, 0.1); color: #d97706;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+              </div>
+            </div>
+            <div class="metric-val" id="statDiscovered">0</div>
+            <div class="metric-sub">Unadopted Devices on LAN</div>
+          </div>
+
+          <div class="metric-card" onclick="switchTab('routers')" style="cursor: pointer;" title="Click to manage site gateways and routers">
+            <div class="metric-header">
+              <span class="metric-title">Site Gateways</span>
+              <div class="metric-icon-bubble">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"></rect><rect x="2" y="14" width="20" height="8" rx="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+              </div>
+            </div>
+            <div class="metric-val" id="statRouters">0</div>
+            <div class="metric-sub">Voice VLAN & QoS Routers</div>
+          </div>
+
+          <div class="metric-card" onclick="switchTab('firmware')" style="cursor: pointer;" title="Click to view firmware binary cache">
+            <div class="metric-header">
+              <span class="metric-title">Firmware Repository</span>
+              <div class="metric-icon-bubble">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              </div>
+            </div>
+            <div class="metric-val" id="statFirmware">0</div>
+            <div class="metric-sub">Cached Vendor Images</div>
+          </div>
+        </div>
+
+        <!-- Autonomous Engines Grid (The Core Automation Control Center) -->
+        <div class="card mt-6">
+          <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <h3>Autonomous Infrastructure Daemons</h3>
+              <p class="muted">Background workers ensuring zero manual intervention across sync, discovery, and firmware</p>
+            </div>
+            <span class="badge badge-primary" id="enginesSummaryBadge">4 Daemons Active</span>
+          </div>
+          <div class="automation-engine-grid">
+            <!-- Engine 1: PBX Auto-Sync -->
+            <div class="engine-box">
+              <div class="engine-box-top">
+                <span class="engine-icon-status active"></span>
+                <span>PBX Synchronization Engine</span>
+              </div>
+              <p class="engine-desc">Continuously discovers extensions and updates credentials from Asterisk / Yeastar.</p>
+              <div class="engine-status-row">
+                <span class="muted">Status:</span>
+                <span class="badge badge-success" id="enginePbxSyncBadge">Automated (5m)</span>
+              </div>
+              <div class="engine-status-row">
+                <span class="muted">Last Sync:</span>
+                <span id="enginePbxLastSync" class="font-mono text-xs">Just now</span>
+              </div>
+              <div class="engine-actions">
+                <button type="button" class="btn btn-xs btn-primary" id="btnTriggerQuickSync" aria-label="Force PBX synchronization">Force Sync Now</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('settings', 'settings-pbx')" aria-label="Configure PBX synchronization">Configure</button>
+              </div>
+            </div>
+
+            <!-- Engine 2: Zero-Touch Auto-Adoption -->
+            <div class="engine-box">
+              <div class="engine-box-top">
+                <span class="engine-icon-status active"></span>
+                <span>Zero-Touch Auto-Adoption</span>
+              </div>
+              <p class="engine-desc">Auto-binds newly discovered deskphones to available extensions on first boot.</p>
+              <div class="engine-status-row">
+                <span class="muted">Policy:</span>
+                <span class="badge" id="engineAutoAdoptBadge">Approval Required</span>
+              </div>
+              <div class="engine-status-row">
+                <span class="muted">Listener:</span>
+                <span class="font-mono text-xs">Port 80/443 Option 66</span>
+              </div>
+              <div class="engine-actions">
+                <button type="button" class="btn btn-xs btn-primary" id="btnToggleAutoAdoptEngine" aria-label="Toggle auto-adoption policy">Toggle Auto-Adopt</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('handsets')" aria-label="View deskphone fleet">View Fleet</button>
+              </div>
+            </div>
+
+            <!-- Engine 3: Firmware Vault -->
+            <div class="engine-box">
+              <div class="engine-box-top">
+                <span class="engine-icon-status active"></span>
+                <span>Firmware Repository Daemon</span>
+              </div>
+              <p class="engine-desc">Caches firmware that has a direct file. Snom and Grandstream can download. Yealink, Poly, and Cisco stay upload-only.</p>
+              <div class="engine-status-row">
+                <span class="muted">Baseline:</span>
+                <span class="badge badge-primary">Recommended Stable</span>
+              </div>
+              <div class="engine-status-row">
+                <span class="muted">Delivery:</span>
+                <span class="font-mono text-xs">Direct Option 66 HTTP</span>
+              </div>
+              <div class="engine-actions">
+                <button type="button" class="btn btn-xs btn-primary" id="btnSyncAllFwQuick" aria-label="Synchronize vendor firmware binaries">Sync Binaries</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('firmware')" aria-label="View firmware repository">Repository</button>
+              </div>
+            </div>
+
+            <!-- Engine 4: GDPR Compliance -->
+            <div class="engine-box">
+              <div class="engine-box-top">
+                <span class="engine-icon-status active"></span>
+                <span>GDPR Retention Daemon</span>
+              </div>
+              <p class="engine-desc">Automatically executes cryptographic scrubbing of expired chat and media records.</p>
+              <div class="engine-status-row">
+                <span class="muted">Schedule:</span>
+                <span class="badge badge-success">Daily (03:00 UTC)</span>
+              </div>
+              <div class="engine-status-row">
+                <span class="muted">Threshold:</span>
+                <span class="font-mono text-xs">Chat 90d · Media 90d</span>
+              </div>
+              <div class="engine-actions">
+                <button type="button" class="btn btn-xs btn-primary" id="btnRunRetentionQuick" aria-label="Run GDPR scrub now">Run Scrub Now</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('settings', 'settings-gdpr')" aria-label="View GDPR retention policy">Retention Policy</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Daemon Telemetry & Activity Stream -->
+        <div class="grid-2col mt-6">
+          <!-- Real-Time Activity & Inform Stream -->
+          <div class="card audit-stream-card">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <h3>Real-Time Device Inform & Audit Stream</h3>
+                <p class="muted">Live feed of device handshakes, provisioning requests, and adoptions</p>
+              </div>
+              <div style="display: flex; gap: 8px;">
+                <button type="button" class="btn btn-sm btn-secondary" id="btnExportAuditCsv" title="Export Audit Log to CSV" aria-label="Export audit log to CSV">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span>Export CSV</span>
+                </button>
+                <button type="button" class="btn btn-sm btn-secondary" id="btnRefreshLogs" aria-label="Refresh audit logs">Refresh</button>
+              </div>
+            </div>
+            <div class="log-stream" id="auditLogStream">
+              <div class="muted">Loading recent activity events...</div>
+            </div>
+          </div>
+
+          <!-- PBX SIP Ping & Latency Matrix -->
+          <div class="card pbx-diag-card">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <h3>PBX Core Socket & Protocol Telemetry</h3>
+                <p class="muted">Automated socket heartbeats and round-trip SIP OPTIONS probes</p>
+              </div>
+              <div style="display: flex; gap: 8px;">
+                <button type="button" class="btn btn-sm btn-secondary" id="btnPingPbx" aria-label="Probe Selected PBX latency">Probe Selected</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnPingAllPbx" aria-label="Probe all PBX cores in parallel">Probe All</button>
+              </div>
+            </div>
+            <div class="pbx-pill-strip" id="pbxPillStrip">
+              <!-- Dynamically rendered PBX Core Selector Pills -->
+            </div>
+            <div class="pbx-diag-matrix">
+              <div class="diag-metric-box">
+                <span class="diag-label">Target PBX Core</span>
+                <span class="diag-val" id="pingPbxTarget">pbx.chriskendall.media:5060 (UDP)</span>
+              </div>
+              <div class="diag-metric-box">
+                <span class="diag-label">Probe Status</span>
+                <span class="status-pill operational" id="pingStatusPill">Connected</span>
+              </div>
+              <div class="diag-metric-box">
+                <span class="diag-label">Protocol Standard</span>
+                <span class="diag-val">SIP RFC 3261</span>
+              </div>
+              <div class="diag-metric-box">
+                <span class="diag-label">Last Round-Trip RTT</span>
+                <span class="diag-val font-mono" id="pingLatencyVal">&lt; 1 ms</span>
+              </div>
+            </div>
+            <div class="ping-telemetry-console" id="pingDetails">Automated background socket probe active. Sub-millisecond latency to PBX core.</div>
+          </div>
+        </div>
+
+        <!-- Service Infrastructure & Daemon Health Matrix -->
+        <div class="card mt-6">
+          <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <h3>Underlying Host Services & Database Health</h3>
+              <p class="muted">Real-time status, process latency, and socket connections across core services</p>
+            </div>
+            <span class="badge badge-primary" id="componentsSummaryBadge">Loading status...</span>
+          </div>
+          <div class="component-grid" id="componentsGrid">
+            <!-- Dynamically populated from /api/admin/overview -->
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: EXTENSIONS & SOFTPHONES -->
+      <section class="tab-pane" id="pane-extensions">
+        <div class="section-header-panel">
+          <div class="section-header-info">
+            <h2>SIP Extensions & Softphone PIN Codes</h2>
+            <p class="section-subtitle">Manage PBX extensions, active credentials, and issue 8-digit auto-provisioning codes.</p>
+          </div>
+          <div class="section-header-actions">
+            <button class="btn btn-secondary" id="btnSyncPbx">
+              Sync from PBX
+            </button>
+            <button class="btn btn-secondary" id="btnOpenQuickProvModal">
+              Quick Pull & Provision
+            </button>
+            <button class="btn btn-primary" id="btnOpenAddExtModal">
+              + New Extension
+            </button>
+          </div>
+        </div>
+
+        <div class="table-filter-bar">
+          <div class="search-box-wrapper">
+            <input type="text" id="searchExt" class="search-input" placeholder="Search extensions by number, name, or username...">
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 170px;">
+              <option value="">All PBX Cores</option>
+            </select>
+          </div>
+          <div class="filter-actions">
+            <button class="btn btn-sm btn-secondary" id="btnExportExtCsv" title="Export Extensions to CSV">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              <span>Export CSV</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Ext</th>
+                <th>Display Name</th>
+                <th>PBX Core</th>
+                <th>Registered Email</th>
+                <th>SIP Username</th>
+                <th>SIP Password</th>
+                <th>Active PIN</th>
+                <th>Bound Handsets</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="extTableBody">
+              <tr><td colspan="10" class="text-center">Loading extensions...</td></tr>
+            </tbody>
+          </table>
+          <div class="table-pagination-footer" id="extPagination" style="display: none;">
+            <div class="pagination-info" id="extPaginationInfo">Showing 0 of 0 extensions</div>
+            <div class="pagination-controls">
+              <div class="pagination-page-size">
+                <label for="extPageSize">Per page:</label>
+                <select id="extPageSize" class="form-select form-select-sm">
+                  <option value="25" selected>25</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                  <option value="all">All</option>
+                </select>
+              </div>
+              <div class="pagination-buttons" id="extPaginationBtns"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: PHYSICAL HANDSETS -->
+      <section class="tab-pane" id="pane-handsets">
+        <div class="section-header-panel">
+          <div class="section-header-info">
+            <h2>IP Deskphone Fleet & Zero-Touch Adoption</h2>
+            <p class="section-subtitle">Manage deployed hardware handsets, adopt newly discovered network devices, and configure provisioning profiles.</p>
+          </div>
+          <div class="section-header-actions" style="display: flex; gap: 12px; align-items: center;">
+            <label class="auto-adopt-toggle-wrap" title="When enabled, any unadopted deskphone booting on LAN is automatically bound to the next free extension.">
+              <input type="checkbox" id="chkAutoAdoptPolicy">
+              <span class="toggle-slider"></span>
+              <span class="toggle-label">Zero-Touch Auto-Adoption</span>
+            </label>
+            <button class="btn btn-primary" id="btnOpenAddHandsetModal">
+              + Register Handset
+            </button>
+          </div>
+        </div>
+
+        <!-- Omada-Style Pending Adoption Queue Card (Visible when devices discovered) -->
+        <div id="sectionPendingAdoption" class="card pending-adoption-card hidden mt-4">
+          <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #fed7aa; background: #fffbeb;">
+            <div>
+              <h3 style="color: #9a3412;">Discovered Devices on Network (Pending Adoption)</h3>
+              <p class="muted" style="color: #c2410c;">These VoIP handsets booted on the LAN and sent Option 66 provisioning requests. Adopt to assign them to an extension.</p>
+            </div>
+            <span class="badge" style="background: #f97316; color: #fff;" id="pendingBadgeCount">0 Devices</span>
+          </div>
+          <div class="table-card" style="box-shadow: none; border: none;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>MAC Address</th>
+                  <th>Inferred Brand / Model</th>
+                  <th>Device IP Address</th>
+                  <th>Status</th>
+                  <th>Last Seen</th>
+                  <th style="text-align: right;">Action</th>
+                </tr>
+              </thead>
+              <tbody id="discoveredTableBody">
+                <tr><td colspan="6" class="text-center muted">Loading discovered devices...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Adopted Handset Fleet Table -->
+        <div class="card mt-6">
+          <div class="table-filter-bar">
+            <div class="search-box-wrapper">
+              <span class="search-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg></span>
+              <input type="text" id="searchHandset" class="search-input" placeholder="Search adopted handsets by MAC, brand, model, or extension...">
+            </div>
+            <div class="filter-actions">
+              <button class="btn btn-sm btn-secondary" id="btnExportHandsetCsv" title="Export Handsets to CSV">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>Export CSV</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="table-card">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>MAC Address</th>
+                  <th>Brand / Model</th>
+                  <th>Assigned Ext</th>
+                  <th>Line Label</th>
+                  <th>Last Provisioned</th>
+                  <th style="text-align: right;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="handsetTableBody">
+                <tr><td colspan="6" class="text-center">Loading registered handsets...</td></tr>
+              </tbody>
+            </table>
+            <div class="table-pagination-footer" id="handsetPagination" style="display: none;">
+              <div class="pagination-info" id="handsetPaginationInfo">Showing 0 of 0 handsets</div>
+              <div class="pagination-controls">
+                <div class="pagination-page-size">
+                  <label for="handsetPageSize">Per page:</label>
+                  <select id="handsetPageSize" class="form-select form-select-sm">
+                    <option value="25" selected>25</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                    <option value="all">All</option>
+                  </select>
+                </div>
+                <div class="pagination-buttons" id="handsetPaginationBtns"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: ROUTERS & GATEWAYS -->
+      <section class="tab-pane" id="pane-routers">
+        <div class="section-header-panel">
+          <div class="section-header-info">
+            <h2>VoIP Network Routers & Gateways</h2>
+            <p class="section-subtitle">Generate automated DHCP Option 66 provisioning, Voice VLAN, and QoS scripts for site routers.</p>
+          </div>
+          <div class="section-header-actions">
+            <button class="btn btn-primary" id="btnOpenAddRouterModal">
+              + New Router Profile
+            </button>
+          </div>
+        </div>
+
+        <div class="card mt-4">
+          <div class="table-filter-bar">
+            <div class="search-box-wrapper">
+              <span class="search-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg></span>
+              <input type="text" id="searchRouter" class="search-input" placeholder="Search routers by site name, brand, model, or IP subnet...">
+            </div>
+            <div class="filter-actions">
+              <button class="btn btn-sm btn-secondary" id="btnExportRouterCsv" title="Export Routers to CSV">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>Export CSV</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="table-card">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Site Name</th>
+                  <th>Brand / Model</th>
+                  <th>Voice VLAN</th>
+                  <th>Subnet</th>
+                  <th>SIP ALG Killer</th>
+                  <th>QoS Priority</th>
+                  <th style="text-align: right;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="routerTableBody">
+                <tr><td colspan="7" class="text-center">Loading router profiles...</td></tr>
+              </tbody>
+            </table>
+            <div class="table-pagination-footer" id="routerPagination" style="display: none;">
+              <div class="pagination-info" id="routerPaginationInfo">Showing 0 of 0 routers</div>
+              <div class="pagination-controls">
+                <div class="pagination-page-size">
+                  <label for="routerPageSize">Per page:</label>
+                  <select id="routerPageSize" class="form-select form-select-sm">
+                    <option value="25" selected>25</option>
+                    <option value="50">50</option>
+                    <option value="all">All</option>
+                  </select>
+                </div>
+                <div class="pagination-buttons" id="routerPaginationBtns"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: FIRMWARE REPOSITORY (GenieACS / Omada Central Firmware Vault) -->
+      <section class="tab-pane" id="pane-firmware">
+        <div class="section-header-panel">
+          <div class="section-header-info">
+            <h2>Firmware Image Repository & Auto-Vault</h2>
+            <p class="section-subtitle">Manage official manufacturer firmware binaries for Option 66 automated delivery. Grandstream, Snom & MikroTik auto-download with 1 click; Yealink, Poly & Cisco can be uploaded directly with the Upload button.</p>
+          </div>
+          <div class="section-header-actions">
+            <button class="btn btn-primary" id="btnSyncAllFwRepository">
+              Auto-Cache All Recommended Binaries
+            </button>
+          </div>
+        </div>
+
+        <div class="card mt-4">
+          <div class="table-card">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Manufacturer / Model</th>
+                  <th>Recommended Version</th>
+                  <th>Filename</th>
+                  <th>Storage Status</th>
+                  <th>File Size</th>
+                  <th style="text-align: right;">Action</th>
+                </tr>
+              </thead>
+              <tbody id="firmwareTableBody">
+                <tr><td colspan="6" class="text-center">Loading firmware repository...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: GLOBAL SYSTEM & ADMIN SETTINGS (Single Master Governance Center) -->
+      <section class="tab-pane" id="pane-settings">
+        <div class="section-header-panel">
+          <div class="section-header-info">
+            <h2>Global System & Administration Settings</h2>
+            <p class="section-subtitle">Single authoritative source of truth for PBX networking, dynamic template variables, automation daemons, branding, and security.</p>
+          </div>
+        </div>
+
+        <!-- Segmented Navigation for Settings Sections -->
+        <div class="settings-segmented-nav">
+          <button class="settings-nav-btn active" data-subtab="settings-pbx">
+            VoIP & PBX Core
+          </button>
+          <button class="settings-nav-btn" data-subtab="settings-automation">
+            Automation & Daemons
+          </button>
+          <button class="settings-nav-btn" data-subtab="settings-branding">
+            Branding & Softphones
+          </button>
+          <button class="settings-nav-btn" data-subtab="settings-security">
+            Access Control & Webhooks
+          </button>
+          <button class="settings-nav-btn" data-subtab="settings-gdpr">
+            GDPR & Storage Vault
+          </button>
+        </div>
+
+        <!-- SUBTAB 1: PBX & VOIP CORE NETWORKING -->
+        <div class="settings-subpane active" id="subpane-settings-pbx">
+
+          <!-- Connected PBX Cluster Cores -->
+          <div class="card mb-4" id="cardPbxCluster">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+              <div>
+                <h3>Connected PBX Cluster Cores</h3>
+                <p class="muted">Monitor socket latency, synchronize extensions, and route phone provisioning across multiple Asterisk, FreePBX, and Yeastar PBX cores.</p>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="btnOpenAddPbxModal">+ Connect New PBX Core</button>
+            </div>
+            <div class="table-responsive">
+              <table class="data-table" id="tablePbxInstances">
+                <thead>
+                  <tr>
+                    <th>Core Name</th>
+                    <th>SIP Host & Port</th>
+                    <th>Transport</th>
+                    <th>Integration Engine</th>
+                    <th>Extensions</th>
+                    <th>Auto-Sync</th>
+                    <th>Socket Latency</th>
+                    <th style="text-align: right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyPbxInstances">
+                  <tr><td colspan="8" class="text-center">Loading connected PBX cores...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <form id="formConfig">
+            <div class="card form-card">
+              <div class="card-header">
+                <h3>Core PBX Server & Public Provisioning Domain</h3>
+                <p class="muted">These master parameters populate the <code>{$PbxAddress}</code> and <code>{$domain}</code> template variables used across all deskphone and softphone provisioning files.</p>
+              </div>
+              <div class="mt-4">
+                <div class="form-group">
+                  <label>Target PBX Server Hostname / IP (<code>{$PbxAddress}</code>) *</label>
+                  <input type="text" id="cfgPbxServer" required placeholder="pbx.chriskendall.media">
+                  <small>The hostname or IP address of your primary Asterisk / FreePBX core.</small>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label>SIP Signaling Port (<code>{$sipPort}</code>) *</label>
+                    <input type="number" id="cfgPbxPort" required value="5060">
+                  </div>
+                  <div class="form-group">
+                    <label>Signaling Transport (<code>{$sipTransport}</code>) *</label>
+                    <select id="cfgPbxTransport">
+                      <option value="UDP">UDP (Standard VoIP)</option>
+                      <option value="TCP">TCP</option>
+                      <option value="TLS">TLS (Encrypted SIP)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label>Public Provisioning & Data Handler URL (<code>{$domain}</code>) *</label>
+                  <input type="text" id="cfgDataHandlerUrl" required placeholder="https://handler.chriskendall.media">
+                  <small>Public URL where deskphones request Option 66 files and softphones connect for chat, signaling, and directory sync.</small>
+                </div>
+              </div>
+            </div>
+
+            <!-- Global PBX Integration & Credentials -->
+            <div class="card form-card mt-4">
+              <div class="card-header">
+                <h3>PBX Integration & API / AMI Master Credentials</h3>
+                <p class="muted">Global PBX credentials stored permanently in handler database. Every page, modal dialog, and background daemon automatically pulls these credentials so you never have to re-enter them.</p>
+              </div>
+              <div class="mt-4">
+                <div class="form-group">
+                  <label>PBX Platform / Integration Engine</label>
+                  <select id="cfgPbxType" class="form-select">
+                    <option value="yeastar_api" selected>Yeastar S-Series / P-Series (REST API v2.0.0 / OpenAPI)</option>
+                    <option value="yeastar_ami">Yeastar PBX (Asterisk AMI Port 5038)</option>
+                    <option value="asterisk_ami">Asterisk / FreePBX (Standard AMI Port 5038)</option>
+                  </select>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group" style="flex: 2;">
+                    <label id="lblCfgApiHost">API / AMI Hostname or IP</label>
+                    <input type="text" id="cfgApiHost" placeholder="pbx.chriskendall.media">
+                    <small>Defaults to Core PBX Server if left blank.</small>
+                  </div>
+                  <div class="form-group" style="flex: 1;">
+                    <label id="lblCfgApiPort">API / AMI Port</label>
+                    <input type="number" id="cfgApiPort" value="8088">
+                  </div>
+                </div>
+
+                <div class="form-row" id="rowCfgProtocol" style="display: flex;">
+                  <div class="form-group" style="flex: 1;">
+                    <label>Protocol / SSL</label>
+                    <select id="cfgApiProtocol" class="form-select">
+                      <option value="https" selected>HTTPS (Secure / SSL)</option>
+                      <option value="http">HTTP (Standard)</option>
+                    </select>
+                  </div>
+                  <div class="form-group" style="flex: 1;">
+                    <label>API Path Prefix</label>
+                    <input type="text" id="cfgApiPath" value="api/v2.0.0" placeholder="api/v2.0.0">
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label id="lblCfgApiUser">API / AMI Username *</label>
+                    <input type="text" id="cfgApiUser" value="perfexapi" placeholder="e.g. perfexapi">
+                  </div>
+                  <div class="form-group">
+                    <label id="lblCfgApiSecret">API / AMI Secret / Password *</label>
+                    <input type="password" id="cfgApiSecret" placeholder="Enter PBX API / AMI password">
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+                    <input type="checkbox" id="cfgVerifySsl"> Verify SSL Certificate (leave unchecked for self-signed PBX certificates)
+                  </label>
+                </div>
+
+                <div id="cfgPbxTestOutput" class="hidden" style="margin-top: 14px; padding: 12px 14px; border-radius: 6px; font-size: 12.5px; font-family: ui-monospace, monospace; white-space: pre-wrap; border: 1px solid #e2e8f0;"></div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 20px;">
+                  <button type="button" class="btn btn-secondary" id="btnTestPbxConfig">Test PBX Connection</button>
+                  <button type="submit" class="btn btn-primary" id="btnSaveGlobalPbxConfig">Save PBX Configuration</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Outbound SMTP Mailer & Self-Service PIN Gateway -->
+            <div class="card form-card mt-4">
+              <div class="card-header">
+                <h3>Outbound SMTP Email Gateway & PIN Dispatch</h3>
+                <p class="muted">Configures the mailer used by the customer self-service PIN portal (<code>/pin</code>) and administrative notification alerts.</p>
+              </div>
+              <div class="mt-4">
+                <div class="form-row">
+                  <div class="form-group" style="flex: 2;">
+                    <label>SMTP Hostname / Server</label>
+                    <input type="text" id="cfgSmtpHost" placeholder="e.g. smtp.office365.com or smtp.gmail.com">
+                    <small>Leave blank to fallback to system sendmail/local MTA if installed.</small>
+                  </div>
+                  <div class="form-group" style="flex: 1;">
+                    <label>SMTP Port</label>
+                    <input type="number" id="cfgSmtpPort" value="587" placeholder="587">
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group" style="flex: 1;">
+                    <label>Encryption & Security</label>
+                    <select id="cfgSmtpSecure" class="form-select">
+                      <option value="0">STARTTLS (Standard on Port 587 / 25)</option>
+                      <option value="1">Direct SSL / TLS (Standard on Port 465)</option>
+                    </select>
+                  </div>
+                  <div class="form-group" style="flex: 1;">
+                    <label>Sender Address (From)</label>
+                    <input type="text" id="cfgSmtpFrom" placeholder="e.g. MerlinSIP Telephony &lt;no-reply@chriskendall.media&gt;">
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label>SMTP Username / Account</label>
+                    <input type="text" id="cfgSmtpUser" placeholder="e.g. alerts@chriskendall.media">
+                  </div>
+                  <div class="form-group">
+                    <label>SMTP Password</label>
+                    <input type="password" id="cfgSmtpPass" placeholder="Leave blank to keep existing password">
+                  </div>
+                </div>
+
+                <div id="cfgSmtpTestOutput" class="hidden" style="margin-top: 14px; padding: 12px 14px; border-radius: 6px; font-size: 12.5px; font-family: ui-monospace, monospace; white-space: pre-wrap; border: 1px solid #e2e8f0;"></div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 20px;">
+                  <button type="button" class="btn btn-secondary" id="btnTestSmtpConfig">Send Test Email</button>
+                  <button type="submit" class="btn btn-primary" id="btnSaveAllSettings">Save Master Settings</button>
+                </div>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <!-- SUBTAB 2: AUTOMATION & BACKGROUND DAEMONS -->
+        <div class="settings-subpane" id="subpane-settings-automation">
+          <div class="card form-card">
+            <div class="card-header">
+              <h3>Autonomous Background Daemons (Omada / GenieACS Engine)</h3>
+              <p class="muted">Configure background synchronization, zero-touch network adoption, and automated maintenance timers.</p>
+            </div>
+            
+            <form id="formAutomationDaemons" class="mt-4">
+              <div class="settings-toggle-group">
+                <div class="settings-toggle-row">
+                  <div>
+                    <span style="font-weight: 500;">Zero-Touch Hardware Auto-Adoption</span>
+                    <p class="muted">Automatically bind newly discovered deskphones to available extensions on first Option 66 boot without manual approval.</p>
+                  </div>
+                  <label class="switch-control">
+                    <input type="checkbox" id="settingsAutoAdoptToggle">
+                    <span class="switch-slider"></span>
+                  </label>
+                </div>
+
+                <div class="settings-toggle-row mt-4">
+                  <div>
+                    <span style="font-weight: 500;">Autonomous PBX Extension Auto-Sync</span>
+                    <p class="muted">Continuously query the Asterisk/FreePBX core to discover newly added extensions and issue 8-digit softphone PINs.</p>
+                  </div>
+                  <label class="switch-control">
+                    <input type="checkbox" id="settingsAutoSyncToggle" checked>
+                    <span class="switch-slider"></span>
+                  </label>
+                </div>
+
+                <div class="form-group mt-4" style="max-width: 320px;">
+                  <label>Auto-Sync Polling Interval</label>
+                  <select id="settingsSyncInterval">
+                    <option value="1">Every 1 Minute (High Frequency)</option>
+                    <option value="5" selected>Every 5 Minutes (Recommended)</option>
+                    <option value="15">Every 15 Minutes</option>
+                    <option value="30">Every 30 Minutes</option>
+                    <option value="60">Every 1 Hour</option>
+                  </select>
+                </div>
+
+                <div style="display: flex; gap: 10px; margin-top: 24px;">
+                  <button type="submit" class="btn btn-primary" id="btnSaveAutomationSettings">Save Daemon Settings</button>
+                  <button type="button" class="btn btn-secondary" id="btnForcePbxSyncFromSettings">Force PBX Sync Now</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: BRANDING & SOFTPHONES -->
+        <div class="settings-subpane" id="subpane-settings-branding">
+          <div class="grid-2col">
+            <div class="card form-card">
+              <div class="card-header">
+                <h3>Suite Appearance & Theme Settings</h3>
+                <p class="muted">These brand styles are provisioned to all registered softphones upon setup and dynamic synchronization.</p>
+              </div>
+              <form id="formBranding" class="mt-4">
+                <div class="form-group">
+                  <label>Brand / Organization Name</label>
+                  <input type="text" id="brandName" placeholder="e.g. Acme VoIP Solutions" required>
+                  <small>Appears in the desktop softphone navigation header and window title.</small>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label>Primary Brand Color</label>
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                      <input type="color" id="primaryColorPicker" value="#2563eb" style="width: 44px; height: 38px; padding: 2px; border-radius: 6px; cursor: pointer;">
+                      <input type="text" id="primaryColorText" value="#2563EB" style="font-family: monospace; text-transform: uppercase;">
+                    </div>
+                  </div>
+
+                  <div class="form-group">
+                    <label>Secondary / Accent Color</label>
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                      <input type="color" id="accentColorPicker" value="#38bdf8" style="width: 44px; height: 38px; padding: 2px; border-radius: 6px; cursor: pointer;">
+                      <input type="text" id="accentColorText" value="#38BDF8" style="font-family: monospace; text-transform: uppercase;">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label>Company Logo Image</label>
+                  <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="file" id="logoFileInput" accept="image/png,image/jpeg,image/svg+xml,image/x-icon,image/webp" style="display: none;">
+                    <button type="button" class="btn btn-secondary" id="btnUploadLogo">Choose Logo File...</button>
+                    <span id="logoFileName" class="muted" style="font-size: 12px;">No file selected</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label>Direct Logo URL (Alternative)</label>
+                  <input type="text" id="logoUrl" placeholder="https://example.com/logo.png or /branding/logo">
+                </div>
+
+                <button type="submit" class="btn btn-primary" id="btnSaveBranding">Save Branding</button>
+              </form>
+            </div>
+
+            <!-- Live Softphone Preview -->
+            <div class="card">
+              <div class="card-header">
+                <h3>Live Softphone UI Preview</h3>
+                <p class="muted">Simulated preview of how your brand theme will render in the desktop softphone:</p>
+              </div>
+              <div id="previewCard" style="margin-top: 20px; background: #0f172a; border-radius: 12px; padding: 20px; color: #fff; width: 100%; max-width: 340px; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.3);">
+                <div style="display: flex; align-items: center; gap: 12px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 14px;">
+                  <div id="previewLogoBox" style="width: 40px; height: 40px; border-radius: 8px; background: #2563eb; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                    <span id="previewLogoFallback" style="font-weight: 600; font-size: 18px;">M</span>
+                    <img id="previewLogoImg" src="" style="width: 100%; height: 100%; object-fit: contain; display: none;">
+                  </div>
+                  <div>
+                    <div id="previewBrandTitle" style="font-weight: 600; font-size: 15px;">MerlinSIP</div>
+                    <div id="previewSubtitle" style="font-size: 11px; color: #94a3b8;">Active Extension: 101</div>
+                  </div>
+                </div>
+                <div style="margin-top: 16px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                    <span style="font-size: 12px; color: #94a3b8;">Line 1 Status</span>
+                    <span id="previewAccentBadge" style="background: #38bdf8; color: #000; font-weight: 600; font-size: 10px; padding: 2px 8px; border-radius: 9999px;">Ready</span>
+                  </div>
+                  <button id="previewCallBtn" type="button" style="width: 100%; padding: 10px; border-radius: 8px; border: none; background: #2563eb; color: #fff; font-weight: 500;">Place Call</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 4: ACCESS CONTROL, RBAC & WEBHOOKS -->
+        <div class="settings-subpane" id="subpane-settings-security">
+          <!-- Administrator Accounts -->
+          <div class="card">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <h3>Administrator Users & Role Permissions (RBAC)</h3>
+                <p class="muted">Manage administrative logins and granular security privileges.</p>
+              </div>
+              <button class="btn btn-primary" id="btnOpenAddUserModal">+ New Admin User</button>
+            </div>
+            <div class="table-card mt-4" style="box-shadow: none; border: none;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Username</th>
+                    <th>Display Name</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>Last Login</th>
+                    <th style="text-align: right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="userTableBody">
+                  <tr><td colspan="6" class="text-center">Loading admin accounts...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Master API Key & Webhooks -->
+                    <div class="card mt-6">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+              <div>
+                <h3>Billing System & Customer Self-Service PIN Reset API</h3>
+                <p class="muted">Connect WHMCS, Perfex CRM, Stripe billing portals, or custom client dashboards so customers can reset their 8-digit softphone PINs with one click.</p>
+              </div>
+              <div style="display: flex; gap: 8px;">
+                <a href="/api/v1/billing/whmcs-sample" class="btn btn-sm btn-primary" target="_blank">Download WHMCS Module</a>
+                <a href="/api/v1/billing/docs" class="btn btn-sm btn-secondary" target="_blank">API Documentation</a>
+              </div>
+            </div>
+
+            <div class="form-group mt-4">
+              <label>Master API Key (Header: <code>X-API-Key</code> or <code>Authorization: Bearer &lt;key&gt;</code>)</label>
+              <div style="display: flex; gap: 8px;">
+                <input type="text" id="cfgApiKey" readonly style="font-family: monospace; background: #f8fafc; font-weight: 600;">
+                <button type="button" class="btn btn-secondary" id="btnCopyApiKey">Copy</button>
+                <button type="button" class="btn btn-danger" id="btnRegenApiKey">Regenerate Key</button>
+              </div>
+              <small>Keep this key secret. Any external integration holding this key can reset customer PINs and manage extensions.</small>
+            </div>
+
+            <!-- Interactive API Test Console -->
+            <div class="card mt-4" style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 16px; border-radius: 8px;">
+              <h4 style="margin: 0 0 6px 0; font-size: 13.5px; font-weight: 600; color: #1e293b;">Billing Integration & PIN Reset Console</h4>
+              <p class="muted" style="margin: 0 0 12px 0; font-size: 12px;">Simulate an external billing portal request to reset a customer's provisioning PIN.</p>
+              
+              <div class="form-row">
+                <div class="form-group" style="flex: 1;">
+                  <label for="testBillingExt">Extension Number</label>
+                  <input type="text" id="testBillingExt" placeholder="e.g. 101 or 505">
+                </div>
+                <div class="form-group" style="flex: 2;">
+                  <label for="testBillingEmail">Customer Billing Email (Optional / Alternate Lookup)</label>
+                  <input type="email" id="testBillingEmail" placeholder="e.g. customer@company.com">
+                </div>
+              </div>
+
+              <div class="form-row" style="align-items: center; margin-top: -6px;">
+                <div class="form-group" style="flex: 1;">
+                  <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer; font-size: 12.5px; margin: 0;">
+                    <input type="checkbox" id="testBillingDispatchEmail"> Dispatch branded email to customer
+                  </label>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" id="btnTestBillingReset">Execute API Request</button>
+              </div>
+
+              <div id="testBillingOutput" class="hidden" style="margin-top: 14px; padding: 12px; border-radius: 6px; font-size: 12px; font-family: ui-monospace, monospace; white-space: pre-wrap; border: 1px solid #e2e8f0; max-height: 240px; overflow-y: auto;"></div>
+            </div>
+
+            <div class="mt-4">
+              <label style="font-size: 13px; font-weight: 600; display: block; margin-bottom: 6px;">cURL Billing Module Command Example</label>
+              <pre id="curlExample" style="background: #090e1a; color: #38bdf8; padding: 14px; border-radius: 8px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; font-family: monospace; border: 1px solid #1e293b;"></pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 5: GDPR COMPLIANCE & STORAGE VAULT -->
+        <div class="settings-subpane" id="subpane-settings-gdpr">
+          <div class="grid-2col">
+            <div class="card form-card">
+              <div class="card-header">
+                <h3>Automated Retention Policy (Article 5(1)(e))</h3>
+                <p class="muted">Messages and files older than the retention threshold are permanently scrubbed.</p>
+              </div>
+              <form id="formGdprPolicy" class="mt-4">
+                <div class="form-group">
+                  <label>Chat Messages Retention (Days)</label>
+                  <input type="number" id="gdprChatDays" value="90">
+                </div>
+                <div class="form-group">
+                  <label>Media & Attachments Retention (Days)</label>
+                  <input type="number" id="gdprMediaDays" value="90">
+                </div>
+                <div class="form-group">
+                  <label style="display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer;">
+                    <input type="checkbox" id="gdprAutoPrune" checked> Enable Daily Automated Pruning
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-primary">Update Retention Policy</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Right to Erasure / Forgotten (Article 17)</h3>
+                <p class="muted">Purge all messages, files, and contacts for an extension with an audit certificate.</p>
+              </div>
+              <div class="form-group mt-4">
+                <label>Target Extension to Purge</label>
+                <input type="text" id="purgeExt" placeholder="e.g. 102">
+              </div>
+              <button class="btn btn-danger" id="btnExecutePurge">Execute Right to Erasure</button>
+              <div id="purgeResult" class="mt-4 hidden alert alert-success"></div>
+            </div>
+          </div>
+
+          <div class="card mt-6">
+            <div class="card-header">
+              <h3>Database Vault Maintenance & Dummy Data Scrubbing</h3>
+              <p class="muted">Permanently erase any residual test messages or mock communications from comms_vault.db.</p>
+            </div>
+            <div style="margin-top: 14px;">
+              <button class="btn btn-secondary" id="btnPurgeVaultTestRecords" style="border-color: #ef4444; color: #dc2626;">Purge Test Records & Reset Vault</button>
+            </div>
+          </div>
+
+          <!-- Danger Zone: System Configuration Purge Engine -->
+          <div class="card mt-6" style="border-left: 4px solid #ef4444; background: #fff5f5;">
+            <div class="card-header" style="background: transparent; border-bottom: 1px solid #fee2e2;">
+              <div>
+                <h3 style="color: #b91c1c;">⚠️ Danger Zone: Complete System Reset & Configuration Purge</h3>
+                <p class="muted" style="color: #991b1b;">Wipes all PBX extensions, custom PBX instances, provisioned handsets, routers, address books, and active softphone PINs from the operational database, resetting system_config to clean defaults.</p>
+              </div>
+            </div>
+            <div style="margin-top: 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+              <span class="text-xs" style="color: #7f1d1d;">Use this if your configuration has become inconsistent and you need to start completely fresh from zero.</span>
+              <button type="button" class="btn btn-danger" id="btnPurgeSystemConfig">⚠️ Purge All System Configurations</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 8: LIVE DEVICE CONNECTIVITY SHELL -->
+      <section class="tab-pane" id="pane-shell">
+        <div class="shell-container">
+          <div class="shell-header">
+            <div class="shell-title">
+              <span class="status-pulse" style="background: #22c55e;"></span>
+              <span>ckm-handler@handler.chriskendall.media: ~/device-connectivity-logs</span>
+            </div>
+            <div class="shell-filters">
+              <button class="shell-filter-btn active" data-filter="ALL">ALL</button>
+              <button class="shell-filter-btn" data-filter="DESKPHONE">DESKPHONES</button>
+              <button class="shell-filter-btn" data-filter="SOFTPHONE">SOFTPHONES</button>
+              <button class="shell-filter-btn" data-filter="MESSAGING">MESSAGING</button>
+              <button class="shell-filter-btn" data-filter="SECURITY">SECURITY</button>
+              <button class="shell-filter-btn" data-filter="SOCKET">SOCKET.IO</button>
+              <button class="shell-filter-btn" data-filter="FIRMWARE">FIRMWARE</button>
+              <button class="shell-filter-btn" data-filter="ROUTER">ROUTERS</button>
+              <button class="shell-filter-btn" data-filter="PBX">PBX CORE</button>
+              <input type="text" id="shellSearchInput" class="shell-search-input" placeholder="Search logs (MAC, IP, Ext)...">
+              <label style="display: flex; align-items: center; gap: 6px; font-family: monospace; font-size: 11px; color: #94a3b8; cursor: pointer; user-select: none;">
+                <input type="checkbox" id="shellAutoScroll" checked> Auto-Scroll
+              </label>
+              <button class="btn btn-sm btn-secondary" id="btnPauseShell">Pause</button>
+              <button class="btn btn-sm btn-secondary" id="btnClearShell">Clear</button>
+              <button class="btn btn-sm btn-primary" id="btnExportShellLogs">Export Log</button>
+            </div>
+          </div>
+          <div class="shell-terminal" id="shellTerminal">
+            <div class="shell-entry">
+              <span class="shell-time">--:--:--.---</span>
+              <span class="shell-cat shell-cat-system">SYSTEM</span>
+              <span class="shell-lvl-INFO">[CKM Shell Stream initialized. Listening for real-time device connectivity...]</span>
+            </div>
+          </div>
+          <div class="shell-statusbar">
+            <span id="shellStats">Stream: LIVE | Total: 0 events | Buffer: 0/1000</span>
+            <span>Protocols: SIP / XML / WSS / HTTP / AMI</span>
+          </div>
+        </div>
+      </section>
+      <!-- TAB 9: GLOBAL SHARED ADDRESS BOOKS (GDPR ISOLATED) -->
+      <section class="tab-pane" id="pane-addressbooks">
+        <div class="section-header-panel">
+          <div class="section-header-info">
+            <h2>Global Shared Address Books</h2>
+            <p class="section-subtitle">Create GDPR-isolated company address books, assign applicable extensions, and upload/import customer contacts via CSV.</p>
+          </div>
+          <div class="section-header-actions">
+            <button type="button" class="btn btn-secondary" id="btnDownloadSampleAbCsv" title="Download sample CSV file format for customer contact uploads">
+              Download CSV Template
+            </button>
+            <button type="button" class="btn btn-primary" id="btnOpenAddAddressBookModal">
+              + New Address Book
+            </button>
+          </div>
+        </div>
+
+        <div class="table-card" style="margin-bottom: 20px;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Address Book Name</th>
+                <th>Description / Customer</th>
+                <th>Assigned Extensions (Users)</th>
+                <th>Colleague Sync</th>
+                <th>Saved Contacts</th>
+                <th>Scoped XML / JSON Feed</th>
+                <th style="text-align: right;">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="addressBooksTableBody">
+              <tr><td colspan="7" class="text-center">Loading shared address books...</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Selected Address Book Contacts & CSV Manager Panel -->
+        <div id="addressBookDetailCard" class="table-card hidden" style="border: 1px solid #cbd5e1;">
+          <div class="section-header-panel" style="padding: 16px 20px; border-bottom: 1px solid #e2e8f0; margin-bottom: 0; background: #f8fafc;">
+            <div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <h3 id="abDetailTitle" style="margin: 0; font-size: 16px; font-weight: 600; color: #0f172a;">Address Book Contacts</h3>
+                <span id="abDetailExtCountBadge" class="badge badge-primary">0 Extensions Attached</span>
+              </div>
+              <p id="abDetailSubtitle" class="muted" style="margin: 4px 0 0 0; font-size: 12.5px;">Manage contacts inside this isolated address book or bulk-import from a CSV file.</p>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+              <input type="text" id="searchAbContacts" class="search-input" style="width: 220px; padding: 6px 10px; font-size: 12.5px;" placeholder="Filter contacts...">
+              <button type="button" class="btn btn-sm btn-secondary" id="btnExportAbCsv">Export CSV</button>
+              <button type="button" class="btn btn-sm btn-secondary" id="btnOpenImportAbCsvModal" style="border-color: #2563eb; color: #2563eb; font-weight: 600;">Upload / Import CSV</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btnOpenAddAbContactModal">+ Add Contact</button>
+            </div>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Contact Name</th>
+                <th>Primary Number</th>
+                <th>Ext</th>
+                <th>Mobile</th>
+                <th>Email</th>
+                <th>Company / Dept</th>
+                <th>Notes</th>
+                <th style="text-align: right;">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="abContactsTableBody">
+              <tr><td colspan="8" class="text-center">Select an address book above to view and manage its contacts.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Admin Login Modal Overlay -->
+  <div id="modalLogin" class="login-backdrop hidden">
+    <div class="login-card">
+      <div class="login-icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+      </div>
+      <h2>CKM Handler Admin</h2>
+      <p>Enter your administrator credentials to access the management portal.</p>
+      <form id="formLogin">
+        <div class="form-group" style="text-align: left;">
+          <label>Username</label>
+          <input type="text" id="loginUsername" required placeholder="admin" autocomplete="username">
+        </div>
+        <div class="form-group" style="text-align: left;">
+          <label>Password</label>
+          <input type="password" id="loginPassword" required placeholder="••••••••••••" autocomplete="current-password">
+        </div>
+        <div id="loginError" class="alert alert-danger hidden" style="margin-bottom: 14px; text-align: left;">
+          Invalid credentials. Please verify your username and password.
+        </div>
+        <button type="submit" class="btn btn-primary" style="width: 100%; padding: 12px; font-weight: 500;">Login to Dashboard</button>
+      </form>
+    </div>
+  </div>
+
+    <!-- Connect / Edit PBX Instance Modal -->
+  <div id="modalPbxInstance" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalPbxTitle">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3 id="modalPbxTitle">+ Connect New PBX Core</h3>
+        <button type="button" class="modal-close" onclick="closeModal('modalPbxInstance')" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formPbxInstance">
+          <input type="hidden" id="pbxInstId" value="">
+          <div class="form-row">
+            <div class="form-group" style="flex: 2;">
+              <label for="pbxInstName">PBX Core Display Name *</label>
+              <input type="text" id="pbxInstName" required placeholder="e.g. London Branch Asterisk or Cloud Core B">
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label for="pbxInstType">Integration Engine *</label>
+              <select id="pbxInstType" class="form-select">
+                <option value="yeastar_api" selected>Yeastar REST API (v2.0.0 / OpenAPI)</option>
+                <option value="yeastar_ami">Yeastar PBX (AMI Port 5038)</option>
+                <option value="asterisk_ami">Asterisk / FreePBX (AMI Port 5038)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group" style="flex: 2;">
+              <label for="pbxInstHost">SIP Server Hostname / IP (<code>{$PbxAddress}</code>) *</label>
+              <input type="text" id="pbxInstHost" required placeholder="e.g. pbx2.company.com">
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label for="pbxInstPort">SIP Port *</label>
+              <input type="number" id="pbxInstPort" value="5060" required>
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label for="pbxInstTransport">Transport *</label>
+              <select id="pbxInstTransport" class="form-select">
+                <option value="UDP" selected>UDP (Standard VoIP)</option>
+                <option value="TCP">TCP</option>
+                <option value="TLS">TLS (Encrypted SIP)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="card mt-3 mb-3" style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 14px; border-radius: 8px;">
+            <h4 style="margin: 0 0 10px 0; font-size: 13.5px; font-weight: 600; color: #1e293b;">API / AMI Discovery & Directory Sync Credentials</h4>
+            <div class="form-row">
+              <div class="form-group" style="flex: 2;">
+                <label for="pbxInstApiHost">API / AMI Hostname (leave empty to use SIP server)</label>
+                <input type="text" id="pbxInstApiHost" placeholder="Defaults to SIP Server Host">
+              </div>
+              <div class="form-group" style="flex: 1;">
+                <label for="pbxInstApiPort">API Port</label>
+                <input type="number" id="pbxInstApiPort" value="8260">
+              </div>
+            </div>
+
+            <div class="form-row" id="rowPbxInstApiProtocol">
+              <div class="form-group" style="flex: 1;">
+                <label for="pbxInstApiProtocol">Protocol</label>
+                <select id="pbxInstApiProtocol" class="form-select">
+                  <option value="https" selected>HTTPS (Secure)</option>
+                  <option value="http">HTTP</option>
+                </select>
+              </div>
+              <div class="form-group" style="flex: 1;">
+                <label for="pbxInstApiPath">API Path Prefix</label>
+                <input type="text" id="pbxInstApiPath" value="api/v2.0.0">
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group" style="flex: 1;">
+                <label for="pbxInstApiUser">API / AMI Username</label>
+                <input type="text" id="pbxInstApiUser" placeholder="e.g. perfexapi or admin">
+              </div>
+              <div class="form-group" style="flex: 1;">
+                <label for="pbxInstApiSecret">API / AMI Secret / Password</label>
+                <input type="password" id="pbxInstApiSecret" placeholder="Enter password (leave blank to keep unchanged)">
+              </div>
+            </div>
+
+            <div class="form-group mb-0">
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer; margin: 0; font-size: 13px;">
+                <input type="checkbox" id="pbxInstVerifySsl"> Verify SSL Certificate (leave unchecked for self-signed certs)
+              </label>
+            </div>
+          </div>
+
+          <div class="form-row" style="align-items: center;">
+            <div class="form-group" style="flex: 1;">
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer; font-size: 13px;">
+                <input type="checkbox" id="pbxInstAutoSync" checked> Enable Autonomous Background Sync
+              </label>
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label for="pbxInstInterval">Sync Interval (mins)</label>
+              <input type="number" id="pbxInstInterval" value="5" min="1" max="1440">
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label for="pbxInstTimezone">Handset timezone</label>
+              <select id="pbxInstTimezone" class="form-select">
+                <option value="Europe/London" selected>Europe/London</option>
+                <option value="Europe/Dublin">Europe/Dublin</option>
+                <option value="UTC">UTC</option>
+                <option value="Europe/Paris">Europe/Paris</option>
+                <option value="Europe/Berlin">Europe/Berlin</option>
+                <option value="Europe/Madrid">Europe/Madrid</option>
+                <option value="America/New_York">America/New_York</option>
+                <option value="America/Chicago">America/Chicago</option>
+                <option value="America/Denver">America/Denver</option>
+                <option value="America/Los_Angeles">America/Los_Angeles</option>
+                <option value="Australia/Sydney">Australia/Sydney</option>
+              </select>
+            </div>
+            <div class="form-group" style="flex: 2;">
+              <label for="pbxInstDialPlan">Dial plan written into phone profiles</label>
+              <input type="text" id="pbxInstDialPlan" value="999|112|911|[0-9*#+].T" style="font-family: monospace;">
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer; font-size: 13px;">
+                <input type="checkbox" id="pbxInstIsDefault"> Set as Primary PBX Core
+              </label>
+            </div>
+          </div>
+
+          <div id="pbxInstTestOutput" class="hidden" style="margin-top: 12px; padding: 10px 12px; border-radius: 6px; font-size: 12.5px; font-family: ui-monospace, monospace; white-space: pre-wrap; border: 1px solid #e2e8f0;"></div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" id="btnTestPbxInstance">Test Connection</button>
+            <div style="display: flex; gap: 10px;">
+              <button type="button" class="btn btn-secondary" onclick="closeModal('modalPbxInstance')">Cancel</button>
+              <button type="submit" class="btn btn-primary" id="btnSavePbxInstance">Save PBX Core</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Extension Modal -->
+  <div id="modalAddExt" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>+ Create SIP Extension</h3>
+        <button class="modal-close" onclick="closeModal('modalAddExt')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formAddExt">
+          <div class="form-group">
+            <label>Extension Number *</label>
+            <input type="text" id="addExtNum" required placeholder="e.g. 101">
+          </div>
+          <div class="form-group">
+            <label for="addExtPbx">Assigned PBX Core *</label>
+            <select id="addExtPbx" class="form-select">
+              <!-- Populated dynamically with active PBX instances -->
+            </select>
+            <small style="color: var(--text-muted); font-size: 11px;">Select the target PBX core handling this extension's registration & calls.</small>
+          </div>
+          <div class="form-group">
+            <label>User Display Name</label>
+            <input type="text" id="addExtName" placeholder="e.g. Alice Walker">
+          </div>
+          <div class="form-group">
+            <label>SIP Username</label>
+            <input type="text" id="addExtUser" placeholder="Defaults to extension number">
+          </div>
+          <div class="form-group">
+            <label>Registered Email Address (for Self-Service PIN & Notifications)</label>
+            <input type="email" id="addExtEmail" placeholder="e.g. alice@company.com">
+            <small style="color: var(--text-muted); font-size: 11px;">Enables user to self-generate softphone PIN codes at <code>/pin</code>.</small>
+          </div>
+          <div class="form-group">
+            <label>SIP Password / Secret *</label>
+            <div style="display: flex; gap: 8px;">
+              <input type="text" id="addExtPass" required placeholder="Enter or auto-generate secret">
+              <button type="button" class="btn btn-secondary" id="btnGenExtPass">Generate</button>
+            </div>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddExt')">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Extension</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Register Handset Modal -->
+  <div id="modalAddHandset" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>+ Register Physical Deskphone</h3>
+        <button class="modal-close" onclick="closeModal('modalAddHandset')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formAddHandset">
+          <div class="form-group">
+            <label>Device MAC Address (12 Hex Characters) *</label>
+            <input type="text" id="addHandsetMac" required placeholder="e.g. 00:15:65:A1:B2:C3 or 001565A1B2C3" style="font-family: monospace; text-transform: uppercase;">
+            <small>Found on the barcode sticker under the deskphone.</small>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Phone Brand *</label>
+              <select id="addHandsetBrand">
+                <option value="yealink" selected>Yealink (CFG)</option>
+                <option value="snom">Snom (XML)</option>
+                <option value="grandstream">Grandstream (XML)</option>
+                <option value="poly">Poly / Polycom (CFG)</option>
+                <option value="fanvil">Fanvil (XML)</option>
+                <option value="gigaset">Gigaset pro (XML)</option>
+                <option value="cisco">Cisco / Linksys (SPA & MPP XML)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Hardware Model *</label>
+              <select id="addHandsetModel">
+                <option value="T73U" selected>Yealink T73U (Next-Gen 3.2" Color Dual-USB)</option>
+                <option value="T73W">Yealink T73W (Next-Gen Wi-Fi 6 & BT Color)</option>
+                <option value="T74U">Yealink T74U (Next-Gen 4.3" Color Dual-USB)</option>
+                <option value="T74W">Yealink T74W (Next-Gen 4.3" Wi-Fi 6 & BT)</option>
+                <option value="T77U">Yealink T77U (Next-Gen 7" Color Touchscreen)</option>
+                <option value="T85W">Yealink T85W (Next-Gen 5.5" Executive Wi-Fi 6)</option>
+                <option value="T87W">Yealink T87W (Next-Gen 7" Touch Executive Wi-Fi 6)</option>
+                <option value="T88W">Yealink T88W (Next-Gen Android 13 Flagship)</option>
+                <option value="T31P">Yealink T31P</option>
+                <option value="T31G">Yealink T31G (Gigabit)</option>
+                <option value="T46G">Yealink T46G (Color Display Gigabit)</option>
+                  <option value="T46U">Yealink T46U</option>
+                <option value="T48U">Yealink T48U</option>
+                <option value="T54W">Yealink T54W</option>
+                <option value="Custom">Custom / Other Model</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Assign to SIP Extension *</label>
+            <select id="addHandsetExt" required>
+              <option value="">Select an extension...</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Line Key Label (Optional)</label>
+            <input type="text" id="addHandsetLabel" placeholder="e.g. Alice W.">
+          </div>
+          <div class="form-group">
+            <label>Busy lamp keys</label>
+            <div id="addHandsetBlf"></div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnAddHandsetBlf" style="margin-top: 8px;">Add key</button>
+            <small>Yealink, Snom, and Poly write these as side keys on the next fetch. Grandstream programmable keys are not set from this form.</small>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddHandset')">Cancel</button>
+            <button type="submit" class="btn btn-primary">Register Handset</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Router Modal -->
+  <div id="modalAddRouter" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>+ New VoIP Router & Network Gateway Profile</h3>
+        <button class="modal-close" onclick="closeModal('modalAddRouter')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formAddRouter">
+          <div class="form-group">
+            <label>Client / Site Name *</label>
+            <input type="text" id="addRouterSite" required placeholder="e.g. Central Office London">
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Router / Firewall Platform *</label>
+              <select id="addRouterBrand">
+                <option value="mikrotik">MikroTik RouterOS (v6/v7 .rsc)</option>
+                <option value="tplink">TP-Link (Omada SDN & Archer/VR Series)</option>
+                <option value="technicolor">Technicolor / Thomson (Homeware & OpenWrt)</option>
+                <option value="cisco">Cisco IOS & ISR Gateway (.cfg)</option>
+                <option value="draytek">DrayTek Vigor Series</option>
+                <option value="ubiquiti">Ubiquiti EdgeRouter (EdgeOS .sh)</option>
+                <option value="unifi">Ubiquiti UniFi Gateway (UDM / UXG)</option>
+                <option value="pfsense">pfSense Firewall (Static Port NAT & QoS)</option>
+                <option value="opnsense">OPNsense Firewall (Static Port NAT)</option>
+                <option value="switch">Cisco Catalyst Switch (Voice VLAN .cfg)</option>
+                <option value="meraki">Cisco Meraki MX Security Appliance</option>
+                <option value="fortinet">Fortinet FortiGate (FortiOS)</option>
+                <option value="sonicwall">SonicWall TZ & NSA Series</option>
+                <option value="sophos">Sophos XGS Firewall</option>
+                <option value="linux">Generic Linux / Dnsmasq (Option 66)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Hardware Model *</label>
+              <select id="addRouterModel">
+                <option value="hex" selected>MikroTik hEX (RB750Gr3 / RB760iGS)</option>
+                <option value="rb3011">MikroTik RB3011UiAS-RM (10-Port GbE)</option>
+                <option value="rb4011">MikroTik RB4011iGS+ (10G SFP+)</option>
+                <option value="rb5009">MikroTik RB5009UG+S+IN (Heavy Duty 2.5G)</option>
+                <option value="ccr2004">MikroTik CCR2004-16G-2S+ Cloud Core</option>
+                <option value="ccr2116">MikroTik CCR2116-12G-4S+ Carrier</option>
+                <option value="hap-ax3">MikroTik hAP ax3 / ax2 Wi-Fi 6</option>
+                <option value="chr">MikroTik Cloud Hosted Router (CHR x86 VM)</option>
+                <option value="Custom">Custom / Other Model</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Voice VLAN ID</label>
+              <input type="number" id="addRouterVlan" value="20">
+            </div>
+            <div class="form-group">
+              <label>Voice Subnet (CIDR)</label>
+              <input type="text" id="addRouterSubnet" value="10.20.0.1/24" style="font-family: monospace;">
+            </div>
+          </div>
+          <div class="form-group">
+            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+              <input type="checkbox" id="addRouterAlg" checked> Disable SIP ALG (Prevent RTP & NAT call drops)
+            </label>
+          </div>
+          <div class="form-group">
+            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+              <input type="checkbox" id="addRouterQos" checked> Prioritize Voice Audio Traffic with DSCP 46 (EF QoS)
+            </label>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddRouter')">Cancel</button>
+            <button type="submit" class="btn btn-primary">Generate Profile</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+    <!-- PBX Synchronization Modal -->
+  <div id="modalSyncPbx" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="syncModalTitle">PBX Extension Synchronization</h3>
+        <button class="modal-close" onclick="closeModal('modalSyncPbx')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <!-- Global PBX Connection Profile Read-Only Card -->
+        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; margin-bottom: 18px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: #64748b;">
+              Active PBX Profile (From Global Settings)
+            </div>
+            <a href="#" id="linkEditGlobalPbx" style="font-size: 12px; color: #2563eb; text-decoration: none; font-weight: 600;">
+              Manage in Global Settings
+            </a>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12.5px;">
+            <div>
+              <span class="muted" style="font-size: 11px;">PBX Target:</span><br>
+              <span id="syncCardHost" style="color: #0f172a; font-weight: 500;">pbx.chriskendall.media</strong>
+            </div>
+            <div>
+              <span class="muted" style="font-size: 11px;">Integration Engine:</span><br>
+              <span id="syncCardEngine" style="color: #0f172a; font-weight: 500;">Yeastar REST API (Port 8260)</strong>
+            </div>
+            <div>
+              <span class="muted" style="font-size: 11px;">API / AMI Account:</span><br>
+              <span id="syncCardUser" style="color: #0f172a; font-weight: 500;">perfexapi</strong>
+            </div>
+            <div>
+              <span class="muted" style="font-size: 11px;">Connection Security:</span><br>
+              <span id="syncCardSecurity" style="color: #0f172a; font-weight: 500;">HTTPS (Encrypted)</strong>
+            </div>
+          </div>
+        </div>
+
+        <form id="formSyncPbx">
+          <!-- OPTIONS ONLY -->
+          <div class="form-group">
+            <label>Synchronization Engine</label>
+            <select id="syncEngineOption" class="form-select">
+              <option value="global" selected>Use Configured Global Profile (Recommended)</option>
+              <option value="yeastar_api">Force Yeastar S/P-Series (REST API v2.0.0)</option>
+              <option value="yeastar_ami">Force Yeastar PBX (Asterisk AMI Port 5038)</option>
+              <option value="asterisk_ami">Force Asterisk / FreePBX (Standard AMI Port 5038)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label>Extension Import Strategy</label>
+            <select id="syncStrategyOption" class="form-select">
+              <option value="merge" selected>Merge & Update (Import new & update existing extension names)</option>
+              <option value="new_only">Add New Only (Preserve local customizations)</option>
+              <option value="replace">Full Sync (Synchronize active PBX directory)</option>
+            </select>
+          </div>
+
+          <div class="form-group" style="margin-top: 14px;">
+            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; font-size: 12.5px; cursor: pointer;">
+              <input type="checkbox" id="syncImportVault" checked> Import & synchronize SIP secrets into secure softphone vault
+            </label>
+          </div>
+
+          <div class="form-group">
+            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; font-size: 12.5px; cursor: pointer;">
+              <input type="checkbox" id="syncAutoPin"> Generate 8-digit auto-provisioning PINs for newly discovered extensions
+            </label>
+          </div>
+
+          <div id="amiSyncOutput" class="hidden" style="margin-top: 14px; padding: 12px 14px; border-radius: 6px; font-size: 12.5px; font-family: ui-monospace, monospace; white-space: pre-wrap; border: 1px solid #e2e8f0;"></div>
+
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalSyncPbx')">Close</button>
+            <button type="submit" class="btn btn-primary" id="btnRunSync">Synchronize PBX Extensions</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Pull & Provision Modal -->
+  <div id="modalQuickProvision" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Quick Pull & Provision Extension</h3>
+        <button class="modal-close" onclick="closeModal('modalQuickProvision')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin-bottom: 16px; font-size: 13px;">Pull extension credentials from Asterisk / PBX or specify them manually. Instantly generates a fresh 8-digit auto-provisioning PIN and customer onboarding welcome card.</p>
+        
+        <form id="formQuickProvision">
+          <div class="form-group">
+            <label>Extension Number *</label>
+            <input type="text" id="qpExt" required placeholder="e.g. 101">
+          </div>
+          <div class="form-group">
+            <label>User Display Name (Optional)</label>
+            <input type="text" id="qpName" placeholder="e.g. Alice Walker">
+          </div>
+          <div class="form-group">
+            <label>SIP Password (Optional — auto-generated if left blank)</label>
+            <input type="password" id="qpPass" placeholder="Leave empty to auto-generate">
+          </div>
+          <div class="form-group">
+            <label>PIN Expiration (Hours)</label>
+            <input type="number" id="qpExpiry" value="72">
+          </div>
+          <div class="form-group">
+            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+              <input type="checkbox" id="qpQueryPbx" checked> Check & Pull SIP secret from PBX via AMI if not found locally
+            </label>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" id="btnCancelModal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnSubmitQuickProv">Provision Extension</button>
+          </div>
+        </form>
+
+        <!-- Result View -->
+        <div id="qpResult" class="hidden" style="margin-top: 20px;">
+          <div class="alert alert-success" style="margin-bottom: 14px;">
+            <div style="font-weight: 600; font-size: 14px;">Extension Provisioned Successfully</div>
+          </div>
+          <div class="metric-card" style="text-align: center; margin-bottom: 14px; border: 2px solid #0284c7; background: #f0f9ff;">
+            <div class="metric-title" style="color: #0369a1;">8-DIGIT PROVISIONING PIN</div>
+            <div id="qpResultCode" style="font-size: 34px; font-weight: 600; color: #0284c7; letter-spacing: 4px; margin: 8px 0;"></div>
+            <div id="qpResultExt" class="metric-sub" style="font-weight: 600;"></div>
+          </div>
+          <div class="form-group">
+            <label>One-Click MerlinSIP Auto-Setup Link</label>
+            <div style="display: flex; gap: 8px;">
+              <input type="text" id="qpResultDeepLink" readonly style="font-family: monospace; font-size: 12px; background: #f8fafc;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnCopyDeepLink">Copy Link</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Customer Welcome Instructions Card</label>
+            <textarea id="qpResultCard" rows="8" readonly style="width: 100%; font-family: monospace; font-size: 12px; padding: 10px; border-radius: 6px; border: 1px solid var(--border-light); resize: vertical; background: #f8fafc;"></textarea>
+            <div style="display: flex; justify-content: flex-end; margin-top: 8px;">
+              <button type="button" class="btn btn-primary btn-sm" id="btnCopyWelcomeCard">Copy Welcome Card</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Admin User Modal -->
+  <div id="modalAddUser" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modalUserTitle">+ Create Administrator Account</h3>
+        <button class="modal-close" onclick="closeModal('modalAddUser')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formAddUser">
+          <input type="hidden" id="editUserId" value="">
+          <div class="form-row">
+            <div class="form-group">
+              <label>Username *</label>
+              <input type="text" id="userUsername" required placeholder="e.g. jsmith" autocomplete="off">
+            </div>
+            <div class="form-group">
+              <label>Display Name *</label>
+              <input type="text" id="userDisplayName" required placeholder="e.g. John Smith">
+            </div>
+          </div>
+          <div class="form-group">
+            <label id="userPasswordLabel">Password *</label>
+            <input type="password" id="userPassword" placeholder="••••••••••••" autocomplete="new-password">
+            <small id="userPasswordHelp">Enter a secure password for this user.</small>
+          </div>
+          <div class="form-group">
+            <label>Security Role Preset *</label>
+            <select id="userRole">
+              <option value="superadmin">Superadmin (Unrestricted Full Access)</option>
+              <option value="technician" selected>Technician (Extensions, Handsets, Routers)</option>
+              <option value="support">Support / Read-Only (Auditing & Telemetry)</option>
+              <option value="custom">Custom Permissions Matrix</option>
+            </select>
+          </div>
+
+          <div class="form-group" id="permsContainer">
+            <label>Granular Permissions Matrix</label>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; background: #f8fafc; padding: 12px; border-radius: 6px; border: 1px solid var(--border-light);">
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" class="perm-check" value="manage_extensions" checked> Extensions & PINs
+              </label>
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" class="perm-check" value="manage_handsets" checked> Physical Deskphones
+              </label>
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" class="perm-check" value="manage_routers" checked> VoIP Routers & Gateways
+              </label>
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" class="perm-check" value="manage_branding"> Theme, Logo & Colors
+              </label>
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" class="perm-check" value="manage_pbx"> PBX & Integration APIs
+              </label>
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" class="perm-check" value="manage_gdpr"> GDPR Vault & Erasure
+              </label>
+              <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" class="perm-check" value="manage_users"> Admin Accounts & RBAC
+              </label>
+            </div>
+          </div>
+
+          <div class="form-group" id="activeStatusGroup" style="display: none;">
+            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+              <input type="checkbox" id="userIsActive" checked> Account Active (Allow login)
+            </label>
+          </div>
+
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddUser')">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnSaveUser">Save Account</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Change Password Modal -->
+  <div id="modalChangePass" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Change Administrator Password</h3>
+        <button class="modal-close" onclick="closeModal('modalChangePass')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formChangePass">
+          <div class="form-group">
+            <label>Current Password *</label>
+            <input type="password" id="curPassword" required placeholder="••••••••••••" autocomplete="current-password">
+          </div>
+          <div class="form-group">
+            <label>New Password *</label>
+            <input type="password" id="newPassword" required placeholder="Minimum 6 characters" autocomplete="new-password">
+          </div>
+          <div class="form-group">
+            <label>Confirm New Password *</label>
+            <input type="password" id="confirmNewPassword" required placeholder="Confirm new password" autocomplete="new-password">
+          </div>
+          <div id="changePassError" class="alert alert-danger hidden" style="margin-bottom: 14px;"></div>
+          <div id="changePassSuccess" class="alert alert-success hidden" style="margin-bottom: 14px;"></div>
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalChangePass')">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnSubmitChangePass">Update Password</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Handset Custom Provisioning Profile Modal -->
+  <div id="modalEditHandsetConfig" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-lg" style="max-width: 840px;">
+      <div class="modal-header">
+        <div>
+          <h3 id="editHandsetTitle">FreePBX Style Provisioning File Customizer</h3>
+          <p class="muted" id="editHandsetSub" style="font-size: 12px; margin-top: 2px;">Handset MAC: 001565A1B2C3 | Ext 101</p>
+        </div>
+        <button class="modal-close" onclick="closeModal('modalEditHandsetConfig')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding-top: 10px;">
+        <div class="editor-toolbar" style="margin-bottom: 8px;">
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <span class="tag" id="editHandsetFileTag">config.cfg</span>
+            <span class="badge badge-secondary" id="editHandsetStatusBadge">Standard Template</span>
+          </div>
+          <div style="display: flex; gap: 6px;">
+            <button type="button" class="btn btn-sm btn-secondary" id="btnResetHandsetDefault">Revert to Template</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btnCopyHandsetConfig">Copy</button>
+            <a class="btn btn-sm btn-primary" id="btnTestFetchHandset" href="#" target="_blank">Test Fetch URL</a>
+          </div>
+        </div>
+
+        <!-- FreePBX Dynamic Variable Pills Bar -->
+        <div class="freepbx-var-bar">
+          <span class="freepbx-var-label">Dynamic Variables (Click to insert):</span>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$domain}')" title="Provisioning & Data Handler URL from Global Settings">{$domain}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$PbxAddress}')" title="Target PBX Server Hostname from Global Settings">{$PbxAddress}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$sipPort}')" title="SIP Signaling Port">{$sipPort}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$sipTransport}')" title="Signaling Transport (UDP/TCP/TLS)">{$sipTransport}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$extension}')" title="Assigned SIP Extension Number">{$extension}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$username}')" title="SIP Authentication Username">{$username}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$password}')" title="SIP Authentication Password">{$password}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$displayName}')" title="Line Display / Caller ID Label">{$displayName}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$lineCount}')" title="Line count for this handset. Omitted profiles use two lines.">{$lineCount}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$line2Label}')" title="Label for the second line">{$line2Label}</button>
+          <button type="button" class="freepbx-var-chip" onclick="window.insertVariableIntoEditor('{$line2Extension}')" title="Extension registered on line 2">{$line2Extension}</button>
+        </div>
+
+        <textarea id="handsetConfigEditor" class="code-editor" style="height: 380px; font-family: monospace; font-size: 12.5px; line-height: 1.5;" spellcheck="false" placeholder="Loading configuration syntax..."></textarea>
+        
+        <p class="muted" style="font-size: 11.5px; margin-top: 8px;">
+          <span style="font-weight: 500;">FreePBX Provisioning Engine:</span> Any changes saved here become the new active configuration file served to this handset. Dynamic variables like <code>{$domain}</code> and <code>{$PbxAddress}</code> are automatically resolved from Global Settings when the phone boots.
+        </p>
+        
+        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modalEditHandsetConfig')">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btnSaveHandsetConfig">Save as New Provisioning File</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  </div>
+
+  <!-- Edit Router Custom Script Modal -->
+  <div id="modalEditRouterScript" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="editRouterTitle">Edit VoIP Deployment Script</h3>
+          <p class="muted" id="editRouterSub" style="font-size: 12px; margin-top: 2px;">Site Name: Central Office</p>
+        </div>
+        <button class="modal-close" onclick="closeModal('modalEditRouterScript')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding-top: 10px;">
+        <div class="editor-toolbar">
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <span class="tag" id="editRouterFileTag">script.rsc</span>
+            <span class="badge badge-secondary" id="editRouterStatusBadge">Platform Default</span>
+          </div>
+          <div style="display: flex; gap: 6px;">
+            <button type="button" class="btn btn-sm btn-secondary" id="btnResetRouterDefault">Reset to Default</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btnCopyRouterScript">Copy</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btnDownloadRouterScriptModal">Download</button>
+            <a class="btn btn-sm btn-primary" id="btnTestFetchRouter" href="#" target="_blank">Direct Boot URL</a>
+          </div>
+        </div>
+        <textarea id="routerScriptEditor" class="code-editor" spellcheck="false" placeholder="Loading router script..."></textarea>
+        <p class="muted" style="font-size: 11px; margin-top: 6px;">
+          You can fine-tune interface names, add custom port-forwarding pinholes, or adjust DSCP EF bandwidth queues. Saved edits will be automatically served by the router auto-provisioning endpoint.
+        </p>
+        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modalEditRouterScript')">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btnSaveRouterScript">Save Custom Script</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Global Drawer Shell (Available from all tabs) -->
+  <div id="shellDrawer" class="shell-drawer hidden">
+    <div class="shell-drawer-header" id="shellDrawerHeader">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span class="status-pulse" style="background: #22c55e;"></span>
+        <span style="color: #38bdf8; font-family: ui-monospace, monospace; font-size: 12px; font-weight: 500;">Live Device Connectivity Terminal</span>
+        <span class="tag" id="drawerEventCounter">0 events</span>
+      </div>
+      <div style="display: flex; gap: 6px; align-items: center;">
+        <button class="btn btn-sm btn-secondary" id="btnMinimizeDrawer" style="padding: 2px 8px; font-size: 10px;">_ Minimize</button>
+        <button class="btn btn-sm btn-danger" id="btnCloseDrawer" style="padding: 2px 8px; font-size: 10px;">&times; Close</button>
+      </div>
+    </div>
+    <div class="shell-terminal" id="drawerTerminal" style="height: calc(100% - 70px);">
+      <!-- Stream entries mirrored here -->
+    </div>
+    <div class="shell-statusbar" style="padding: 4px 12px; font-size: 10px;">
+      <span id="drawerStatusText">Streaming live handset & softphone events</span>
+      <button class="btn btn-sm btn-secondary" onclick="document.querySelector('[data-tab=\'shell\']').click()" style="padding: 2px 6px; font-size: 10px;">Open Full Shell</button>
+    </div>
+  </div>
+
+  <!-- Floating Toast Notifications Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+
+
+  <!-- Omada One-Click Adopt Device Modal -->
+  <div id="modalAdoptDevice" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Adopt Network Deskphone</h3>
+        <button class="modal-close" onclick="closeModal('modalAdoptDevice')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formAdoptDevice">
+          <input type="hidden" id="adoptDeviceMac">
+          <div class="form-group">
+            <label>Device MAC Address</label>
+            <input type="text" id="adoptDisplayMac" readonly style="font-family: monospace; background: #f8fafc; font-weight: 500;">
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Detected Manufacturer</label>
+              <input type="text" id="adoptDisplayBrand" readonly style="background: #f8fafc;">
+            </div>
+            <div class="form-group">
+              <label>Hardware Model</label>
+              <input type="text" id="adoptDisplayModel" readonly style="background: #f8fafc;">
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Assign to PBX Extension *</label>
+            <select id="adoptExtensionSelect" required>
+              <option value="">Select an extension...</option>
+            </select>
+            <small>The phone will automatically configure its SIP credentials and line label for this extension.</small>
+          </div>
+          <div class="form-group">
+            <label>Line Display Label</label>
+            <input type="text" id="adoptLineLabel" placeholder="e.g. Front Desk Phone">
+          </div>
+          <div class="form-group">
+            <label>Busy lamp keys</label>
+            <div id="adoptHandsetBlf"></div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnAddAdoptBlf" style="margin-top: 8px;">Add key</button>
+            <small>Saved on this handset and written into the next Yealink, Snom, or Poly profile.</small>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalAdoptDevice')">Cancel</button>
+            <button type="submit" class="btn btn-primary">Adopt & Provision Device</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalHandsetBlf" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="handsetBlfTitle">Busy lamp keys</h3>
+        <button class="modal-close" onclick="closeModal('modalHandsetBlf')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" id="handsetBlfHint" style="margin-top: 0;">These keys are stored on this handset and emitted the next time it fetches its profile.</p>
+        <div id="editHandsetBlf"></div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnAddEditBlf" style="margin-top: 8px;">Add key</button>
+        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modalHandsetBlf')">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btnSaveHandsetBlf">Save keys</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Client & Developer Endpoints Reference Modal -->
+  <div id="modalEndpoints" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 640px;">
+      <div class="modal-header">
+        <h3>Client & Auto-Provisioning Service Endpoints</h3>
+        <button class="modal-close" onclick="closeModal('modalEndpoints')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin-bottom: 16px;">These are the public connection URLs used by VoIP deskphones, site routers, and softphone clients.</p>
+        <div class="endpoint-grid" style="display: flex; flex-direction: column; gap: 12px;">
+          <div class="endpoint-card">
+            <div class="endpoint-card-top">
+              <span class="tag tag-http">HTTP</span>
+              <span class="endpoint-card-title">DHCP Option 66 Provisioning Server</span>
+            </div>
+            <div class="endpoint-card-body">
+              <code id="epProv" class="endpoint-code">--</code>
+              <div class="endpoint-actions">
+                <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epProv')">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="endpoint-card">
+            <div class="endpoint-card-top">
+              <span class="tag tag-wss">WSS</span>
+              <span class="endpoint-card-title">Real-Time Chat & Signaling WebSocket</span>
+            </div>
+            <div class="endpoint-card-body">
+              <code id="epChat" class="endpoint-code">--</code>
+              <div class="endpoint-actions">
+                <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epChat')">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="endpoint-card">
+            <div class="endpoint-card-top">
+              <span class="tag tag-xml">XML</span>
+              <span class="endpoint-card-title">Remote XML Corporate Phonebook</span>
+            </div>
+            <div class="endpoint-card-body">
+              <code id="epPhonebook" class="endpoint-code">--</code>
+              <div class="endpoint-actions">
+                <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epPhonebook')">Copy</button>
+                <a class="btn btn-xs btn-primary" id="linkPhonebook" href="/phonebook/yealink.xml" target="_blank">Open</a>
+              </div>
+            </div>
+          </div>
+
+          
+          <div class="endpoint-card">
+            <div class="endpoint-card-top">
+              <span class="tag tag-http">HTTP</span>
+              <span class="endpoint-card-title">Customer Self-Service PIN Generation Portal</span>
+            </div>
+            <div class="endpoint-card-body">
+              <code id="epPin" class="endpoint-code">--</code>
+              <div class="endpoint-actions">
+                <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epPin')">Copy</button>
+                <a class="btn btn-xs btn-primary" id="linkPin" href="/pin" target="_blank">Open Portal</a>
+              </div>
+            </div>
+          </div>
+
+                    <div class="endpoint-card">
+            <div class="endpoint-card-top">
+              <span class="tag tag-json">REST API</span>
+              <span class="endpoint-card-title">Billing & Customer Portal PIN Reset API</span>
+            </div>
+            <div class="endpoint-card-body">
+              <code id="epBillingReset" class="endpoint-code">--</code>
+              <div class="endpoint-actions">
+                <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epBillingReset')">Copy</button>
+                <a class="btn btn-xs btn-secondary" id="linkBillingDocs" href="/api/v1/billing/docs" target="_blank">Docs</a>
+                <a class="btn btn-xs btn-primary" id="linkBillingWhmcs" href="/api/v1/billing/whmcs-sample" target="_blank">WHMCS PHP</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="endpoint-card">
+            <div class="endpoint-card-top">
+              <span class="tag tag-json">JSON</span>
+              <span class="endpoint-card-title">Softphone Dynamic Config Sync</span>
+            </div>
+            <div class="endpoint-card-body">
+              <code id="epSync" class="endpoint-code">--</code>
+              <div class="endpoint-actions">
+                <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epSync')">Copy</button>
+                <a class="btn btn-xs btn-primary" id="linkSync" href="/api/v1/config/sync" target="_blank">Test</a>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div style="display: flex; justify-content: flex-end; margin-top: 20px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modalEndpoints')">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Live Device Telemetry & Option 66 Diagnostic Logs -->
+  <div id="modalDeviceTelemetry" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-lg" style="max-width: 900px; width: 95%;">
+      <div class="modal-header">
+        <div>
+          <h3 id="devTelemTitle" style="display: flex; align-items: center; gap: 8px;">
+            <span class="status-pulse" style="background: #22c55e;"></span>
+            <span>Live Device Telemetry</span>
+          </h3>
+          <p id="devTelemSubtitle" class="muted" style="margin-top: 4px; font-size: 13px;">Streaming real-time provisioning events, SIP handshakes, and diagnostic logs</p>
+        </div>
+        <button class="modal-close" onclick="closeModal('modalDeviceTelemetry')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding-top: 10px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 14px;">
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <span id="devTelemBadgeBrand" class="badge badge-primary">DEVICE</span>
+            <code id="devTelemIdentifier" style="font-size: 13px; font-weight: 500; color: #0f172a;">IDENTIFIER</code>
+            <span id="devTelemMetaExtra" class="muted" style="font-size: 12px;"></span>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <a id="btnDevTelemFetchDirect" class="btn btn-sm btn-secondary" href="#" target="_blank" title="Fetch live Option 66 provisioning output directly in browser">Fetch Config</a>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="window.copyDeviceLogs()" title="Copy all logs to clipboard">Copy Logs</button>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="window.clearDeviceModalLogs()" title="Clear view">Clear</button>
+          </div>
+        </div>
+
+        <div class="shell-container" style="border-radius: 6px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);">
+          <div class="shell-header" style="padding: 8px 12px;">
+            <div class="shell-title" style="font-size: 12px;">
+              <span class="status-pulse" style="background: #22c55e;"></span>
+              <span id="devTelemTerminalHeader">telemetry@ckm-handler: live stream</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <input type="text" id="devTelemSearch" class="shell-search-input" style="width: 180px; font-size: 11px; padding: 4px 8px;" placeholder="Filter lines...">
+              <label style="display: flex; align-items: center; gap: 4px; font-family: monospace; font-size: 11px; color: #94a3b8; cursor: pointer; user-select: none;">
+                <input type="checkbox" id="devTelemAutoScroll" checked> Auto-Scroll
+              </label>
+            </div>
+          </div>
+          <div class="shell-terminal" id="devTelemTerminal" style="height: 320px; font-size: 12px;">
+            <div class="shell-entry">
+              <span class="shell-time">--:--:--.---</span>
+              <span class="shell-cat shell-cat-system">SYSTEM</span>
+              <span class="shell-lvl-INFO">[Initializing device stream subscriber...]</span>
+            </div>
+          </div>
+          <div class="shell-statusbar" style="padding: 6px 12px; font-size: 11px;">
+            <span id="devTelemStatusText">Connected to live telemetry bus</span>
+            <span id="devTelemEventCount">0 events</span>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 14px;">
+          <div style="font-size: 12px; color: #64748b;">
+            Option 66 TFTP/HTTP/HTTPS provision calls and SIP registrations update this view automatically.
+          </div>
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modalDeviceTelemetry')">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Create / Edit Global Shared Address Book & Select Applicable Extensions -->
+  <div id="modalAddressBook" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalAddressBookTitle">
+    <div class="modal-card modal-lg" style="max-width: 680px; width: 95%;">
+      <div class="modal-header">
+        <div>
+          <h3 id="modalAddressBookTitle">+ New Shared Address Book</h3>
+          <p class="muted" style="margin-top: 2px; font-size: 12.5px;">Isolated customer directory — only selected extensions will receive this address book.</p>
+        </div>
+        <button type="button" class="modal-close" onclick="closeModal('modalAddressBook')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formAddressBook">
+          <input type="hidden" id="abId" value="">
+          <div class="form-row">
+            <div class="form-group" style="flex: 1.4;">
+              <label for="abName">Address Book Name *</label>
+              <input type="text" id="abName" required placeholder="e.g. Company Address Book 1">
+            </div>
+            <div class="form-group" style="flex: 1.6;">
+              <label for="abDescription">Customer / Description</label>
+              <input type="text" id="abDescription" placeholder="e.g. CK Media Services Main Office">
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-top: 4px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px;">
+            <label style="display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 500; cursor: pointer;">
+              <input type="checkbox" id="abIncludeAssignedExts" checked>
+              <span>Also include the selected extensions below as internal colleague contacts inside this address book</span>
+            </label>
+            <small class="muted" style="display: block; margin-top: 4px; margin-left: 22px;">
+              Keeping this checked allows users in this company address book to see each other without ever seeing extensions from other businesses.
+            </small>
+          </div>
+
+          <div class="form-group" style="margin-top: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap;">
+              <label style="margin: 0;">Select Applicable Extensions (<span id="abSelectedExtCount">0</span> selected)</label>
+              <div style="display: flex; gap: 6px; align-items: center;">
+                <input type="text" id="abExtSearchInput" class="search-input" style="width: 190px; padding: 4px 8px; font-size: 12px;" placeholder="Filter extensions...">
+                <button type="button" class="btn btn-xs btn-secondary" id="btnAbSelectAllExts">Select Filtered</button>
+                <button type="button" class="btn btn-xs btn-secondary" id="btnAbClearAllExts">Clear All</button>
+              </div>
+            </div>
+            <div id="abExtensionsChecklist" style="max-height: 230px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; background: #ffffff; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px;">
+              <div class="muted" style="padding: 8px; font-size: 12px;">Loading extensions...</div>
+            </div>
+          </div>
+
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddressBook')">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Address Book</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add / Edit Contact in Shared Address Book -->
+  <div id="modalAddressBookContact" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalAbContactTitle">
+    <div class="modal-card" style="max-width: 540px; width: 95%;">
+      <div class="modal-header">
+        <h3 id="modalAbContactTitle">+ Add Contact to Address Book</h3>
+        <button type="button" class="modal-close" onclick="closeModal('modalAddressBookContact')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formAddressBookContact">
+          <input type="hidden" id="abContactId" value="">
+          <div class="form-row">
+            <div class="form-group" style="flex: 1.3;">
+              <label for="abContactName">Full Name *</label>
+              <input type="text" id="abContactName" required placeholder="e.g. Jane Doe">
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label for="abContactNumber">Primary Number / DDI *</label>
+              <input type="text" id="abContactNumber" required placeholder="e.g. 02036567447 or 501">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group" style="flex: 1;">
+              <label for="abContactExt">Internal Extension</label>
+              <input type="text" id="abContactExt" placeholder="e.g. 501">
+            </div>
+            <div class="form-group" style="flex: 1.3;">
+              <label for="abContactMobile">Mobile Number</label>
+              <input type="text" id="abContactMobile" placeholder="e.g. 07700900123">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group" style="flex: 1;">
+              <label for="abContactEmail">Email Address</label>
+              <input type="email" id="abContactEmail" placeholder="jane@company.co.uk">
+            </div>
+            <div class="form-group" style="flex: 1;">
+              <label for="abContactCompany">Company</label>
+              <input type="text" id="abContactCompany" placeholder="Company Name">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group" style="flex: 1;">
+              <label for="abContactDept">Department / Role</label>
+              <input type="text" id="abContactDept" placeholder="e.g. Sales / Reception">
+            </div>
+            <div class="form-group" style="flex: 1.2;">
+              <label for="abContactNotes">Notes</label>
+              <input type="text" id="abContactNotes" placeholder="Optional notes">
+            </div>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddressBookContact')">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Contact</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Upload / Import CSV into Shared Address Book -->
+  <div id="modalImportAddressBookCsv" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalImportAbCsvTitle">
+    <div class="modal-card" style="max-width: 600px; width: 95%;">
+      <div class="modal-header">
+        <div>
+          <h3 id="modalImportAbCsvTitle">Upload / Import Contacts CSV</h3>
+          <p id="modalImportAbCsvSubtitle" class="muted" style="margin-top: 2px; font-size: 12.5px;">Bulk upload customer contacts into this isolated address book.</p>
+        </div>
+        <button type="button" class="modal-close" onclick="closeModal('modalImportAddressBookCsv')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formImportAddressBookCsv">
+          <div class="form-group">
+            <label for="abCsvFileInput">Select CSV File (.csv)</label>
+            <input type="file" id="abCsvFileInput" accept=".csv,text/csv,text/plain" class="form-control" style="padding: 8px;">
+            <small class="muted" style="display: block; margin-top: 4px;">
+              Supported columns: <code>Name, Number, Extension, Mobile, Email, Company, Department, Notes</code>
+              (<a href="#" id="linkModalDownloadSampleCsv" style="color: #2563eb; text-decoration: underline;">Download sample CSV</a>)
+            </small>
+          </div>
+
+          <div class="form-group">
+            <label for="abCsvTextInput">Or Paste CSV Rows Directly</label>
+            <textarea id="abCsvTextInput" rows="6" style="width: 100%; font-family: monospace; font-size: 12px; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px;" placeholder="Name,Number,Extension,Mobile,Email,Company,Department,Notes&#10;John Smith,02036567447,501,07700900111,john@acme.co.uk,Acme Ltd,Sales,Main Account"></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="abCsvImportMode">Import Mode</label>
+            <select id="abCsvImportMode" class="form-select">
+              <option value="append" selected>Append &amp; Update (Keep existing contacts, update matching numbers)</option>
+              <option value="replace">Replace All (Clear existing contacts in this book before importing)</option>
+            </select>
+          </div>
+
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalImportAddressBookCsv')">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnSubmitAbCsvImport">Import Contacts</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Quick Command & Search Palette (Ctrl+K) -->
+  <div id="modalCommandPalette" class="modal-backdrop hidden">
+    <div class="command-palette-card">
+      <div class="palette-header">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-muted); margin-right: 12px; flex-shrink: 0;"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+        <input type="text" id="paletteSearchInput" class="palette-input" placeholder="Search commands, extensions, deskphones, or pages..." autocomplete="off">
+        <kbd class="palette-esc" id="btnClosePalette">ESC</kbd>
+      </div>
+      <div id="paletteResults" class="palette-results">
+        <!-- Dynamically rendered by renderPaletteResults() -->
+      </div>
+      <div class="palette-footer">
+        <span><kbd>&uarr;</kbd> <kbd>&darr;</kbd> to navigate</span>
+        <span><kbd>&crarr;</kbd> to select</span>
+        <span><kbd>ESC</kbd> to dismiss</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Console & Telemetry Preferences -->
+  <div id="modalPreferences" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-sm" style="max-width: 500px;">
+      <div class="modal-header">
+        <h3>Console & Telemetry Preferences</h3>
+        <button type="button" class="modal-close" id="btnClosePreferences" onclick="closeModal('modalPreferences')" aria-label="Close preferences">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formPreferences">
+          <div class="form-group">
+            <label for="prefPollRate">Telemetry Polling Frequency</label>
+            <select id="prefPollRate" class="form-select">
+              <option value="5000">5 seconds (High Frequency)</option>
+              <option value="15000" selected>15 seconds (Recommended Balanced)</option>
+              <option value="30000">30 seconds (Low Overhead)</option>
+              <option value="60000">60 seconds (Minimal Background Traffic)</option>
+            </select>
+            <small class="muted" style="display: block; margin-top: 4px;">Controls background health check and PBX socket ping poll interval.</small>
+          </div>
+          <div class="form-group">
+            <label for="prefShellBuffer">Live Terminal Buffer Size</label>
+            <select id="prefShellBuffer" class="form-select">
+              <option value="100">100 log lines</option>
+              <option value="300" selected>300 log lines (Default)</option>
+              <option value="500">500 log lines</option>
+              <option value="1000">1,000 log lines (Extended History)</option>
+            </select>
+            <small class="muted" style="display: block; margin-top: 4px;">Maximum number of event lines retained in memory in the Live Terminal drawer.</small>
+          </div>
+          <div class="form-group">
+            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+              <input type="checkbox" id="prefShellAutoScroll" checked>
+              <span>Auto-scroll live terminal drawer on new events</span>
+            </label>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" id="btnCancelPreferences" onclick="closeModal('modalPreferences')">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnSavePreferences">Save Preferences</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=1.7.4"></script>
+</body>
+</html>
