@@ -46,6 +46,7 @@ cp "${REPO_DIR}/package-lock.json" "${APP_DIR}/" 2>/dev/null || true
 cp "${REPO_DIR}/tsconfig.json" "${APP_DIR}/"
 cp "${REPO_DIR}/update.sh" "${APP_DIR}/update.sh"
 chmod +x "${APP_DIR}/update.sh"
+ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/ckm-update 2>/dev/null || true
 ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm 2>/dev/null || true
 ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm-handler 2>/dev/null || true
 
@@ -67,5 +68,5 @@ fi
 echo "=============================================================================="
 echo "[+] CKM Handler successfully updated & restarted!"
 echo "    Visit: https://handler.chriskendall.media/admin"
-echo "    Future updates: run 'update-ckm'"
+echo "    Future updates: run 'ckm-update' or 'update-ckm'"
 echo "=============================================================================="

@@ -104,6 +104,7 @@ fi
 
 # Set executable permission and install global update commands
 chmod +x "${APP_DIR}/update.sh" 2>/dev/null || true
+ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/ckm-update 2>/dev/null || true
 ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm 2>/dev/null || true
 ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm-handler 2>/dev/null || true
 

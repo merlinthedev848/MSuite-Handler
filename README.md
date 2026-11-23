@@ -58,12 +58,12 @@ CKM Handler runs under Node.js 20+ with PM2 process manager:
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/merlinthedev848/MSuite-SIP.git /root/MSuite-SIP
-cd /root/MSuite-SIP/ckm-handler
+git clone https://github.com/merlinthedev848/MSuite-Handler.git /root/MSuite-Handler
+cd /root/MSuite-Handler
 
 # 2. Copy files to production web directory
 mkdir -p /var/www/ckm-handler
-cp -r /root/MSuite-SIP/ckm-handler/* /var/www/ckm-handler/
+cp -r /root/MSuite-Handler/* /var/www/ckm-handler/
 
 # 3. Install dependencies & build TypeScript
 cd /var/www/ckm-handler
@@ -307,13 +307,9 @@ Designed for full compliance with European data privacy regulations:
 ### Updating the Server on VPS
 Run the automated update command:
 ```bash
-cd /root/MSuite-SIP
-git pull origin main
-cp -r /root/MSuite-SIP/ckm-handler/* /var/www/ckm-handler/
-cd /var/www/ckm-handler
-npm run build
-pm2 restart ckm-handler
+ckm-update
 ```
+*(Or `update-ckm` — pulls `https://github.com/merlinthedev848/MSuite-Handler.git`, builds TypeScript, and restarts PM2.)*
 
 ### Checking Server Status & Logs
 ```bash
