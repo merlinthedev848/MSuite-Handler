@@ -114,6 +114,9 @@ else
   curl -fsSL \
     -H "Authorization: Bearer ${MSUITE_NEXUS_KEY}" \
     -H "User-Agent: MSuite-Handler-Installer/1.0" \
+    -H "X-MSuite-Service: MSuite-Handler" \
+    -H "X-MSuite-Host: $(hostname 2>/dev/null || echo unknown)" \
+    -H "X-MSuite-Version: ${GIT_BRANCH}" \
     "${MSUITE_NEXUS_URL}/v1/repos/${NEXUS_REPO}/archive?ref=${GIT_BRANCH}&format=tar" \
     -o "${TEMP_ARCHIVE}"
   tar -xzf "${TEMP_ARCHIVE}" --strip-components=1 -C "${TEMP_REPO}"

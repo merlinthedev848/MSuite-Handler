@@ -52,6 +52,9 @@ echo "[*] Downloading MSuite-Handler (${BRANCH}) archive from MSuite Nexus..."
 curl -fsSL \
   -H "Authorization: Bearer ${MSUITE_NEXUS_KEY}" \
   -H "User-Agent: MSuite-Handler-Updater/1.0" \
+  -H "X-MSuite-Service: MSuite-Handler" \
+  -H "X-MSuite-Host: $(hostname 2>/dev/null || echo unknown)" \
+  -H "X-MSuite-Version: $(node -p "require('${APP_DIR}/package.json').version" 2>/dev/null || echo "${BRANCH}")" \
   "${MSUITE_NEXUS_URL}/v1/repos/${NEXUS_REPO}/archive?ref=${BRANCH}&format=tar" \
   -o "${TMP_ARCHIVE}"
 
