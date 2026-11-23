@@ -18,7 +18,8 @@ import { sanitizeDialPlan, sanitizeTimezone } from '../templates/site';
 import { HandsetAccountConfig } from '../templates/yealink';
 import { recordDeviceProvisionEvent, readDeviceProvisionLog, takeDiscoveredProvisionLog } from '../services/deviceProvisionLog';
 import { licenseState } from '../services/licenseGuard';
-import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, updatePbxSyncSchedule, generateStrongSipSecret, pushExtensionSecretToYeastar } from '../services/pbxSyncService';
+import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, updatePbxSyncSchedule, generateStrongSipSecret, pushExtensionSecretToYeastar, bulkProvisionMissingYeastarSecrets } from '../services/pbxSyncService';
+import { encryptSecret, decryptSecret, isWebSha256Hash } from '../services/credentialCrypto';
 import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, RouterRow, DiscoveredDeviceRow, GdprRetentionPolicyRow, PhysicalHandsetRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { getSocketStats } from '../services/socketService';
 import { registerSseClient, getRecentDeviceLogs, getFilteredDeviceLogs, clearDeviceLogs, broadcastDeviceLog } from '../services/telemetryStream';
@@ -661,7 +662,7 @@ router.post('/api/admin/pbx-instances', adminAuth, requirePermission('manage_set
     id, cleanName, cleanHost, port, transport, type,
     String(api_host || '').trim(), parseInt(String(api_port || (type === 'yeastar_api' ? 8260 : 5038)), 10),
     String(api_protocol || 'https'), String(api_path || 'api/v2.0.0'),
-    String(api_user || '').trim(), String(api_secret || '').trim(),
+    String(api_user || '').trim(), encryptSecret(String(api_secret || '').trim()),
     verify_ssl ? 1 : 0, is_active !== false ? 1 : 0,
     auto_sync_enabled !== false ? 1 : 0, parseInt(String(auto_sync_interval_mins || 5), 10),
     sanitizeTimezone(req.body?.timezone), sanitizeDialPlan(req.body?.dial_plan)
@@ -724,7 +725,7 @@ router.put('/api/admin/pbx-instances/:id', adminAuth, requirePermission('manage_
     api_protocol !== undefined ? String(api_protocol) : existing.api_protocol,
     api_path !== undefined ? String(api_path) : existing.api_path,
     api_user !== undefined ? String(api_user).trim() : existing.api_user,
-    api_secret !== undefined && String(api_secret).trim() ? String(api_secret).trim() : existing.api_secret,
+    api_secret !== undefined && String(api_secret).trim() ? encryptSecret(String(api_secret).trim()) : existing.api_secret,
     verify_ssl !== undefined ? (verify_ssl ? 1 : 0) : existing.verify_ssl,
     is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
     is_default !== undefined ? (is_default ? 1 : 0) : existing.is_default,
@@ -755,7 +756,7 @@ router.put('/api/admin/pbx-instances/:id', adminAuth, requirePermission('manage_
       auto_sync_interval_mins !== undefined ? parseInt(String(auto_sync_interval_mins), 10) : existing.auto_sync_interval_mins
     );
     if (api_secret !== undefined && String(api_secret).trim()) {
-      systemDb.prepare('UPDATE server_config SET api_secret = ? WHERE id = 1').run(String(api_secret).trim());
+      systemDb.prepare('UPDATE server_config SET api_secret = ? WHERE id = 1').run(encryptSecret(String(api_secret).trim()));
     }
   }
 
@@ -1038,11 +1039,10 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
   const canViewSecret = Boolean(
     adminUser && (adminUser.role === 'superadmin' || adminUser.role === 'SUPERADMIN' || (Array.isArray(adminUser.permissions) && adminUser.permissions.includes('manage_extensions')))
   );
-  const rows = systemDb.prepare(`
-    SELECT e.extension, e.sip_username, ${canViewSecret ? 'e.sip_password' : "'' as sip_password"}, e.display_name, e.email, e.is_active, e.created_at,
+  const rawRows = systemDb.prepare(`
+    SELECT e.extension, e.sip_username, e.sip_password, e.display_name, e.email, e.is_active, e.created_at,
            e.last_registered_at, e.last_ip, e.user_agent, e.pbx_id,
-           CASE WHEN length(e.sip_password) = 64 AND e.sip_password GLOB '[0-9a-fA-F]*' THEN 1 ELSE 0 END as has_web_hash,
-           CASE WHEN e.sip_password IS NULL OR e.sip_password = '' OR e.sip_password = 'ExtPassword123!' THEN 1 ELSE 0 END as password_missing,
+           e.caller_id, e.register_name, e.mobile, e.pbx_status, e.max_registrations, e.has_voicemail,
            COALESCE(p.name, 'Primary PBX Core') as pbx_name,
            COALESCE(p.host, 'pbx.chriskendall.media') as pbx_host,
            COALESCE(p.sip_port, 5060) as pbx_port,
@@ -1052,8 +1052,29 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
     FROM extensions e
     LEFT JOIN pbx_instances p ON e.pbx_id = p.id
     ORDER BY e.extension ASC
-  `).all();
+  `).all() as Array<Record<string, any>>;
+
+  const rows = rawRows.map(r => {
+    const decryptedPass = decryptSecret(String(r.sip_password || '')).trim();
+    const hasWebHash = isWebSha256Hash(decryptedPass) ? 1 : 0;
+    const passwordMissing = (!decryptedPass || decryptedPass === 'ExtPassword123!' || hasWebHash === 1) ? 1 : 0;
+    return {
+      ...r,
+      sip_password: canViewSecret && !passwordMissing ? decryptedPass : '',
+      has_web_hash: hasWebHash,
+      password_missing: passwordMissing,
+      secret_encrypted_at_rest: String(r.sip_password || '').startsWith('enc:v1:') ? 1 : 0
+    };
+  });
+
   return res.json({ ok: true, extensions: rows });
+});
+
+// 2b. Bulk-Provision Missing SIP Secrets on Yeastar PBX (encrypted at rest)
+router.post('/api/admin/pbx/provision-secrets', adminAuth, requirePermission('manage_extensions'), async (req: Request, res: Response) => {
+  const pbxId = String(req.body?.pbxId || 'default').trim() || 'default';
+  const result = await bulkProvisionMissingYeastarSecrets(pbxId);
+  return res.status(result.ok ? 200 : 400).json(result);
 });
 
 router.post('/api/admin/extensions', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
@@ -1082,7 +1103,7 @@ router.post('/api/admin/extensions', adminAuth, requirePermission('manage_extens
   systemDb.prepare(`
     INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, pbx_id)
     VALUES (?, ?, ?, ?, ?, ?)
-  `).run(cleanExt, cleanUser, cleanPass, cleanName, cleanEmail, targetPbxId);
+  `).run(cleanExt, cleanUser, encryptSecret(cleanPass), cleanName, cleanEmail, targetPbxId);
 
   broadcastDeviceLog('SOFTPHONE', 'INFO', `[Extension Managed] Extension ${cleanExt} (${cleanName}) configured`, {
     deviceIdentifier: `Ext ${cleanExt}`,
@@ -1124,7 +1145,7 @@ router.put('/api/admin/extensions/:ext/password', adminAuth, requirePermission('
   if (!password.trim()) {
     return res.status(400).json({ ok: false, error: 'Password cannot be empty.' });
   }
-  const updated = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(password, ext);
+  const updated = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(encryptSecret(password), ext);
   if (updated.changes === 0) {
     return res.status(404).json({ ok: false, error: `Extension ${ext} was not found.` });
   }
@@ -1144,7 +1165,7 @@ router.put('/api/admin/extensions/:ext', adminAuth, requirePermission('manage_ex
   }
   const cleanName = displayName !== undefined ? String(displayName).trim() : current.display_name;
   const cleanUser = username !== undefined ? String(username).trim() : current.sip_username;
-  const cleanPass = password !== undefined && String(password).trim().length > 0 ? String(password).trim() : current.sip_password;
+  const cleanPass = password !== undefined && String(password).trim().length > 0 ? encryptSecret(String(password).trim()) : current.sip_password;
   const cleanEmail = email !== undefined ? String(email).trim() : (current.email || '');
   if (!validEmail(cleanEmail)) {
     return res.status(400).json({ ok: false, error: 'Enter a valid email address, or leave it blank.' });
@@ -1192,8 +1213,8 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
     return res.status(404).json({ ok: false, error: `Extension ${cleanExt} was not found.` });
   }
 
-  let extPass = String(owned.sip_password || '').trim();
-  const isMissingOrInvalidSecret = !extPass || extPass === 'ExtPassword123!' || (extPass.length === 64 && /^[a-f0-9]{64}$/i.test(extPass));
+  let extPass = decryptSecret(owned.sip_password || '').trim();
+  const isMissingOrInvalidSecret = !extPass || extPass === 'ExtPassword123!' || isWebSha256Hash(extPass);
   let secretAutoProvisioned = false;
 
   if (isMissingOrInvalidSecret) {
@@ -1206,7 +1227,7 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
     const apiHost = (inst?.api_host || inst?.host || cfg?.api_host || cfg?.pbx_server || '').trim();
     const apiPort = Number(inst?.api_port || cfg?.api_port || 8260);
     const apiUser = (inst?.api_user || cfg?.api_user || '').trim();
-    const apiSecret = (inst?.api_secret || cfg?.api_secret || '').trim();
+    const apiSecret = decryptSecret(inst?.api_secret || cfg?.api_secret || '').trim();
     const apiProtocol = ((inst?.api_protocol || cfg?.api_protocol || (apiPort === 8088 ? 'http' : 'https')) as 'http' | 'https');
     const apiPath = (inst?.api_path || cfg?.api_path || 'api/v2.0.0').trim();
     const verifySsl = Boolean(inst?.verify_ssl ?? cfg?.verify_ssl ?? 0);
@@ -1219,7 +1240,7 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
         generatedSecret
       );
       if (pushRes.ok) {
-        systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(generatedSecret, cleanExt);
+        systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(encryptSecret(generatedSecret), cleanExt);
         extPass = generatedSecret;
         secretAutoProvisioned = true;
         broadcastDeviceLog('PBX', 'SUCCESS', `[Auto-Secret] Provisioned fresh SIP secret on Yeastar PBX for Ext ${cleanExt}`, {
@@ -1303,7 +1324,7 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
       host: amiConfig?.host || serverCfg.api_host || serverCfg.pbx_server,
       port: parseInt(String(amiConfig?.port || serverCfg.api_port || (effectiveType === 'yeastar_api' ? 8260 : 5038)), 10),
       username: amiConfig?.username || serverCfg.api_user || '',
-      secret: amiConfig?.secret || serverCfg.api_secret || '',
+      secret: amiConfig?.secret || decryptSecret(serverCfg.api_secret || ''),
       protocol: (amiConfig?.protocol || serverCfg.api_protocol) === 'http' ? 'http' : 'https',
       apiPath: amiConfig?.apiPath || serverCfg.api_path || 'api/v2.0.0',
       verifySsl: amiConfig?.verifySsl !== undefined ? Boolean(amiConfig.verifySsl) : Boolean(serverCfg.verify_ssl)
@@ -1329,7 +1350,7 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
     systemDb.prepare(`
       INSERT INTO extensions (extension, sip_username, sip_password, display_name)
       VALUES (?, ?, ?, ?)
-    `).run(cleanExt, cleanExt, generatedPwd, name);
+    `).run(cleanExt, cleanExt, encryptSecret(generatedPwd), name);
 
     extRecord = {
       extension: cleanExt,
@@ -1340,7 +1361,7 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
     };
   } else if (displayName || sipPassword) {
     if (displayName) extRecord.display_name = displayName;
-    if (sipPassword) extRecord.sip_password = sipPassword;
+    if (sipPassword) extRecord.sip_password = encryptSecret(sipPassword);
 
     systemDb.prepare(`
       UPDATE extensions 
@@ -1597,7 +1618,7 @@ router.get('/api/admin/handsets/:mac/preview', adminAuth, (req: Request, res: Re
   const accountCfg: HandsetAccountConfig = {
     extension: handset.extension,
     username: handset.sip_username,
-    password: handset.sip_password,
+    password: decryptSecret(handset.sip_password || ''),
     displayName: handset.line_label || handset.display_name,
     sipServer: config.pbx_server,
     sipPort: config.pbx_port,
@@ -1778,8 +1799,8 @@ router.post('/api/admin/config', adminAuth, requirePermission('manage_pbx'), (re
   } = parseResult.data;
 
   const existing = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
-  const effectiveSecret = (apiSecret !== undefined && apiSecret !== '') ? String(apiSecret) : (existing?.api_secret || '');
-  const effectiveSmtpPass = (smtpPass !== undefined && smtpPass !== '') ? String(smtpPass) : (existing?.smtp_pass || '');
+  const effectiveSecret = (apiSecret !== undefined && apiSecret !== '') ? encryptSecret(String(apiSecret)) : (existing?.api_secret || '');
+  const effectiveSmtpPass = (smtpPass !== undefined && smtpPass !== '') ? encryptSecret(String(smtpPass)) : (existing?.smtp_pass || '');
 
   systemDb.prepare(`
     UPDATE server_config
@@ -1825,7 +1846,7 @@ router.post('/api/admin/smtp/test', adminAuth, requirePermission('manage_pbx'), 
   }
 
   const existing = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
-  const effectivePass = (pass !== undefined && pass !== '') ? String(pass) : (existing?.smtp_pass || '');
+  const effectivePass = (pass !== undefined && pass !== '') ? String(pass) : decryptSecret(existing?.smtp_pass || '');
 
   const smtpConfig: SmtpConfig = {
     host: String(host !== undefined ? host : existing?.smtp_host || '').trim(),
@@ -2056,19 +2077,19 @@ router.post('/api/admin/pbx/sync', adminAuth, requirePermission('manage_pbx'), a
   const effectiveHost = (amiHost && amiHost.trim()) || config.api_host || config.pbx_server;
   const effectivePort = parseInt(amiPort || (effectiveType === 'yeastar_api' ? String(config.api_port || 8260) : String(config.api_port || 5038)), 10);
   const effectiveUser = (amiUser && amiUser.trim()) || config.api_user || 'perfexapi';
-  const effectiveSecret = (amiSecret !== undefined && amiSecret !== '') ? amiSecret : (config.api_secret || '');
+  const effectiveSecret = (amiSecret !== undefined && amiSecret !== '') ? String(amiSecret) : decryptSecret(config.api_secret || '');
   const effectiveProto = apiProtocol || config.api_protocol || 'https';
   const effectivePath = apiPath || config.api_path || 'api/v2.0.0';
   const effectiveVerifySsl = verifySsl !== undefined ? Boolean(verifySsl) : Boolean(config.verify_ssl);
 
-  // If saveAsDefault requested OR credentials provided, automatically persist to server_config
+  // If saveAsDefault requested OR credentials provided, automatically persist to server_config (encrypted at rest)
   if (saveAsDefault || (amiHost && amiUser)) {
     try {
       systemDb.prepare(`
         UPDATE server_config
         SET pbx_type = ?, api_host = ?, api_port = ?, api_user = ?, api_secret = ?, api_protocol = ?, api_path = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = 1
-      `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, effectiveSecret, effectiveProto, effectivePath, effectiveVerifySsl ? 1 : 0);
+      `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, encryptSecret(effectiveSecret), effectiveProto, effectivePath, effectiveVerifySsl ? 1 : 0);
     } catch {}
   }
 
@@ -2099,7 +2120,7 @@ router.post('/api/admin/pbx/save-credentials', adminAuth, requirePermission('man
   const effectiveHost = (amiHost && amiHost.trim()) || config.api_host || config.pbx_server;
   const effectivePort = parseInt(amiPort || (effectiveType === 'yeastar_api' ? '8260' : '5038'), 10);
   const effectiveUser = (amiUser && amiUser.trim()) || config.api_user || 'perfexapi';
-  const effectiveSecret = (amiSecret !== undefined && amiSecret !== '') ? amiSecret : (config.api_secret || '');
+  const effectiveSecret = (amiSecret !== undefined && amiSecret !== '') ? encryptSecret(String(amiSecret)) : (config.api_secret || '');
   const effectiveProto = apiProtocol || config.api_protocol || 'https';
   const effectivePath = apiPath || config.api_path || 'api/v2.0.0';
   const effectiveVerifySsl = verifySsl !== undefined ? (verifySsl ? 1 : 0) : (config.verify_ssl || 0);

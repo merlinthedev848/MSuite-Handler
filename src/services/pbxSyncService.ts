@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, PbxInstanceRow } from '../types/models';
 import { broadcastDeviceLog } from './telemetryStream';
+import { encryptSecret, decryptSecret, isWebSha256Hash } from './credentialCrypto';
 
 export interface PbxSyncConfig {
   pbxId?: string;
@@ -28,6 +29,11 @@ export interface SyncedExtension {
   password?: string;
   email?: string;
   status?: string;
+  callerId?: string;
+  registerName?: string;
+  mobile?: string;
+  maxRegistrations?: number;
+  hasVoicemail?: number;
 }
 
 /**
@@ -341,13 +347,25 @@ export async function syncExtensionsFromYeastarApi(
     }
 
     const email = String(item.email || item.useremail || item.user_email || item.mail || item.mailbox || '').trim();
+    const callerId = String(item.callerid || extNumber).trim();
+    const registerName = String(item.registername || extNumber).trim();
+    const mobile = String(item.mobile || item.moblie || '').trim();
+    const pbxStatus = String(item.status || '').trim();
+    const maxRegs = parseInt(String(item.maxregistrations || '1'), 10) || 1;
+    const hasVm = String(item.hasvoicemail || '').toLowerCase() === 'on' || String(item.hasvoicemail || '') === '1' ? 1 : 0;
 
     extensions.push({
       extension: extNumber,
-      username: extNumber,
+      username: registerName || extNumber,
       displayName: displayName,
       password: sipPassword,
-      email: email
+      email: email,
+      status: pbxStatus,
+      callerId,
+      registerName,
+      mobile,
+      maxRegistrations: maxRegs,
+      hasVoicemail: hasVm
     });
   }
 
@@ -355,30 +373,55 @@ export async function syncExtensionsFromYeastarApi(
     return { success: true, count: 0, message: 'Connected to Yeastar PBX, but 0 valid extension numbers could be parsed.' };
   }
 
-  // 3. Insert or update in system.db (never overwrite valid secrets with empty or 64-char hashes)
+  // 3. Insert or update in system.db with AES-256-GCM encrypted secrets (never overwrite valid secrets)
   const pbxId = config.pbxId || 'default';
   const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
+    const getExistingStmt = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?');
     const stmt = systemDb.prepare(`
-      INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, pbx_id)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO extensions (
+        extension, sip_username, sip_password, display_name, email, pbx_id,
+        caller_id, register_name, mobile, pbx_status, max_registrations, has_voicemail
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(extension) DO UPDATE SET
+        sip_username = excluded.sip_username,
         display_name = excluded.display_name,
         email = CASE WHEN excluded.email != '' THEN excluded.email ELSE extensions.email END,
-        sip_password = CASE 
-          WHEN excluded.sip_password != '' 
-               AND excluded.sip_password != 'ExtPassword123!' 
-               AND length(excluded.sip_password) != 64 
-          THEN excluded.sip_password 
-          WHEN extensions.sip_password != '' 
-               AND extensions.sip_password != 'ExtPassword123!' 
-               AND length(extensions.sip_password) != 64 
-          THEN extensions.sip_password 
-          ELSE '' 
-        END,
-        pbx_id = excluded.pbx_id
+        sip_password = excluded.sip_password,
+        pbx_id = excluded.pbx_id,
+        caller_id = excluded.caller_id,
+        register_name = excluded.register_name,
+        mobile = CASE WHEN excluded.mobile != '' THEN excluded.mobile ELSE extensions.mobile END,
+        pbx_status = excluded.pbx_status,
+        max_registrations = excluded.max_registrations,
+        has_voicemail = excluded.has_voicemail
     `);
     for (const ext of exts) {
-      stmt.run(ext.extension, ext.username, ext.password || '', ext.displayName, ext.email || '', pbxId);
+      const existingRow = getExistingStmt.get(ext.extension) as { sip_password?: string } | undefined;
+      const existingPlain = decryptSecret(existingRow?.sip_password || '');
+      const hasValidExisting = Boolean(existingPlain && existingPlain !== 'ExtPassword123!' && !isWebSha256Hash(existingPlain));
+
+      const incomingPlain = String(ext.password || '').trim();
+      const hasValidIncoming = Boolean(incomingPlain && incomingPlain !== 'ExtPassword123!' && !isWebSha256Hash(incomingPlain));
+
+      const finalStoredSecret = hasValidIncoming
+        ? encryptSecret(incomingPlain)
+        : (hasValidExisting ? encryptSecret(existingPlain) : '');
+
+      stmt.run(
+        ext.extension,
+        ext.username,
+        finalStoredSecret,
+        ext.displayName,
+        ext.email || '',
+        pbxId,
+        ext.callerId || ext.extension,
+        ext.registerName || ext.extension,
+        ext.mobile || '',
+        ext.status || '',
+        ext.maxRegistrations ?? 1,
+        ext.hasVoicemail ?? 0
+      );
     }
   });
 
@@ -533,30 +576,32 @@ export async function syncExtensionsFromAsterisk(
         return;
       }
 
-      // Insert or update into system.db in a single ACID transaction
+      // Insert or update into system.db in a single ACID transaction with AES-256-GCM encrypted secrets
       const pbxId = ami.pbxId || 'default';
       const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
+        const getExistingStmt = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?');
         const stmt = systemDb.prepare(`
           INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, pbx_id)
           VALUES (?, ?, ?, ?, ?, ?)
           ON CONFLICT(extension) DO UPDATE SET
             display_name = excluded.display_name,
             email = CASE WHEN excluded.email != '' THEN excluded.email ELSE extensions.email END,
-            sip_password = CASE 
-              WHEN excluded.sip_password != '' 
-                   AND excluded.sip_password != 'ExtPassword123!' 
-                   AND length(excluded.sip_password) != 64 
-              THEN excluded.sip_password 
-              WHEN extensions.sip_password != '' 
-                   AND extensions.sip_password != 'ExtPassword123!' 
-                   AND length(extensions.sip_password) != 64 
-              THEN extensions.sip_password 
-              ELSE excluded.sip_password 
-            END,
+            sip_password = excluded.sip_password,
             pbx_id = excluded.pbx_id
         `);
         for (const ext of exts) {
-          stmt.run(ext.extension, ext.username, ext.password || 'ExtPassword123!', ext.displayName, ext.email || '', pbxId);
+          const existingRow = getExistingStmt.get(ext.extension) as { sip_password?: string } | undefined;
+          const existingPlain = decryptSecret(existingRow?.sip_password || '');
+          const hasValidExisting = Boolean(existingPlain && existingPlain !== 'ExtPassword123!' && !isWebSha256Hash(existingPlain));
+
+          const incomingPlain = String(ext.password || '').trim();
+          const hasValidIncoming = Boolean(incomingPlain && incomingPlain !== 'ExtPassword123!' && !isWebSha256Hash(incomingPlain));
+
+          const finalStoredSecret = hasValidIncoming
+            ? encryptSecret(incomingPlain)
+            : (hasValidExisting ? encryptSecret(existingPlain) : '');
+
+          stmt.run(ext.extension, ext.username, finalStoredSecret, ext.displayName, ext.email || '', pbxId);
         }
       });
 
@@ -830,7 +875,7 @@ export async function runAutoPbxSync(): Promise<void> {
           host: targetHost,
           port: inst.api_port || (syncType === 'yeastar_api' ? 8260 : 5038),
           username: inst.api_user || 'perfexapi',
-          secret: inst.api_secret || '',
+          secret: decryptSecret(inst.api_secret || ''),
           protocol: (inst.api_protocol || 'https') as any,
           apiPath: inst.api_path || 'api/v2.0.0',
           verifySsl: Boolean(inst.verify_ssl)
@@ -883,7 +928,7 @@ export async function runAutoPbxSync(): Promise<void> {
       host: targetHost,
       port: config.api_port || (syncType === 'yeastar_api' ? 8260 : 5038),
       username: config.api_user || 'perfexapi',
-      secret: config.api_secret || '',
+      secret: decryptSecret(config.api_secret || ''),
       protocol: (config.api_protocol || 'https') as any,
       apiPath: config.api_path || 'api/v2.0.0',
       verifySsl: Boolean(config.verify_ssl)
@@ -931,7 +976,7 @@ export async function syncPbxInstance(pbxId: string): Promise<{ success: boolean
     host: targetHost,
     port: inst.api_port || (syncType === 'yeastar_api' ? 8260 : 5038),
     username: inst.api_user || 'perfexapi',
-    secret: inst.api_secret || '',
+    secret: decryptSecret(inst.api_secret || ''),
     protocol: (inst.api_protocol || 'https') as any,
     apiPath: inst.api_path || 'api/v2.0.0',
     verifySsl: Boolean(inst.verify_ssl)
@@ -962,4 +1007,149 @@ export function stopPbxSyncDaemon(): void {
     clearInterval(pbxSyncTimer);
     pbxSyncTimer = null;
   }
+}
+
+/**
+ * Bulk-provisions strong 16-character SIP secrets onto Yeastar PBX for EVERY extension
+ * on the target PBX core that currently lacks a stored secret, storing all secrets
+ * encrypted at rest (AES-256-GCM) in system.db with a single login + single system/apply.
+ */
+export async function bulkProvisionMissingYeastarSecrets(
+  pbxId: string = 'default'
+): Promise<{ ok: boolean; provisioned: number; skipped: number; failed: number; errors: string[]; message: string }> {
+  const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(pbxId) as PbxInstanceRow | undefined;
+  const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+
+  const pbxType = (inst?.pbx_type || cfg?.pbx_type || 'yeastar_api') as PbxSyncConfig['type'];
+  const apiHost = (inst?.api_host || inst?.host || cfg?.api_host || cfg?.pbx_server || '').trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
+  const apiPort = Number(inst?.api_port || cfg?.api_port || 8260);
+  const apiUser = (inst?.api_user || cfg?.api_user || '').trim();
+  const apiSecret = decryptSecret(inst?.api_secret || cfg?.api_secret || '').trim();
+  const protocol = ((inst?.api_protocol || cfg?.api_protocol || (apiPort === 8088 ? 'http' : 'https')) as 'http' | 'https');
+  const rawPath = (inst?.api_path || cfg?.api_path || 'api/v2.0.0').trim();
+  const basePath = '/' + rawPath.replace(/^\/+|\/+$/g, '');
+  const verifySsl = Boolean(inst?.verify_ssl ?? cfg?.verify_ssl ?? 0);
+
+  if (pbxType !== 'yeastar_api' || !apiHost || !apiUser || !apiSecret) {
+    return {
+      ok: false,
+      provisioned: 0,
+      skipped: 0,
+      failed: 0,
+      errors: ['Yeastar REST API host, username, or secret is not configured.'],
+      message: 'Yeastar REST API credentials must be configured to bulk-provision extension secrets.'
+    };
+  }
+
+  const allExts = systemDb.prepare('SELECT extension, sip_password FROM extensions WHERE COALESCE(pbx_id, \'default\') = ? ORDER BY extension ASC').all(pbxId) as { extension: string; sip_password: string }[];
+  const missingExts: string[] = [];
+  let skipped = 0;
+
+  for (const row of allExts) {
+    const plain = decryptSecret(row.sip_password || '').trim();
+    if (!plain || plain === 'ExtPassword123!' || isWebSha256Hash(plain)) {
+      missingExts.push(row.extension);
+    } else {
+      skipped++;
+    }
+  }
+
+  if (missingExts.length === 0) {
+    return {
+      ok: true,
+      provisioned: 0,
+      skipped,
+      failed: 0,
+      errors: [],
+      message: `All ${skipped} extension(s) already have encrypted SIP secrets stored.`
+    };
+  }
+
+  // Single login to Yeastar API
+  let pw = apiSecret;
+  if (!/^[a-f0-9]{32}$/i.test(pw)) {
+    pw = crypto.createHash('md5').update(pw).digest('hex').toLowerCase();
+  } else {
+    pw = pw.toLowerCase();
+  }
+
+  let activeProto = protocol;
+  let loginRes: Record<string, any> | null = null;
+  try {
+    loginRes = await pbxHttpRequest(activeProto, apiHost, apiPort, `${basePath}/login`, 'POST', { username: apiUser, password: pw }, undefined, verifySsl);
+  } catch {
+    activeProto = activeProto === 'https' ? 'http' : 'https';
+    try {
+      loginRes = await pbxHttpRequest(activeProto, apiHost, apiPort, `${basePath}/login`, 'POST', { username: apiUser, password: pw }, undefined, verifySsl);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, provisioned: 0, skipped, failed: missingExts.length, errors: [msg], message: `Failed to connect to Yeastar API: ${msg}` };
+    }
+  }
+
+  if (!loginRes || (loginRes.status !== 'Success' && !loginRes.token)) {
+    const errMsg = String(loginRes?.errmsg || loginRes?.error || loginRes?.message || 'Invalid API credentials');
+    return { ok: false, provisioned: 0, skipped, failed: missingExts.length, errors: [errMsg], message: `Yeastar API login failed: ${errMsg}` };
+  }
+
+  const token = loginRes.token;
+  const updStmt = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?');
+  let provisioned = 0;
+  let failed = 0;
+  const errors: string[] = [];
+
+  for (const extNumber of missingExts) {
+    const generatedSecret = generateStrongSipSecret();
+    let updated = false;
+    let lastErr = 'extension/update rejected';
+
+    for (const payload of [
+      { number: extNumber, registerpassword: generatedSecret },
+      { extid: extNumber, registerpassword: generatedSecret },
+    ]) {
+      try {
+        const updRes = await pbxHttpRequest(activeProto, apiHost, apiPort, `${basePath}/extension/update`, 'POST', payload, token, verifySsl);
+        if (updRes && (updRes.status === 'Success' || updRes.errcode === 0)) {
+          updated = true;
+          break;
+        }
+        if (updRes?.errmsg || updRes?.error || updRes?.message) {
+          lastErr = String(updRes.errmsg || updRes.error || updRes.message);
+        }
+      } catch (err: unknown) {
+        lastErr = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    if (updated) {
+      updStmt.run(encryptSecret(generatedSecret), extNumber);
+      provisioned++;
+    } else {
+      failed++;
+      if (errors.length < 10) errors.push(`Ext ${extNumber}: ${lastErr}`);
+    }
+  }
+
+  // Single system/apply at end of batch
+  if (provisioned > 0) {
+    try {
+      await pbxHttpRequest(activeProto, apiHost, apiPort, `${basePath}/system/apply`, 'POST', {}, token, verifySsl);
+    } catch {
+      // non-fatal
+    }
+    broadcastDeviceLog('PBX', 'SUCCESS', `[Bulk Auto-Secret] Provisioned & encrypted ${provisioned} extension SIP secret(s) on Yeastar PBX (${skipped} already stored, ${failed} failed).`, {
+      deviceIdentifier: apiHost,
+      metadata: { pbxId, provisioned, skipped, failed }
+    });
+    logActivity('PBX_BULK_SECRETS', `Provisioned & encrypted ${provisioned} extension SIP secret(s) on [${pbxId}] (${skipped} skipped, ${failed} failed).`, '127.0.0.1');
+  }
+
+  return {
+    ok: failed === 0 || provisioned > 0,
+    provisioned,
+    skipped,
+    failed,
+    errors,
+    message: `Provisioned & encrypted ${provisioned} extension secret(s) on Yeastar PBX (${skipped} already had secrets${failed > 0 ? `, ${failed} failed` : ''}).`
+  };
 }

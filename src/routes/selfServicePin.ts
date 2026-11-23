@@ -5,6 +5,7 @@ import vaultDb from '../database/vaultDb';
 import { sendEmail, SmtpConfig } from '../services/emailService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { ServerConfigRow } from '../types/models';
+import { decryptSecret } from '../services/credentialCrypto';
 
 const router = Router();
 
@@ -200,7 +201,7 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
     port: config.smtp_port || 587,
     secure: config.smtp_secure === 1,
     user: config.smtp_user || '',
-    pass: config.smtp_pass || '',
+    pass: decryptSecret(config.smtp_pass || ''),
     from: config.smtp_from || `${brandName} Telephony <no-reply@${req.get('host')?.split(':')[0] || 'telephony'}>`
   };
 

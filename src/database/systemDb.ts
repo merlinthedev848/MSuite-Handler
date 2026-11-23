@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import crypto from 'crypto';
 import { SYSTEM_DB_PATH, DEFAULT_PBX_SERVER, DEFAULT_PBX_PORT, DEFAULT_PBX_TRANSPORT, SERVER_DOMAIN, LICENSE_KEY, ADMIN_USER, ADMIN_PASS } from '../config';
+import { encryptSecret, decryptSecret, isEncryptedSecret, isWebSha256Hash } from '../services/credentialCrypto';
 
 const systemDb = new Database(SYSTEM_DB_PATH);
 
@@ -316,12 +317,18 @@ addColumnIfNotExists('routers', 'custom_script', "TEXT DEFAULT ''");
 addColumnIfNotExists('routers', 'last_fetched_at', 'DATETIME');
 addColumnIfNotExists('routers', 'last_ip', "TEXT DEFAULT ''");
 
-// Extensions Telemetry Migrations
+// Extensions Telemetry & Full PBX Metadata Migrations
 addColumnIfNotExists('extensions', 'last_registered_at', 'DATETIME');
 addColumnIfNotExists('extensions', 'last_ip', "TEXT DEFAULT ''");
 addColumnIfNotExists('extensions', 'user_agent', "TEXT DEFAULT ''");
 addColumnIfNotExists('extensions', 'email', "TEXT DEFAULT ''");
 addColumnIfNotExists('extensions', 'pbx_id', "TEXT DEFAULT 'default'");
+addColumnIfNotExists('extensions', 'caller_id', "TEXT DEFAULT ''");
+addColumnIfNotExists('extensions', 'register_name', "TEXT DEFAULT ''");
+addColumnIfNotExists('extensions', 'mobile', "TEXT DEFAULT ''");
+addColumnIfNotExists('extensions', 'pbx_status', "TEXT DEFAULT ''");
+addColumnIfNotExists('extensions', 'max_registrations', 'INTEGER DEFAULT 1');
+addColumnIfNotExists('extensions', 'has_voicemail', 'INTEGER DEFAULT 0');
 
 try {
   systemDb.exec(`
@@ -437,26 +444,56 @@ if (adminUserCount === 0) {
   `).run(initialUser, hash, salt, 'System Administrator', allPermissions);
 }
 
-// Sanitize any stale 64-character SHA-256 web hashes accidentally stored in extensions.sip_password
+// Sanitize any stale 64-character SHA-256 web hashes & migrate all plaintext credentials to AES-256-GCM at rest
 try {
-  const badHashes = systemDb.prepare(`
-    SELECT extension FROM extensions
-    WHERE length(sip_password) = 64
-      AND sip_password GLOB '[0-9a-fA-F]*'
-  `).all() as { extension: string }[];
-  if (badHashes.length > 0) {
-    for (const b of badHashes) {
-      logActivity('SECURITY_CLEANUP', `Extension ${b.extension} had a 64-character Yeastar web portal hash in sip_password. Wiped to require valid SIP secret.`);
+  const allExts = systemDb.prepare('SELECT extension, sip_password FROM extensions').all() as { extension: string; sip_password: string }[];
+  let migratedExtCount = 0;
+  let wipedHashCount = 0;
+  const updExtStmt = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?');
+  systemDb.transaction(() => {
+    for (const row of allExts) {
+      const raw = String(row.sip_password || '').trim();
+      if (!raw) continue;
+      const plain = decryptSecret(raw);
+      if (isWebSha256Hash(plain) || plain === 'ExtPassword123!') {
+        updExtStmt.run('', row.extension);
+        wipedHashCount++;
+        logActivity('SECURITY_CLEANUP', `Extension ${row.extension} had an invalid/hashed sip_password. Wiped to require valid SIP secret.`);
+      } else if (!isEncryptedSecret(raw)) {
+        updExtStmt.run(encryptSecret(plain), row.extension);
+        migratedExtCount++;
+      }
     }
-    systemDb.prepare(`
-      UPDATE extensions
-      SET sip_password = ''
-      WHERE length(sip_password) = 64
-        AND sip_password GLOB '[0-9a-fA-F]*'
-    `).run();
+
+    // Encrypt pbx_instances.api_secret at rest
+    const pbxRows = systemDb.prepare('SELECT id, api_secret FROM pbx_instances').all() as { id: string; api_secret: string }[];
+    const updPbxStmt = systemDb.prepare('UPDATE pbx_instances SET api_secret = ? WHERE id = ?');
+    for (const p of pbxRows) {
+      const raw = String(p.api_secret || '').trim();
+      if (raw && !isEncryptedSecret(raw)) {
+        updPbxStmt.run(encryptSecret(raw), p.id);
+      }
+    }
+
+    // Encrypt server_config.api_secret and smtp_pass at rest
+    const cfgRow = systemDb.prepare('SELECT api_secret, smtp_pass FROM server_config WHERE id = 1').get() as { api_secret?: string; smtp_pass?: string } | undefined;
+    if (cfgRow) {
+      const rawApi = String(cfgRow.api_secret || '').trim();
+      const rawSmtp = String(cfgRow.smtp_pass || '').trim();
+      if ((rawApi && !isEncryptedSecret(rawApi)) || (rawSmtp && !isEncryptedSecret(rawSmtp))) {
+        systemDb.prepare('UPDATE server_config SET api_secret = ?, smtp_pass = ? WHERE id = 1').run(
+          rawApi ? encryptSecret(rawApi) : '',
+          rawSmtp ? encryptSecret(rawSmtp) : ''
+        );
+      }
+    }
+  })();
+
+  if (migratedExtCount > 0 || wipedHashCount > 0) {
+    console.log(`[SystemDB Security] At-rest AES-256-GCM migration complete: ${migratedExtCount} extension secret(s) encrypted, ${wipedHashCount} invalid hash(es) cleared.`);
   }
 } catch (err: unknown) {
-  console.warn('[SystemDB Migration] Notice cleaning stale 64-char web hashes:', err);
+  console.warn('[SystemDB Migration] Notice during at-rest credential encryption migration:', err);
 }
 
 export default systemDb;

@@ -1550,6 +1550,40 @@
     window.copyToClipboard(ext.sip_password, `SIP secret for Ext ${extNum} copied!`);
   };
 
+  document.getElementById('btnProvisionAllSecrets')?.addEventListener('click', async () => {
+    const missingCount = cachedExtensions.filter(e => e.password_missing || e.has_web_hash || !e.sip_password).length;
+    if (missingCount === 0) {
+      window.showToast('All extensions already have encrypted SIP secrets stored.', 'success');
+      return;
+    }
+    if (!confirm(`Provision strong 16-character SIP secrets on your Yeastar PBX for ${missingCount} extension(s) currently missing a secret?\n\nAll secrets will be stored AES-256-GCM encrypted in CKM Handler.`)) {
+      return;
+    }
+    const btn = document.getElementById('btnProvisionAllSecrets');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Provisioning Secrets...';
+    }
+    try {
+      const pbxId = document.getElementById('filterExtPbx')?.value || 'default';
+      const res = await fetchJson('/api/admin/pbx/provision-secrets', {
+        method: 'POST',
+        body: JSON.stringify({ pbxId })
+      });
+      if (res && res.ok) {
+        window.showToast(res.message || `Provisioned ${res.provisioned} encrypted extension secret(s).`, 'success');
+        await loadExtensions();
+      } else {
+        window.showToast(res?.message || res?.error || 'Failed to provision missing secrets.', 'error');
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Provision Missing Secrets';
+      }
+    }
+  });
+
   // Instant Live Search for Extensions
   function filterAndRenderExtensions() {
     const query = document.getElementById('searchExt')?.value.toLowerCase().trim() || '';

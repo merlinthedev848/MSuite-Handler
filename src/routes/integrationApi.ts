@@ -6,6 +6,7 @@ import vaultDb from '../database/vaultDb';
 import { syncExtensionsFromAsterisk, AmiConfig } from '../services/pbxSyncService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { sendEmail, SmtpConfig } from '../services/emailService';
+import { encryptSecret, decryptSecret } from '../services/credentialCrypto';
 
 const router = Router();
 
@@ -98,7 +99,7 @@ async function dispatchPinResetEmail(
       port: serverCfg.smtp_port || 587,
       secure: serverCfg.smtp_secure === 1,
       user: serverCfg.smtp_user || '',
-      pass: serverCfg.smtp_pass || '',
+      pass: decryptSecret(serverCfg.smtp_pass || ''),
       from: serverCfg.smtp_from || `no-reply@${serverCfg.pbx_server || 'merlinsip.com'}`
     };
 
@@ -197,7 +198,7 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
       systemDb.prepare(`
         INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, pbx_id)
         VALUES (?, ?, ?, ?, ?, ?)
-      `).run(cleanExt, cleanExt, generatedPwd, name, cleanEmail, targetPbx);
+      `).run(cleanExt, cleanExt, encryptSecret(generatedPwd), name, cleanEmail, targetPbx);
 
       extRecord = {
         extension: cleanExt,
@@ -789,7 +790,7 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
     systemDb.prepare(`
       INSERT INTO extensions (extension, sip_username, sip_password, display_name)
       VALUES (?, ?, ?, ?)
-    `).run(cleanExt, cleanExt, generatedPwd, name);
+    `).run(cleanExt, cleanExt, encryptSecret(generatedPwd), name);
 
     extRecord = {
       extension: cleanExt,
@@ -800,7 +801,7 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
     };
   } else if (displayName || sipPassword) {
     if (displayName) extRecord.display_name = displayName;
-    if (sipPassword) extRecord.sip_password = sipPassword;
+    if (sipPassword) extRecord.sip_password = encryptSecret(sipPassword);
 
     systemDb.prepare(`
       UPDATE extensions 

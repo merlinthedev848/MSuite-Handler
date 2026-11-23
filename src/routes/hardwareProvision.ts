@@ -56,6 +56,7 @@ export function substituteTemplateVariables(raw: string, config: Partial<ServerC
 
 import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
+import { decryptSecret } from '../services/credentialCrypto';
 import { SERVER_DOMAIN } from '../config';
 import { directoryTokenForExtension } from './directory';
 import { ServerConfigRow, HandsetWithExtensionRow, RouterRow, ExtensionRow } from '../types/models';
@@ -271,6 +272,9 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
       return res.status(404).send(`# CKM Handler Omada Discovery: Handset [${cleanMac.toUpperCase()}] detected and placed in pending adoption queue.\r\n`);
     }
   }
+
+  // Decrypt at-rest AES-256-GCM SIP password before generating deskphone config
+  handset.sip_password = decryptSecret(handset.sip_password || '');
 
   if (handset.is_active !== 1) {
     recordDeviceProvisionEvent(cleanMac, {

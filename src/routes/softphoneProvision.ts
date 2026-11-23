@@ -1,6 +1,8 @@
 import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, SoftphonePinRow, ExtensionRow } from '../types/models';
+import { APP_SECRET_KEY } from '../config';
+import { decryptSecret, encryptTransportEnvelope, isWebSha256Hash } from '../services/credentialCrypto';
 
 type PinWithExtensionRow = SoftphonePinRow & Pick<ExtensionRow, 'sip_username' | 'sip_password' | 'display_name' | 'is_active' | 'pbx_id'>;
 import { broadcastDeviceLog } from '../services/telemetryStream';
@@ -107,9 +109,16 @@ const handlePinProvision = (req: Request, res: Response) => {
     return res.status(403).json({ ok: false, error: 'This extension has been deactivated.' });
   }
 
-  // Guard against 64-character SHA-256 web hashes (e.g. from Yeastar portal sync) or missing passwords
-  const cleanPassword = String(pinRecord.sip_password || '').trim();
-  if (cleanPassword.length === 64 && /^[a-f0-9]{64}$/i.test(cleanPassword)) {
+  // Decrypt at-rest AES-256-GCM secret and guard against missing secrets or 64-character SHA-256 web hashes
+  const cleanPassword = decryptSecret(pinRecord.sip_password || '').trim();
+  if (!cleanPassword || cleanPassword === 'ExtPassword123!') {
+    broadcastDeviceLog('SOFTPHONE', 'ERROR', `Provisioning blocked for Ext ${pinRecord.extension}: No SIP registration secret stored.`, { deviceIdentifier: `Ext ${pinRecord.extension}`, ipAddress: clientIp });
+    return res.status(422).json({
+      ok: false,
+      error: `Extension ${pinRecord.extension} has no SIP registration secret stored. Please click Generate PIN or Provision Secrets in CKM Handler Admin Portal.`
+    });
+  }
+  if (isWebSha256Hash(cleanPassword)) {
     broadcastDeviceLog('SOFTPHONE', 'ERROR', `Provisioning blocked for Ext ${pinRecord.extension}: Stored password is a 64-character Yeastar web hash, NOT a valid SIP registration secret.`, { deviceIdentifier: `Ext ${pinRecord.extension}`, ipAddress: clientIp });
     return res.status(422).json({
       ok: false,
@@ -196,21 +205,31 @@ const handlePinProvision = (req: Request, res: Response) => {
     is_managed: true
   };
 
+  const sipPayload = {
+    server: pbxServer,
+    port: pbxPort,
+    domain: pbxServer,
+    transport: pbxTransport,
+    extension: pinRecord.extension,
+    username: pinRecord.sip_username,
+    auth_name: pinRecord.sip_username,
+    password: cleanPassword,
+    display_name: pinRecord.display_name,
+    data_handler_url: config.data_handler_url
+  };
+
+  // Standardized CKM-ENC-V1 AES-256-GCM transport envelope (bound to APP_SECRET_KEY + one-time 8-digit PIN)
+  const clientAppSecret = String(req.headers['x-ckm-app-secret'] || '').trim() || APP_SECRET_KEY;
+  const encryptedSip = encryptTransportEnvelope(sipPayload, `${clientAppSecret}:${cleanedCode}`, 'app_secret_pin');
+  const strictEncrypted = String(req.headers['x-ckm-encryption'] || '').trim().toUpperCase() === 'CKM-ENC-V1';
+
   return res.json({
     ok: true,
     success: true,
     message: 'Extension provisioned successfully.',
-    sip: {
-      server: pbxServer,
-      port: pbxPort,
-      domain: pbxServer,
-      transport: pbxTransport,
-      extension: pinRecord.extension,
-      username: pinRecord.sip_username,
-      password: pinRecord.sip_password,
-      display_name: pinRecord.display_name,
-      data_handler_url: config.data_handler_url
-    },
+    encryption: 'CKM-ENC-V1',
+    encrypted_sip: encryptedSip,
+    ...(strictEncrypted ? {} : { sip: sipPayload }),
     license,
     branding
   });

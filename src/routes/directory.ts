@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import systemDb from '../database/systemDb';
+import { decryptSecret } from '../services/credentialCrypto';
 import { APP_SECRET_KEY } from '../config';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 
@@ -54,7 +55,7 @@ function resolveAuthorisedExtension(req: Request): string | null {
           WHERE (sip_username = ? OR extension = ?) AND is_active = 1
           LIMIT 1
         `).get(user, user) as { extension: string; sip_password: string } | undefined;
-        if (row && safeEqual(pass, String(row.sip_password || ''))) {
+        if (row && safeEqual(pass, decryptSecret(row.sip_password || ''))) {
           return row.extension;
         }
       }
