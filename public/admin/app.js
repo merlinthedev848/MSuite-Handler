@@ -5276,7 +5276,11 @@
 
     if (document.getElementById('cfgApiUser')) document.getElementById('cfgApiUser').value = c.api_user || 'perfexapi';
 
-    if (document.getElementById('cfgApiSecret')) document.getElementById('cfgApiSecret').value = c.api_secret || '';
+    const apiSecretEl = document.getElementById('cfgApiSecret');
+    if (apiSecretEl) {
+      apiSecretEl.value = '';
+      apiSecretEl.placeholder = c.has_api_secret ? 'Saved (leave blank to keep unchanged)' : 'Enter Yeastar API / AMI password';
+    }
 
     if (document.getElementById('cfgVerifySsl')) document.getElementById('cfgVerifySsl').checked = !!c.verify_ssl;
 

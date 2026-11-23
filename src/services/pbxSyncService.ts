@@ -141,8 +141,8 @@ export async function syncExtensionsFromYeastarApi(
   const basePath = '/' + rawPath.replace(/^\/+|\/+$/g, '');
   const verifySsl = Boolean(config.verifySsl);
 
-  // Yeastar requires MD5 of password (in lowercase)
-  let pw = config.secret.trim();
+  // Yeastar requires MD5 of password (in lowercase); defensively decrypt if an enc:v1: blob was passed
+  let pw = decryptSecret(config.secret || '').trim();
   if (!/^[a-f0-9]{32}$/i.test(pw)) {
     pw = crypto.createHash('md5').update(pw).digest('hex').toLowerCase();
   } else {
@@ -481,7 +481,7 @@ export async function pushExtensionSecretToYeastar(
   const basePath = '/' + rawPath.replace(/^\/+|\/+$/g, '');
   const verifySsl = Boolean(config.verifySsl);
 
-  let pw = config.secret.trim();
+  let pw = decryptSecret(config.secret || '').trim();
   if (!/^[a-f0-9]{32}$/i.test(pw)) {
     pw = crypto.createHash('md5').update(pw).digest('hex').toLowerCase();
   } else {

@@ -619,12 +619,17 @@ router.post('/api/admin/pbx/ping', adminAuth, async (req: Request, res: Response
 // Multi-PBX Cluster Management API Endpoints
 // ==============================================================================
 router.get('/api/admin/pbx-instances', adminAuth, (req: Request, res: Response) => {
-  const instances = systemDb.prepare(`
+  const rawInstances = systemDb.prepare(`
     SELECT p.*,
            (SELECT COUNT(*) FROM extensions e WHERE e.pbx_id = p.id) as extension_count
     FROM pbx_instances p
     ORDER BY p.is_default DESC, p.name ASC
   `).all() as PbxInstanceRow[];
+  const instances = rawInstances.map(inst => ({
+    ...inst,
+    has_api_secret: Boolean(inst.api_secret && String(inst.api_secret).trim()),
+    api_secret: ''
+  }));
   return res.json({ ok: true, instances });
 });
 
@@ -1783,7 +1788,14 @@ router.delete('/api/admin/handsets/:mac', adminAuth, requirePermission('manage_h
 
 // 5. PBX Server & Global Config
 router.get('/api/admin/config', adminAuth, (req: Request, res: Response) => {
-  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get();
+  const raw = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+  const config = raw ? {
+    ...raw,
+    has_api_secret: Boolean(raw.api_secret && String(raw.api_secret).trim()),
+    has_smtp_pass: Boolean(raw.smtp_pass && String(raw.smtp_pass).trim()),
+    api_secret: '',
+    smtp_pass: ''
+  } : raw;
   return res.json({ ok: true, config });
 });
 
@@ -1802,33 +1814,67 @@ router.post('/api/admin/config', adminAuth, requirePermission('manage_pbx'), (re
   const effectiveSecret = (apiSecret !== undefined && apiSecret !== '') ? encryptSecret(String(apiSecret)) : (existing?.api_secret || '');
   const effectiveSmtpPass = (smtpPass !== undefined && smtpPass !== '') ? encryptSecret(String(smtpPass)) : (existing?.smtp_pass || '');
 
-  systemDb.prepare(`
-    UPDATE server_config
-    SET pbx_server = ?, pbx_port = ?, pbx_transport = ?, data_handler_url = ?,
-        pbx_type = ?, api_host = ?, api_port = ?, api_protocol = ?, api_path = ?, api_user = ?, api_secret = ?, verify_ssl = ?,
-        smtp_host = ?, smtp_port = ?, smtp_secure = ?, smtp_user = ?, smtp_pass = ?, smtp_from = ?,
-        updated_at = CURRENT_TIMESTAMP
-    WHERE id = 1
-  `).run(
-    String(pbxServer).trim(),
-    Number(pbxPort) || 5060,
-    String(pbxTransport || 'UDP').toUpperCase(),
-    String(dataHandlerUrl || '').trim(),
-    String(pbxType || existing?.pbx_type || 'yeastar_api'),
-    String(apiHost || pbxServer).trim(),
-    Number(apiPort) || (pbxType === 'yeastar_api' ? 8260 : 5038),
-    String(apiProtocol || 'https').toLowerCase(),
-    String(apiPath || 'api/v2.0.0').trim(),
-    String(apiUser || existing?.api_user || 'perfexapi').trim(),
-    effectiveSecret,
-    verifySsl ? 1 : 0,
-    smtpHost !== undefined ? smtpHost : (existing?.smtp_host || ''),
-    Number(smtpPort) || 587,
-    smtpSecure !== undefined ? smtpSecure : (existing?.smtp_secure || 0),
-    smtpUser !== undefined ? smtpUser : (existing?.smtp_user || ''),
-    effectiveSmtpPass,
-    smtpFrom !== undefined ? smtpFrom : (existing?.smtp_from || '')
-  );
+  const cleanPbxServer = String(pbxServer).trim();
+  const cleanPbxPort = Number(pbxPort) || 5060;
+  const cleanPbxTransport = String(pbxTransport || 'UDP').toUpperCase();
+  const cleanPbxType = String(pbxType || existing?.pbx_type || 'yeastar_api');
+  const cleanApiHost = String(apiHost || pbxServer).trim();
+  const cleanApiPort = Number(apiPort) || (cleanPbxType === 'yeastar_api' ? 8088 : 5038);
+  const cleanApiProto = String(apiProtocol || 'https').toLowerCase();
+  const cleanApiPath = String(apiPath || 'api/v2.0.0').trim();
+  const cleanApiUser = String(apiUser || existing?.api_user || 'perfexapi').trim();
+  const cleanVerifySsl = verifySsl ? 1 : 0;
+
+  systemDb.transaction(() => {
+    systemDb.prepare(`
+      UPDATE server_config
+      SET pbx_server = ?, pbx_port = ?, pbx_transport = ?, data_handler_url = ?,
+          pbx_type = ?, api_host = ?, api_port = ?, api_protocol = ?, api_path = ?, api_user = ?, api_secret = ?, verify_ssl = ?,
+          smtp_host = ?, smtp_port = ?, smtp_secure = ?, smtp_user = ?, smtp_pass = ?, smtp_from = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = 1
+    `).run(
+      cleanPbxServer,
+      cleanPbxPort,
+      cleanPbxTransport,
+      String(dataHandlerUrl || '').trim(),
+      cleanPbxType,
+      cleanApiHost,
+      cleanApiPort,
+      cleanApiProto,
+      cleanApiPath,
+      cleanApiUser,
+      effectiveSecret,
+      cleanVerifySsl,
+      smtpHost !== undefined ? smtpHost : (existing?.smtp_host || ''),
+      Number(smtpPort) || 587,
+      smtpSecure !== undefined ? smtpSecure : (existing?.smtp_secure || 0),
+      smtpUser !== undefined ? smtpUser : (existing?.smtp_user || ''),
+      effectiveSmtpPass,
+      smtpFrom !== undefined ? smtpFrom : (existing?.smtp_from || '')
+    );
+
+    // Keep default pbx_instances row 100% synchronized with server_config
+    systemDb.prepare(`
+      UPDATE pbx_instances
+      SET host = ?, sip_port = ?, sip_transport = ?, pbx_type = ?,
+          api_host = ?, api_port = ?, api_protocol = ?, api_path = ?, api_user = ?, api_secret = ?, verify_ssl = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = 'default' OR is_default = 1
+    `).run(
+      cleanPbxServer,
+      cleanPbxPort,
+      cleanPbxTransport,
+      cleanPbxType,
+      cleanApiHost,
+      cleanApiPort,
+      cleanApiProto,
+      cleanApiPath,
+      cleanApiUser,
+      effectiveSecret,
+      cleanVerifySsl
+    );
+  })();
 
   broadcastDeviceLog('PBX', 'INFO', `[PBX Config Updated] Primary PBX set to ${pbxServer}:${pbxPort} (${pbxTransport}), API Integration: ${pbxType} (${apiHost}:${apiPort})`, {
     ipAddress: req.ip,
@@ -2125,11 +2171,19 @@ router.post('/api/admin/pbx/save-credentials', adminAuth, requirePermission('man
   const effectivePath = apiPath || config.api_path || 'api/v2.0.0';
   const effectiveVerifySsl = verifySsl !== undefined ? (verifySsl ? 1 : 0) : (config.verify_ssl || 0);
 
-  systemDb.prepare(`
-    UPDATE server_config
-    SET pbx_type = ?, api_host = ?, api_port = ?, api_user = ?, api_secret = ?, api_protocol = ?, api_path = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE id = 1
-  `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, effectiveSecret, effectiveProto, effectivePath, effectiveVerifySsl);
+  systemDb.transaction(() => {
+    systemDb.prepare(`
+      UPDATE server_config
+      SET pbx_type = ?, api_host = ?, api_port = ?, api_user = ?, api_secret = ?, api_protocol = ?, api_path = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = 1
+    `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, effectiveSecret, effectiveProto, effectivePath, effectiveVerifySsl);
+
+    systemDb.prepare(`
+      UPDATE pbx_instances
+      SET pbx_type = ?, api_host = ?, api_port = ?, api_user = ?, api_secret = ?, api_protocol = ?, api_path = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = 'default' OR is_default = 1
+    `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, effectiveSecret, effectiveProto, effectivePath, effectiveVerifySsl);
+  })();
 
   broadcastDeviceLog('PBX', 'INFO', `[PBX Credentials Saved] Saved default ${effectiveType} integration for ${effectiveHost}:${effectivePort} (${effectiveUser})`, {
     ipAddress: req.ip
