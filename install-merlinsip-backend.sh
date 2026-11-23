@@ -31,7 +31,19 @@ PBX_PORT="${PBX_PORT:-5060}"
 PBX_TRANSPORT="${PBX_TRANSPORT:-UDP}"
 LICENSE_KEY="${LICENSE_KEY:-MANAGED-STANDARD}"
 GIT_BRANCH="${GIT_BRANCH:-main}"
-GIT_REPO="https://github.com/merlinthedev848/MSuite-Handler.git"
+MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-https://nexus.chriskendall.media}"
+MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
+NEXUS_REPO="merlinthedev848/MSuite-Handler"
+
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    --nexus-url) MSUITE_NEXUS_URL="$2"; shift 2 ;;
+    --nexus-key) MSUITE_NEXUS_KEY="$2"; shift 2 ;;
+    --branch|--ref) GIT_BRANCH="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL%/}"
 
 echo "=============================================================================="
 echo "🚀 Starting CKM Handler One-Click Installation on Debian 12"
@@ -91,9 +103,21 @@ if [ -n "${SCRIPT_DIR}" ] && [ -d "${SCRIPT_DIR}/src" ]; then
   cp "${SCRIPT_DIR}/package-lock.json" "${APP_DIR}/" 2>/dev/null || true
   cp "${SCRIPT_DIR}/update.sh" "${APP_DIR}/update.sh" 2>/dev/null || true
 else
-  echo "[*] Cloning latest MSuite-Handler from GitHub (${GIT_BRANCH})..."
+  if [ -z "${MSUITE_NEXUS_KEY}" ]; then
+    echo "[-] MSUITE_NEXUS_KEY is required to download MSuite-Handler from MSuite Nexus (${MSUITE_NEXUS_URL})." >&2
+    echo "    Set MSUITE_NEXUS_KEY or pass --nexus-key <key>." >&2
+    exit 1
+  fi
+  echo "[*] Downloading latest MSuite-Handler (${GIT_BRANCH}) from MSuite Nexus (${MSUITE_NEXUS_URL})..."
   TEMP_REPO=$(mktemp -d)
-  git clone --depth 1 --branch "${GIT_BRANCH}" "${GIT_REPO}" "${TEMP_REPO}"
+  TEMP_ARCHIVE=$(mktemp /tmp/msuite-handler-install-XXXXXX.tar.gz)
+  curl -fsSL \
+    -H "Authorization: Bearer ${MSUITE_NEXUS_KEY}" \
+    -H "User-Agent: MSuite-Handler-Installer/1.0" \
+    "${MSUITE_NEXUS_URL}/v1/repos/${NEXUS_REPO}/archive?ref=${GIT_BRANCH}&format=tar" \
+    -o "${TEMP_ARCHIVE}"
+  tar -xzf "${TEMP_ARCHIVE}" --strip-components=1 -C "${TEMP_REPO}"
+  rm -f "${TEMP_ARCHIVE}"
   cp -r "${TEMP_REPO}/src" "${TEMP_REPO}/public" "${APP_DIR}/"
   cp -r "${TEMP_REPO}/test" "${APP_DIR}/" 2>/dev/null || true
   cp "${TEMP_REPO}/package.json" "${TEMP_REPO}/tsconfig.json" "${APP_DIR}/"
@@ -131,6 +155,8 @@ PBX_PORT=${PBX_PORT}
 PBX_TRANSPORT=${PBX_TRANSPORT}
 LICENSE_KEY=${LICENSE_KEY}
 DATA_DIR=${APP_DIR}/data
+MSUITE_NEXUS_URL=${MSUITE_NEXUS_URL}
+MSUITE_NEXUS_KEY=${MSUITE_NEXUS_KEY}
 EOF
 else
   # Ensure PORT in existing .env strictly matches APP_PORT for Nginx upstream
