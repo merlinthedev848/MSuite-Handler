@@ -1033,6 +1033,13 @@
       renderPbxPills(cachedPbxInstances);
       renderPbxInstancesTable(cachedPbxInstances);
       updatePbxSelectDropdowns(cachedPbxInstances);
+      const primaryPbx = cachedPbxInstances.find(p => p.is_default) || cachedPbxInstances[0];
+      if (primaryPbx && primaryPbx.last_ping_status === 'CONNECTED' && primaryPbx.last_ping_rtt) {
+        const footerText = document.getElementById('sidebarHealthText');
+        const footerDot = document.getElementById('sidebarHealthDot');
+        if (footerText) footerText.textContent = `PBX: ${primaryPbx.last_ping_rtt} ms`;
+        if (footerDot) footerDot.className = 'status-dot green';
+      }
     }
 
     document.getElementById('licenseBadge').textContent = `License: ${s.licenseKey || 'Active'}`;

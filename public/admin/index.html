@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=1.7.3">
+  <link rel="stylesheet" href="style.css?v=1.8.3">
   <script>
     // Immediately populate live host domain across endpoints on DOM ready
     document.addEventListener('DOMContentLoaded', () => {
@@ -75,7 +75,7 @@
           <span class="status-dot" id="sidebarHealthDot"></span>
           <span id="sidebarHealthText">PBX: not probed</span>
         </div>
-        <span class="muted" style="font-size: 11px;">v1.8.2</span>
+        <span class="muted" style="font-size: 11px;">v1.8.3</span>
       </div>
     </aside>
 
@@ -734,16 +734,17 @@
           </div>
 
           <form id="formConfig">
+            <div class="settings-grid-2col">
             <div class="card form-card">
               <div class="card-header">
                 <h3>Core PBX Server & Public Provisioning Domain</h3>
-                <p class="muted">These master parameters populate the <code>{$PbxAddress}</code> and <code>{$domain}</code> template variables used across all deskphone and softphone provisioning files.</p>
+                <p class="muted">Master <code>{$PbxAddress}</code> and <code>{$domain}</code> parameters used across all deskphone and softphone provisioning files.</p>
               </div>
               <div class="mt-4">
                 <div class="form-group">
                   <label>Target PBX Server Hostname / IP (<code>{$PbxAddress}</code>) *</label>
                   <input type="text" id="cfgPbxServer" required placeholder="pbx.chriskendall.media">
-                  <small>The hostname or IP address of your primary Asterisk / FreePBX core.</small>
+                  <small>Hostname or IP of your primary Yeastar / Asterisk PBX core.</small>
                 </div>
 
                 <div class="form-row">
@@ -764,16 +765,16 @@
                 <div class="form-group">
                   <label>Public Provisioning & Data Handler URL (<code>{$domain}</code>) *</label>
                   <input type="text" id="cfgDataHandlerUrl" required placeholder="https://handler.chriskendall.media">
-                  <small>Public URL where deskphones request Option 66 files and softphones connect for chat, signaling, and directory sync.</small>
+                  <small>Public URL for Option 66 deskphone files, softphone PINs, chat, and directory sync.</small>
                 </div>
               </div>
             </div>
 
             <!-- Global PBX Integration & Credentials -->
-            <div class="card form-card mt-4">
+            <div class="card form-card">
               <div class="card-header">
-                <h3>PBX Integration & API / AMI Master Credentials</h3>
-                <p class="muted">Global PBX credentials stored permanently in handler database. Every page, modal dialog, and background daemon automatically pulls these credentials so you never have to re-enter them.</p>
+                <h3>PBX Integration & API / AMI Credentials</h3>
+                <p class="muted">Stored AES-256-GCM encrypted in <code>system.db</code> and automatically synced with your primary PBX core.</p>
               </div>
               <div class="mt-4">
                 <div class="form-group">
@@ -828,17 +829,17 @@
                   </label>
                 </div>
 
-                <div id="cfgPbxTestOutput" class="hidden" style="margin-top: 14px; padding: 12px 14px; border-radius: 6px; font-size: 12.5px; font-family: ui-monospace, monospace; white-space: pre-wrap; border: 1px solid #e2e8f0;"></div>
+                <div id="cfgPbxTestOutput" class="hidden" style="margin-top: 12px; padding: 10px 12px; border-radius: 6px; font-size: 12px; font-family: ui-monospace, monospace; white-space: pre-wrap; border: 1px solid #e2e8f0;"></div>
 
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 16px;">
                   <button type="button" class="btn btn-secondary" id="btnTestPbxConfig">Test PBX Connection</button>
-                  <button type="submit" class="btn btn-primary" id="btnSaveGlobalPbxConfig">Save PBX Configuration</button>
+                  <button type="submit" class="btn btn-primary" id="btnSaveGlobalPbxConfig">Save PBX &amp; API Settings</button>
                 </div>
               </div>
             </div>
 
             <!-- Outbound SMTP Mailer & Self-Service PIN Gateway -->
-            <div class="card form-card mt-4">
+            <div class="card form-card settings-span-full">
               <div class="card-header">
                 <h3>Outbound SMTP Email Gateway & PIN Dispatch</h3>
                 <p class="muted">Configures the mailer used by the customer self-service PIN portal (<code>/pin</code>) and administrative notification alerts.</p>
@@ -854,40 +855,38 @@
                     <label>SMTP Port</label>
                     <input type="number" id="cfgSmtpPort" value="587" placeholder="587">
                   </div>
-                </div>
-
-                <div class="form-row">
                   <div class="form-group" style="flex: 1;">
                     <label>Encryption & Security</label>
                     <select id="cfgSmtpSecure" class="form-select">
-                      <option value="0">STARTTLS (Standard on Port 587 / 25)</option>
-                      <option value="1">Direct SSL / TLS (Standard on Port 465)</option>
+                      <option value="0">STARTTLS (Port 587 / 25)</option>
+                      <option value="1">Direct SSL / TLS (Port 465)</option>
                     </select>
-                  </div>
-                  <div class="form-group" style="flex: 1;">
-                    <label>Sender Address (From)</label>
-                    <input type="text" id="cfgSmtpFrom" placeholder="e.g. MerlinSIP Telephony &lt;no-reply@chriskendall.media&gt;">
                   </div>
                 </div>
 
                 <div class="form-row">
-                  <div class="form-group">
+                  <div class="form-group" style="flex: 1;">
+                    <label>Sender Address (From)</label>
+                    <input type="text" id="cfgSmtpFrom" placeholder="e.g. MSuite Telephony &lt;no-reply@chriskendall.media&gt;">
+                  </div>
+                  <div class="form-group" style="flex: 1;">
                     <label>SMTP Username / Account</label>
                     <input type="text" id="cfgSmtpUser" placeholder="e.g. alerts@chriskendall.media">
                   </div>
-                  <div class="form-group">
+                  <div class="form-group" style="flex: 1;">
                     <label>SMTP Password</label>
                     <input type="password" id="cfgSmtpPass" placeholder="Leave blank to keep existing password">
                   </div>
                 </div>
 
-                <div id="cfgSmtpTestOutput" class="hidden" style="margin-top: 14px; padding: 12px 14px; border-radius: 6px; font-size: 12.5px; font-family: ui-monospace, monospace; white-space: pre-wrap; border: 1px solid #e2e8f0;"></div>
+                <div id="cfgSmtpTestOutput" class="hidden" style="margin-top: 12px; padding: 10px 12px; border-radius: 6px; font-size: 12px; font-family: ui-monospace, monospace; white-space: pre-wrap; border: 1px solid #e2e8f0;"></div>
 
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 16px;">
                   <button type="button" class="btn btn-secondary" id="btnTestSmtpConfig">Send Test Email</button>
-                  <button type="submit" class="btn btn-primary" id="btnSaveAllSettings">Save Master Settings</button>
+                  <button type="submit" class="btn btn-primary" id="btnSaveAllSettings">Save All Master Settings</button>
                 </div>
               </div>
+            </div>
             </div>
           </form>
         </div>
@@ -2486,6 +2485,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=1.8.2"></script>
+  <script src="app.js?v=1.8.3"></script>
 </body>
 </html>

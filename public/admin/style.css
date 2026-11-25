@@ -5847,3 +5847,49 @@ select option,
     display: none;
   }
 }
+
+/* ============================================================================
+   Global Settings 2-Column Responsive Grid & Compact Table Density
+   ============================================================================ */
+.settings-grid-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.settings-grid-2col .card.form-card {
+  max-width: none;
+  width: 100%;
+  margin-top: 0 !important;
+  box-sizing: border-box;
+}
+
+.settings-grid-2col .settings-span-full {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 1120px) {
+  .settings-grid-2col {
+    grid-template-columns: 1fr;
+  }
+}
+
+#extTableBody td {
+  vertical-align: middle;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+#extTableBody .badge {
+  white-space: nowrap;
+  max-width: 155px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+#extTableBody .ext-secret-cell {
+  white-space: nowrap;
+}
