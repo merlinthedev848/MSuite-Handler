@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=1.8.4">
+  <link rel="stylesheet" href="style.css?v=1.8.5">
   <script>
     // Immediately populate live host domain across endpoints on DOM ready
     document.addEventListener('DOMContentLoaded', () => {
@@ -75,7 +75,7 @@
           <span class="status-dot" id="sidebarHealthDot"></span>
           <span id="sidebarHealthText">PBX: not probed</span>
         </div>
-        <span class="muted" style="font-size: 11px;">v1.8.4</span>
+        <span class="muted" style="font-size: 11px;">v1.8.5</span>
       </div>
     </aside>
 
@@ -419,41 +419,38 @@
           </div>
         </div>
 
-        <div class="table-filter-bar">
-          <div class="search-box-wrapper">
-            <input type="text" id="searchExt" class="search-input" placeholder="Search extensions by number, name, or username...">
+        <div class="table-filter-bar" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+          <div class="search-box-wrapper" style="flex: 1 1 280px; max-width: 420px;">
+            <input type="text" id="searchExt" class="search-input" placeholder="Search extensions by number, name, or email...">
           </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 170px;">
+          <div style="display: flex; align-items: center; gap: 8px; margin-left: auto;">
+            <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 160px;">
               <option value="">All PBX Cores</option>
             </select>
-          </div>
-          <div class="filter-actions">
-            <button class="btn btn-sm btn-secondary" id="btnExportExtCsv" title="Export Extensions to CSV">
+            <button class="btn btn-sm btn-secondary" id="btnExportExtCsv" title="Export Extensions to CSV" style="white-space: nowrap;">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
               <span>Export CSV</span>
             </button>
           </div>
         </div>
 
-        <div class="table-card">
+        <div class="table-card table-responsive">
           <table class="data-table" id="extDataTable">
             <thead>
               <tr>
                 <th class="sortable-th sort-asc" data-sort="extension" onclick="window.sortExtensionsBy('extension')">Ext <span class="sort-indicator">▲</span></th>
                 <th class="sortable-th" data-sort="display_name" onclick="window.sortExtensionsBy('display_name')">Display Name <span class="sort-indicator">⇅</span></th>
-                <th class="sortable-th" data-sort="pbx_name" onclick="window.sortExtensionsBy('pbx_name')">PBX Core <span class="sort-indicator">⇅</span></th>
-                <th class="sortable-th" data-sort="email" onclick="window.sortExtensionsBy('email')">Registered Email <span class="sort-indicator">⇅</span></th>
-                <th class="sortable-th" data-sort="sip_username" onclick="window.sortExtensionsBy('sip_username')">SIP Username <span class="sort-indicator">⇅</span></th>
-                <th class="sortable-th" data-sort="sip_password" onclick="window.sortExtensionsBy('sip_password')">SIP Password <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="pbx_name" onclick="window.sortExtensionsBy('pbx_name')">PBX <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="email" onclick="window.sortExtensionsBy('email')">Email <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="sip_password" onclick="window.sortExtensionsBy('sip_password')">SIP Secret <span class="sort-indicator">⇅</span></th>
                 <th class="sortable-th" data-sort="active_pin" onclick="window.sortExtensionsBy('active_pin')">Active PIN <span class="sort-indicator">⇅</span></th>
-                <th class="sortable-th" data-sort="bound_handsets" onclick="window.sortExtensionsBy('bound_handsets')">Bound Handsets <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="bound_handsets" onclick="window.sortExtensionsBy('bound_handsets')" style="text-align: center;">Phones <span class="sort-indicator">⇅</span></th>
                 <th class="sortable-th" data-sort="status" onclick="window.sortExtensionsBy('status')">Status <span class="sort-indicator">⇅</span></th>
-                <th>Actions</th>
+                <th style="text-align: right;">Actions</th>
               </tr>
             </thead>
             <tbody id="extTableBody">
-              <tr><td colspan="10" class="text-center">Loading extensions...</td></tr>
+              <tr><td colspan="9" class="text-center">Loading extensions...</td></tr>
             </tbody>
           </table>
           <div class="table-pagination-footer" id="extPagination" style="display: none;">
@@ -2482,6 +2479,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=1.8.4"></script>
+  <script src="app.js?v=1.8.5"></script>
 </body>
 </html>

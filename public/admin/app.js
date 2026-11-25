@@ -1518,7 +1518,7 @@
     updateExtSortIndicators();
 
     if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="10" class="text-center">No extensions match your search.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="text-center">No extensions match your search.</td></tr>';
       if (footer) footer.style.display = 'none';
       return;
     }
@@ -1535,61 +1535,79 @@
     const pageItems = sortedList.slice(startIdx, endIdx);
 
     const canManage = hasPerm('manage_extensions');
-    tbody.innerHTML = pageItems.map(ext => `
+    tbody.innerHTML = pageItems.map(ext => {
+      const pbxStat = String(ext.pbx_status || '').trim();
+      const isOnline = pbxStat.toLowerCase() === 'registered' || pbxStat.toLowerCase() === 'idle';
+      const statusHtml = !ext.is_active
+        ? `<span class="ext-status-pill disabled"><span class="ext-status-dot"></span>Disabled</span>`
+        : isOnline
+          ? `<span class="ext-status-pill online" title="PBX Status: ${escapeHtml(pbxStat)}"><span class="ext-status-dot"></span>Registered</span>`
+          : `<span class="ext-status-pill offline" title="PBX Status: ${escapeHtml(pbxStat || 'Offline')}"><span class="ext-status-dot"></span>${escapeHtml(pbxStat || 'Offline')}</span>`;
+
+      const shortPbxName = (ext.pbx_name || 'Primary').replace(/^Primary Asterisk \/ FreePBX Core$/i, 'Primary').replace(/^Primary PBX Core$/i, 'Primary');
+      const showAltUser = ext.sip_username && String(ext.sip_username) !== String(ext.extension);
+
+      return `
       <tr>
-        <td><span class="ext-badge">${escapeHtml(ext.extension)}</span></td>
-        <td><span style="font-weight: 500; color: #0f172a;">${escapeHtml(ext.display_name)}</span></td>
-        <td><span class="badge badge-secondary" style="font-weight:500;" title="${escapeHtml(ext.pbx_host || '')}:${escapeHtml(ext.pbx_port || 5060)}">${escapeHtml(ext.pbx_name || 'Primary Core')}</span></td>
-        <td>
-          <div style="display: flex; align-items: center; gap: 6px;">
-            ${ext.email ? `<span style="font-weight: 500; color: #0369a1; font-size: 12.5px;">${escapeHtml(ext.email)}</span>` : '<span class="text-muted" style="font-size: 11.5px; font-style: italic;">&mdash;</span>'}
-            ${canManage ? `<button class="btn btn-sm btn-secondary" style="padding: 1px 6px; font-size: 11px; height: 22px; line-height: 20px;" onclick="window.editExtensionEmail('${jsAttr(ext.extension)}', '${jsAttr(ext.email || '')}')" title="Edit registered email">Edit</button>` : ''}
-          </div>
+        <td style="white-space: nowrap;">
+          <span class="ext-badge">${escapeHtml(ext.extension)}</span>
+          ${showAltUser ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">${escapeHtml(ext.sip_username)}</div>` : ''}
         </td>
+        <td><span style="font-weight: 500; color: #0f172a; white-space: nowrap; display: inline-block; max-width: 210px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;" title="${escapeHtml(ext.display_name)}">${escapeHtml(ext.display_name)}</span></td>
+        <td><span class="badge badge-secondary" style="font-weight: 500; max-width: 105px;" title="${escapeHtml(ext.pbx_name || 'Primary Core')} (${escapeHtml(ext.pbx_host || '')}:${escapeHtml(ext.pbx_port || 5060)})">${escapeHtml(shortPbxName)}</span></td>
         <td>
-          <span class="sip-username-badge">${escapeHtml(ext.sip_username)}</span>
+          ${canManage ? `
+            <span class="ext-email-trigger" onclick="window.editExtensionEmail('${jsAttr(ext.extension)}', '${jsAttr(ext.email || '')}')" title="${ext.email ? escapeHtml(ext.email) + ' (Click to edit)' : 'Click to add email'}">
+              ${ext.email ? `<span class="ext-email-text" style="font-weight: 500; color: #0369a1; font-size: 12px;">${escapeHtml(ext.email)}</span>` : '<span class="text-muted" style="font-size: 11.5px;">&mdash;</span>'}
+              <svg class="ext-email-edit-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+            </span>
+          ` : (ext.email ? `<span style="font-weight: 500; color: #0369a1; font-size: 12px;">${escapeHtml(ext.email)}</span>` : '<span class="text-muted">&mdash;</span>')}
         </td>
         <td>
           ${ext.has_web_hash ? `
-            <span class="badge badge-danger" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Stored password is a Yeastar 64-char web SHA-256 hash! SIP Digest Auth will fail with 401. Click to set real SIP password.">⚠️ Web Hash</span>
+            <span class="badge badge-danger" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Invalid 64-char web hash. Click to set real SIP password.">⚠️ Web Hash</span>
           ` : (ext.password_missing || !ext.sip_password) ? `
-            <span class="badge badge-warning" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="No SIP registration password configured. Click to set or click Generate PIN to auto-provision on Yeastar.">⚠️ No Secret</span>
+            <span class="badge badge-warning" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="No SIP registration password stored. Click to set.">⚠️ No Secret</span>
           ` : `
-            <div class="ext-secret-cell" style="display:inline-flex; align-items:center; gap:5px;">
-              <code id="ext-secret-val-${escapeHtml(ext.extension)}" data-revealed="0" title="${ext.secret_encrypted_at_rest ? 'Stored AES-256-GCM encrypted at rest in system.db' : 'Stored SIP secret'}" style="font-size:12px; color:#334155; background:#f1f5f9; padding:2px 6px; border-radius:4px; letter-spacing:1px;">••••••••••••</code>
-              <button type="button" class="btn btn-sm btn-secondary" style="padding:2px 6px; height:24px; display:inline-flex; align-items:center; justify-content:center;" onclick="window.toggleExtSecretReveal('${jsAttr(ext.extension)}')" title="Show / hide SIP password" aria-label="Show or hide SIP password">
-                <svg id="ext-secret-eye-${escapeHtml(ext.extension)}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            <div class="ext-secret-cell" style="display:inline-flex; align-items:center; gap:4px;">
+              <code id="ext-secret-val-${escapeHtml(ext.extension)}" data-revealed="0" title="${ext.secret_encrypted_at_rest ? 'AES-256-GCM encrypted at rest' : 'Stored SIP secret'}" style="font-size:11.5px; color:#334155; background:#f1f5f9; padding:2px 6px; border-radius:4px; letter-spacing:1px;">••••••••</code>
+              <button type="button" class="btn btn-sm btn-secondary ext-icon-btn" onclick="window.toggleExtSecretReveal('${jsAttr(ext.extension)}')" title="Show / hide SIP secret" aria-label="Show or hide SIP password">
+                <svg id="ext-secret-eye-${escapeHtml(ext.extension)}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </button>
-              <button type="button" class="btn btn-sm btn-secondary" style="padding:2px 6px; height:24px; font-size:10.5px;" onclick="window.copyExtSecret('${jsAttr(ext.extension)}')" title="Copy SIP password">Copy</button>
+              <button type="button" class="btn btn-sm btn-secondary ext-icon-btn" onclick="window.copyExtSecret('${jsAttr(ext.extension)}')" title="Copy SIP secret" aria-label="Copy SIP password">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+              </button>
             </div>
           `}
         </td>
-        <td>
+        <td style="white-space: nowrap;">
           ${ext.active_pin ? `
             <span class="pin-pill" onclick="window.copyToClipboard('${jsAttr(ext.active_pin)}', 'PIN code copied!')" title="Click to copy active PIN">
               ${escapeHtml(ext.active_pin)}
             </span>
           ` : '<span class="text-muted">&mdash;</span>'}
         </td>
-        <td>
-          ${ext.bound_handsets > 0 ? `<span class="badge badge-secondary">${ext.bound_handsets} Handset${ext.bound_handsets > 1 ? 's' : ''}</span>` : '<span class="text-muted">0</span>'}
+        <td style="text-align: center; white-space: nowrap;">
+          ${ext.bound_handsets > 0 ? `<span class="badge badge-secondary">${ext.bound_handsets}</span>` : '<span class="text-muted">0</span>'}
         </td>
-        <td>
-          <span class="badge ${ext.is_active ? 'badge-primary' : 'badge-secondary'}">${ext.is_active ? 'Active' : 'Disabled'}</span>
-          ${ext.pbx_status ? `<span class="badge ${String(ext.pbx_status).toLowerCase() === 'registered' || String(ext.pbx_status).toLowerCase() === 'idle' ? 'badge-success' : 'badge-secondary'}" style="margin-left:4px; font-size:10px;">${escapeHtml(ext.pbx_status)}</span>` : ''}
-        </td>
-        <td>
-          <div class="table-actions-group">
+        <td style="white-space: nowrap;">${statusHtml}</td>
+        <td style="text-align: right; white-space: nowrap;">
+          <div class="table-actions-group" style="justify-content: flex-end;">
+            ${canManage ? `
+              <button class="btn btn-sm btn-secondary" onclick="generatePin('${jsAttr(ext.extension)}')" title="Generate 8-digit softphone provisioning PIN">PIN</button>
+              <button class="btn btn-sm btn-secondary" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Edit stored SIP password">Edit</button>
+            ` : ''}
             <button class="btn btn-sm btn-secondary" onclick="window.viewDeviceLogs('Ext ${jsAttr(ext.extension)}', 'softphone', { ext: '${jsAttr(ext.extension)}', name: '${jsAttr(ext.display_name || '')}', sip: '${jsAttr(ext.sip_username)}', ip: '${jsAttr(ext.last_ip || '')}' })" title="View device telemetry & logs">Logs</button>
             ${canManage ? `
-              <button class="btn btn-sm btn-secondary" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Edit Extension SIP Registration Password / Secret">Password</button>
-              <button class="btn btn-sm btn-secondary" onclick="generatePin('${jsAttr(ext.extension)}')">Generate PIN</button>
-              <button class="btn btn-sm btn-ghost-danger" onclick="deleteExtension('${jsAttr(ext.extension)}')">Delete</button>
-            ` : '<span class="text-muted">Read Only</span>'}
+              <button class="btn btn-sm btn-ghost-danger ext-icon-btn" onclick="deleteExtension('${jsAttr(ext.extension)}')" title="Delete extension ${jsAttr(ext.extension)}" aria-label="Delete extension">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+              </button>
+            ` : ''}
           </div>
         </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
 
     renderPagination('ext', total, extCurrentPage, extPageSize, 'window.gotoExtPage');
   }
@@ -1601,7 +1619,7 @@
     if (!ext || !el) return;
     const isRevealed = el.getAttribute('data-revealed') === '1';
     if (isRevealed) {
-      el.textContent = '••••••••••••';
+      el.textContent = '••••••••';
       el.style.letterSpacing = '1px';
       el.setAttribute('data-revealed', '0');
       if (eye) eye.innerHTML = '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>';
