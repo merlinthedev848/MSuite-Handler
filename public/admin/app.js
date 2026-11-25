@@ -1487,7 +1487,7 @@
             <span class="badge badge-warning" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="No SIP registration password configured. Click to set or click Generate PIN to auto-provision on Yeastar.">⚠️ No Secret</span>
           ` : `
             <div class="ext-secret-cell" style="display:inline-flex; align-items:center; gap:5px;">
-              <code id="ext-secret-val-${escapeHtml(ext.extension)}" data-revealed="0" style="font-size:12px; color:#334155; background:#f1f5f9; padding:2px 6px; border-radius:4px; letter-spacing:1px;">••••••••••••</code>
+              <code id="ext-secret-val-${escapeHtml(ext.extension)}" data-revealed="0" title="${ext.secret_encrypted_at_rest ? 'Stored AES-256-GCM encrypted at rest in system.db' : 'Stored SIP secret'}" style="font-size:12px; color:#334155; background:#f1f5f9; padding:2px 6px; border-radius:4px; letter-spacing:1px;">••••••••••••</code>
               <button type="button" class="btn btn-sm btn-secondary" style="padding:2px 6px; height:24px; display:inline-flex; align-items:center; justify-content:center;" onclick="window.toggleExtSecretReveal('${jsAttr(ext.extension)}')" title="Show / hide SIP password" aria-label="Show or hide SIP password">
                 <svg id="ext-secret-eye-${escapeHtml(ext.extension)}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </button>
@@ -1505,7 +1505,10 @@
         <td>
           ${ext.bound_handsets > 0 ? `<span class="badge badge-secondary">${ext.bound_handsets} Handset${ext.bound_handsets > 1 ? 's' : ''}</span>` : '<span class="text-muted">0</span>'}
         </td>
-        <td><span class="badge ${ext.is_active ? 'badge-primary' : 'badge-secondary'}">${ext.is_active ? 'Active' : 'Disabled'}</span></td>
+        <td>
+          <span class="badge ${ext.is_active ? 'badge-primary' : 'badge-secondary'}">${ext.is_active ? 'Active' : 'Disabled'}</span>
+          ${ext.pbx_status ? `<span class="badge ${String(ext.pbx_status).toLowerCase() === 'registered' || String(ext.pbx_status).toLowerCase() === 'idle' ? 'badge-success' : 'badge-secondary'}" style="margin-left:4px; font-size:10px;">${escapeHtml(ext.pbx_status)}</span>` : ''}
+        </td>
         <td>
           <div class="table-actions-group">
             <button class="btn btn-sm btn-secondary" onclick="window.viewDeviceLogs('Ext ${jsAttr(ext.extension)}', 'softphone', { ext: '${jsAttr(ext.extension)}', name: '${jsAttr(ext.display_name || '')}', sip: '${jsAttr(ext.sip_username)}', ip: '${jsAttr(ext.last_ip || '')}' })" title="View device telemetry & logs">Logs</button>

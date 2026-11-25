@@ -2123,19 +2123,28 @@ router.post('/api/admin/pbx/sync', adminAuth, requirePermission('manage_pbx'), a
   const effectiveHost = (amiHost && amiHost.trim()) || config.api_host || config.pbx_server;
   const effectivePort = parseInt(amiPort || (effectiveType === 'yeastar_api' ? String(config.api_port || 8260) : String(config.api_port || 5038)), 10);
   const effectiveUser = (amiUser && amiUser.trim()) || config.api_user || 'perfexapi';
-  const effectiveSecret = (amiSecret !== undefined && amiSecret !== '') ? String(amiSecret) : decryptSecret(config.api_secret || '');
+  const effectiveSecret = (amiSecret !== undefined && amiSecret !== '') ? decryptSecret(String(amiSecret)) : decryptSecret(config.api_secret || '');
   const effectiveProto = apiProtocol || config.api_protocol || 'https';
   const effectivePath = apiPath || config.api_path || 'api/v2.0.0';
   const effectiveVerifySsl = verifySsl !== undefined ? Boolean(verifySsl) : Boolean(config.verify_ssl);
 
-  // If saveAsDefault requested OR credentials provided, automatically persist to server_config (encrypted at rest)
+  // If saveAsDefault requested OR credentials provided, automatically persist to both server_config and default pbx_instance (encrypted at rest)
   if (saveAsDefault || (amiHost && amiUser)) {
     try {
-      systemDb.prepare(`
-        UPDATE server_config
-        SET pbx_type = ?, api_host = ?, api_port = ?, api_user = ?, api_secret = ?, api_protocol = ?, api_path = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE id = 1
-      `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, encryptSecret(effectiveSecret), effectiveProto, effectivePath, effectiveVerifySsl ? 1 : 0);
+      const encSecret = encryptSecret(effectiveSecret);
+      systemDb.transaction(() => {
+        systemDb.prepare(`
+          UPDATE server_config
+          SET pbx_type = ?, api_host = ?, api_port = ?, api_user = ?, api_secret = ?, api_protocol = ?, api_path = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = 1
+        `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, encSecret, effectiveProto, effectivePath, effectiveVerifySsl ? 1 : 0);
+
+        systemDb.prepare(`
+          UPDATE pbx_instances
+          SET pbx_type = ?, api_host = ?, api_port = ?, api_user = ?, api_secret = ?, api_protocol = ?, api_path = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = 'default' OR is_default = 1
+        `).run(effectiveType, effectiveHost, effectivePort, effectiveUser, encSecret, effectiveProto, effectivePath, effectiveVerifySsl ? 1 : 0);
+      })();
     } catch {}
   }
 

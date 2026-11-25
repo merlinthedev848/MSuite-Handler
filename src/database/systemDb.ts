@@ -487,6 +487,16 @@ try {
         );
       }
     }
+    // Self-heal server_config <-> default pbx_instance API credentials if one is populated and the other is blank
+    const scRow = systemDb.prepare('SELECT pbx_type, api_host, api_port, api_protocol, api_path, api_user, api_secret, verify_ssl FROM server_config WHERE id = 1').get() as Record<string, any> | undefined;
+    const defInst = systemDb.prepare("SELECT id, pbx_type, api_host, api_port, api_protocol, api_path, api_user, api_secret, verify_ssl FROM pbx_instances WHERE id = 'default'").get() as Record<string, any> | undefined;
+    if (scRow && defInst && scRow.api_user && scRow.api_secret && (!defInst.api_user || !defInst.api_secret)) {
+      systemDb.prepare(`
+        UPDATE pbx_instances
+        SET pbx_type = ?, api_host = ?, api_port = ?, api_protocol = ?, api_path = ?, api_user = ?, api_secret = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = 'default'
+      `).run(scRow.pbx_type, scRow.api_host, scRow.api_port, scRow.api_protocol, scRow.api_path, scRow.api_user, scRow.api_secret, scRow.verify_ssl);
+    }
   })();
 
   if (migratedExtCount > 0 || wipedHashCount > 0) {
