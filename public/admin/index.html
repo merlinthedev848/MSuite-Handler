@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CKM Handler — Enterprise Communications & Provisioning Gateway</title>
+  <title>MSuite Handler — Enterprise Communications & Provisioning Gateway</title>
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="shortcut icon" href="favicon.ico">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=1.8.5">
+  <link rel="stylesheet" href="style.css?v=2.0.0">
   <script>
     // Immediately populate live host domain across endpoints on DOM ready
     document.addEventListener('DOMContentLoaded', () => {
@@ -29,9 +29,9 @@
     <!-- Sidebar Navigation -->
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-icon">CKM</div>
+        <div class="brand-icon">MS</div>
         <div>
-          <div class="brand-title">CKM Handler</div>
+          <div class="brand-title">MSuite Handler</div>
           <div class="brand-sub">Communications Gateway</div>
         </div>
       </div>
@@ -75,7 +75,7 @@
           <span class="status-dot" id="sidebarHealthDot"></span>
           <span id="sidebarHealthText">PBX: not probed</span>
         </div>
-        <span class="muted" style="font-size: 11px;">v1.8.5</span>
+        <span class="muted" style="font-size: 11px;">v2.0.0</span>
       </div>
     </aside>
 
@@ -413,6 +413,9 @@
             <button class="btn btn-secondary" id="btnOpenQuickProvModal">
               Quick Pull & Provision
             </button>
+            <button class="btn btn-secondary" id="btnOpenImportExtCsv" title="Import extension passwords safely from a Yeastar CSV export (read-only to PBX, AES-256-GCM encrypted in system.db)">
+              Import CSV
+            </button>
             <button class="btn btn-primary" id="btnOpenAddExtModal">
               + New Extension
             </button>
@@ -421,10 +424,13 @@
 
         <div class="table-filter-bar" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
           <div class="search-box-wrapper" style="flex: 1 1 280px; max-width: 420px;">
-            <input type="text" id="searchExt" class="search-input" placeholder="Search extensions by number, name, or email...">
+            <input type="text" id="searchExt" class="search-input" placeholder="Search extensions by number, name, customer, or email...">
           </div>
           <div style="display: flex; align-items: center; gap: 8px; margin-left: auto;">
-            <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 160px;">
+            <select id="filterExtCustomer" class="form-select form-select-sm" style="min-width: 150px;">
+              <option value="">All Customers</option>
+            </select>
+            <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 150px;">
               <option value="">All PBX Cores</option>
             </select>
             <button class="btn btn-sm btn-secondary" id="btnExportExtCsv" title="Export Extensions to CSV" style="white-space: nowrap;">
@@ -935,6 +941,33 @@
               </div>
             </form>
           </div>
+        <!-- Proactive Offline Extension Alerting -->
+          <div class="card form-card mt-4" style="max-width: 820px;">
+            <div class="card-header">
+              <h3>Proactive Offline Extension Alerting (MSP Monitor)</h3>
+              <p class="muted">Automatically alerts your team via Webhook (Teams / Slack / Discord) or Email whenever a registered extension drops offline during read-only PBX syncs (15-minute cooldown per extension).</p>
+            </div>
+            <form id="formAlertConfig" class="mt-4">
+              <div class="form-group">
+                <label style="display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer;">
+                  <input type="checkbox" id="cfgAlertOfflineEnabled"> Enable Automated Offline Extension Alerts
+                </label>
+              </div>
+              <div class="form-row">
+                <div class="form-group" style="flex: 1;">
+                  <label>Webhook URL (Teams / Slack / Discord / Generic JSON)</label>
+                  <input type="url" id="cfgAlertWebhookUrl" placeholder="https://hooks.slack.com/services/... or Teams webhook">
+                </div>
+                <div class="form-group" style="flex: 1;">
+                  <label>Alert Notification Email (uses Outbound SMTP)</label>
+                  <input type="email" id="cfgAlertEmail" placeholder="noc@chriskendall.media">
+                </div>
+              </div>
+              <div style="display: flex; justify-content: flex-end; margin-top: 12px;">
+                <button type="submit" class="btn btn-primary" id="btnSaveAlertConfig">Save Alerting Policy</button>
+              </div>
+            </form>
+          </div>
         </div>
 
         <!-- SUBTAB 3: BRANDING & SOFTPHONES -->
@@ -1142,6 +1175,33 @@
               </div>
               <button class="btn btn-danger" id="btnExecutePurge">Execute Right to Erasure</button>
               <div id="purgeResult" class="mt-4 hidden alert alert-success"></div>
+            </div>
+          </div>
+
+          <!-- Automated WAL-Safe SQLite Backups -->
+          <div class="card mt-6">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+              <div>
+                <h3>Automated WAL-Safe SQLite Database Backups</h3>
+                <p class="muted">Daily online snapshots of <code>system.db</code> (AES-256-GCM encrypted secrets) and <code>comms_vault.db</code> with 14-day retention.</p>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="btnRunDbBackup">Run Backup Now</button>
+            </div>
+            <div class="table-responsive mt-4">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Snapshot File</th>
+                    <th>Database</th>
+                    <th>Size</th>
+                    <th>Created (UTC)</th>
+                    <th style="text-align: right;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="backupsTableBody">
+                  <tr><td colspan="5" class="text-center muted">Loading backup snapshots...</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
 
@@ -2479,6 +2539,33 @@
     </div>
   </div>
 
-  <script src="app.js?v=1.8.5"></script>
+  <!-- Modal: Safe Read-Only Yeastar CSV / Password Import -->
+  <div id="modalImportExtCsv" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 640px;">
+      <div class="modal-header">
+        <h3>Import Extension Passwords (Read-Only to PBX)</h3>
+        <button type="button" class="modal-close" onclick="closeModal('modalImportExtCsv')" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin-bottom: 12px;">Upload a <strong>Yeastar Extensions Export CSV</strong> or paste <code>ext | display name | password</code> lines. Every secret is encrypted with <strong>AES-256-GCM</strong> in <code>system.db</code> — your PBX is never modified.</p>
+        <form id="formImportExtCsv">
+          <div class="form-group">
+            <label for="importExtCsvFile">Choose CSV File (Optional)</label>
+            <input type="file" id="importExtCsvFile" accept=".csv,.txt">
+          </div>
+          <div class="form-group">
+            <label for="importExtCsvText">CSV or Pipe-Delimited List</label>
+            <textarea id="importExtCsvText" rows="8" style="width:100%; font-family: ui-monospace, monospace; font-size: 12px; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px;" placeholder="500 | Chris Kendall | MySecretPassword&#10;501 | CKM Mobile | AnotherPassword"></textarea>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalImportExtCsv')">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnSubmitImportExtCsv">Import &amp; Encrypt Locally</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=2.0.0"></script>
 </body>
 </html>

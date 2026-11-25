@@ -1,6 +1,6 @@
 import http from 'http';
 import https from 'https';
-import { LICENSE_KEY, SERVER_DOMAIN } from '../config';
+import { LICENSE_KEY, SERVER_DOMAIN, APP_VERSION } from '../config';
 import { Request, Response, NextFunction } from 'express';
 
 export interface LicenseState {
@@ -39,8 +39,8 @@ export async function validateContainerLicense(): Promise<void> {
   const payload = JSON.stringify({
     license_key: key,
     domain: SERVER_DOMAIN,
-    version: '1.4.1',
-    service: 'ckm-handler'
+    version: APP_VERSION,
+    service: 'msuite-handler'
   });
 
   try {
@@ -55,7 +55,7 @@ export async function validateContainerLicense(): Promise<void> {
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(payload),
-        'User-Agent': 'CKM-Handler/1.4.1'
+        'User-Agent': `MSuite-Handler/${APP_VERSION}`
       },
       timeout: 8000
     };

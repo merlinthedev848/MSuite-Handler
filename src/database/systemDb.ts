@@ -302,6 +302,9 @@ addColumnIfNotExists('server_config', 'smtp_secure', "INTEGER DEFAULT 0");
 addColumnIfNotExists('server_config', 'smtp_user', "TEXT DEFAULT ''");
 addColumnIfNotExists('server_config', 'smtp_pass', "TEXT DEFAULT ''");
 addColumnIfNotExists('server_config', 'smtp_from', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'alert_offline_enabled', 'INTEGER DEFAULT 0');
+addColumnIfNotExists('server_config', 'alert_webhook_url', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'alert_email', "TEXT DEFAULT ''");
 
 // Physical Handsets & Routers Migrations
 addColumnIfNotExists('physical_handsets', 'custom_config', "TEXT DEFAULT ''");
@@ -329,6 +332,9 @@ addColumnIfNotExists('extensions', 'mobile', "TEXT DEFAULT ''");
 addColumnIfNotExists('extensions', 'pbx_status', "TEXT DEFAULT ''");
 addColumnIfNotExists('extensions', 'max_registrations', 'INTEGER DEFAULT 1');
 addColumnIfNotExists('extensions', 'has_voicemail', 'INTEGER DEFAULT 0');
+addColumnIfNotExists('extensions', 'customer_name', "TEXT DEFAULT ''");
+addColumnIfNotExists('physical_handsets', 'customer_name', "TEXT DEFAULT ''");
+addColumnIfNotExists('routers', 'customer_name', "TEXT DEFAULT ''");
 
 try {
   systemDb.exec(`
@@ -339,6 +345,7 @@ try {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       description TEXT DEFAULT '',
+      customer_name TEXT DEFAULT '',
       include_assigned_extensions INTEGER DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP

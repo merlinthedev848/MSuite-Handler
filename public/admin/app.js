@@ -1553,7 +1553,14 @@
           <span class="ext-badge">${escapeHtml(ext.extension)}</span>
           ${showAltUser ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">${escapeHtml(ext.sip_username)}</div>` : ''}
         </td>
-        <td><span style="font-weight: 500; color: #0f172a; white-space: nowrap; display: inline-block; max-width: 210px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;" title="${escapeHtml(ext.display_name)}">${escapeHtml(ext.display_name)}</span></td>
+        <td>
+          <div style="font-weight: 500; color: #0f172a; white-space: nowrap; max-width: 210px; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(ext.display_name)}">${escapeHtml(ext.display_name)}</div>
+          ${canManage ? `
+            <div style="margin-top: 2px;">
+              <span onclick="window.editExtensionCustomer('${jsAttr(ext.extension)}', '${jsAttr(ext.customer_name || '')}')" style="font-size: 10px; color: ${ext.customer_name ? '#475569' : '#94a3b8'}; cursor: pointer;" title="Click to set customer / tenant tag">${ext.customer_name ? `🏢 ${escapeHtml(ext.customer_name)}` : '+ Tag customer'}</span>
+            </div>
+          ` : (ext.customer_name ? `<div style="font-size: 10px; color: #475569;">🏢 ${escapeHtml(ext.customer_name)}</div>` : '')}
+        </td>
         <td><span class="badge badge-secondary" style="font-weight: 500; max-width: 105px;" title="${escapeHtml(ext.pbx_name || 'Primary Core')} (${escapeHtml(ext.pbx_host || '')}:${escapeHtml(ext.pbx_port || 5060)})">${escapeHtml(shortPbxName)}</span></td>
         <td>
           ${canManage ? `
@@ -1595,6 +1602,9 @@
           <div class="table-actions-group" style="justify-content: flex-end;">
             ${canManage ? `
               <button class="btn btn-sm btn-secondary" onclick="generatePin('${jsAttr(ext.extension)}')" title="Generate 8-digit softphone provisioning PIN">PIN</button>
+              <button class="btn btn-sm btn-secondary ext-icon-btn" onclick="window.emailExtensionPin('${jsAttr(ext.extension)}')" title="Email 8-digit setup PIN to registered email" aria-label="Email setup PIN">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
+              </button>
               <button class="btn btn-sm btn-secondary" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Edit stored SIP password">Edit</button>
             ` : ''}
             <button class="btn btn-sm btn-secondary" onclick="window.viewDeviceLogs('Ext ${jsAttr(ext.extension)}', 'softphone', { ext: '${jsAttr(ext.extension)}', name: '${jsAttr(ext.display_name || '')}', sip: '${jsAttr(ext.sip_username)}', ip: '${jsAttr(ext.last_ip || '')}' })" title="View device telemetry & logs">Logs</button>
@@ -1640,48 +1650,198 @@
     window.copyToClipboard(ext.sip_password, `SIP secret for Ext ${extNum} copied!`);
   };
 
-  document.getElementById('btnProvisionAllSecrets')?.addEventListener('click', async () => {
-    const missingCount = cachedExtensions.filter(e => e.password_missing || e.has_web_hash || !e.sip_password).length;
-    if (missingCount === 0) {
-      window.showToast('All extensions already have encrypted SIP secrets stored.', 'success');
+  window.editExtensionCustomer = async function(extNum, currentCustomer) {
+    const next = prompt(`Assign Customer / Organization tag for Extension ${extNum} (leave blank to clear):`, currentCustomer || '');
+    if (next === null) return;
+    const res = await fetchJson(`/api/admin/extensions/${encodeURIComponent(extNum)}/customer`, {
+      method: 'PUT',
+      body: JSON.stringify({ customer_name: next.trim() })
+    });
+    if (res && res.ok) {
+      window.showToast(res.message || `Customer updated for Ext ${extNum}.`, 'success');
+      await loadExtensions();
+    } else {
+      window.showToast(res?.error || 'Failed to update customer tag.', 'error');
+    }
+  };
+
+  window.emailExtensionPin = async function(extNum) {
+    const ext = cachedExtensions.find(e => String(e.extension) === String(extNum));
+    const targetEmail = ext?.email || prompt(`Enter recipient email address to send the 8-digit setup PIN for Extension ${extNum}:`);
+    if (!targetEmail) return;
+    const res = await fetchJson(`/api/admin/extensions/${encodeURIComponent(extNum)}/email-pin`, {
+      method: 'POST',
+      body: JSON.stringify({ email: targetEmail.trim() })
+    });
+    if (res && res.ok) {
+      window.showToast(res.message || `PIN emailed to ${targetEmail}.`, 'success');
+      await loadExtensions();
+    } else {
+      window.showToast(res?.error || 'Failed to email PIN.', 'error');
+    }
+  };
+
+  // Safe Read-Only Yeastar CSV / Pipe-Delimited Password Import Modal
+  document.getElementById('btnOpenImportExtCsv')?.addEventListener('click', () => {
+    const txt = document.getElementById('importExtCsvText');
+    const file = document.getElementById('importExtCsvFile');
+    if (txt) txt.value = '';
+    if (file) file.value = '';
+    openModal('modalImportExtCsv');
+  });
+
+  document.getElementById('importExtCsvFile')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const txt = document.getElementById('importExtCsvText');
+      if (txt) txt.value = String(reader.result || '');
+    };
+    reader.readAsText(file);
+  });
+
+  document.getElementById('formImportExtCsv')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const csvText = document.getElementById('importExtCsvText')?.value.trim() || '';
+    if (!csvText) {
+      window.showToast('Paste a CSV or extension password list first.', 'warning');
       return;
     }
-    if (!confirm(`Provision strong 16-character SIP secrets on your Yeastar PBX for ${missingCount} extension(s) currently missing a secret?\n\nAll secrets will be stored AES-256-GCM encrypted in CKM Handler.`)) {
-      return;
-    }
-    const btn = document.getElementById('btnProvisionAllSecrets');
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Provisioning Secrets...';
-    }
+    const btn = document.getElementById('btnSubmitImportExtCsv');
+    if (btn) { btn.disabled = true; btn.textContent = 'Importing & Encrypting...'; }
     try {
-      const pbxId = document.getElementById('filterExtPbx')?.value || 'default';
-      const res = await fetchJson('/api/admin/pbx/provision-secrets', {
+      const res = await fetchJson('/api/admin/extensions/import-csv', {
         method: 'POST',
-        body: JSON.stringify({ pbxId })
+        body: JSON.stringify({ csvText })
       });
       if (res && res.ok) {
-        window.showToast(res.message || `Provisioned ${res.provisioned} encrypted extension secret(s).`, 'success');
+        window.showToast(res.message || 'Extensions imported and encrypted.', 'success');
+        closeModal('modalImportExtCsv');
         await loadExtensions();
       } else {
-        window.showToast(res?.message || res?.error || 'Failed to provision missing secrets.', 'error');
+        window.showToast(res?.error || 'CSV import failed.', 'error');
       }
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'Provision Missing Secrets';
+      if (btn) { btn.disabled = false; btn.textContent = 'Import & Encrypt Locally'; }
+    }
+  });
+
+  function populateCustomerFilterDropdown() {
+    const sel = document.getElementById('filterExtCustomer');
+    if (!sel) return;
+    const prev = sel.value;
+    const customers = [...new Set(cachedExtensions.map(e => (e.customer_name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = '<option value="">All Customers</option>' + customers.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+    if (customers.includes(prev)) sel.value = prev;
+  }
+
+  document.getElementById('filterExtCustomer')?.addEventListener('change', () => {
+    filterAndRenderExtensions();
+  });
+
+  // Automated WAL-Safe Backups & Offline Alerting Settings
+  async function loadAlertConfig() {
+    const res = await fetchJson('/api/admin/alerts/config');
+    if (!res || !res.ok) return;
+    const en = document.getElementById('cfgAlertOfflineEnabled');
+    const wh = document.getElementById('cfgAlertWebhookUrl');
+    const em = document.getElementById('cfgAlertEmail');
+    if (en) en.checked = Boolean(res.alertOfflineEnabled);
+    if (wh) wh.value = res.alertWebhookUrl || '';
+    if (em) em.value = res.alertEmail || '';
+  }
+
+  document.getElementById('formAlertConfig')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const res = await fetchJson('/api/admin/alerts/config', {
+      method: 'POST',
+      body: JSON.stringify({
+        alertOfflineEnabled: Boolean(document.getElementById('cfgAlertOfflineEnabled')?.checked),
+        alertWebhookUrl: document.getElementById('cfgAlertWebhookUrl')?.value.trim() || '',
+        alertEmail: document.getElementById('cfgAlertEmail')?.value.trim() || ''
+      })
+    });
+    if (res && res.ok) window.showToast(res.message || 'Alerting policy saved.', 'success');
+    else window.showToast(res?.error || 'Failed to save alerting policy.', 'error');
+  });
+
+  async function loadBackups() {
+    const tbody = document.getElementById('backupsTableBody');
+    if (!tbody) return;
+    const res = await fetchJson('/api/admin/backups');
+    if (!res || !res.ok || !Array.isArray(res.backups)) {
+      tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">Unable to load backup snapshots.</td></tr>';
+      return;
+    }
+    if (res.backups.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">No snapshots yet. Click "Run Backup Now" to create one.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = res.backups.map(b => `
+      <tr>
+        <td><code>${escapeHtml(b.filename)}</code></td>
+        <td><span class="badge ${b.dbType === 'system' ? 'badge-primary' : 'badge-secondary'}">${b.dbType === 'system' ? 'Operational (system.db)' : 'GDPR Vault (comms_vault.db)'}</span></td>
+        <td>${(b.sizeBytes / 1024).toFixed(1)} KB</td>
+        <td>${escapeHtml(new Date(b.createdAt).toLocaleString())}</td>
+        <td style="text-align: right;"><button type="button" class="btn btn-sm btn-secondary" onclick="window.downloadDbBackup('${jsAttr(b.filename)}')">Download</button></td>
+      </tr>
+    `).join('');
+  }
+
+  window.downloadDbBackup = async function(filename) {
+    try {
+      const token = localStorage.getItem('ckm_admin_token') || '';
+      const resp = await fetch(`/api/admin/backups/${encodeURIComponent(filename)}/download`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!resp.ok) {
+        window.showToast('Failed to download backup snapshot.', 'error');
+        return;
       }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      window.showToast('Error downloading backup snapshot.', 'error');
+    }
+  };
+
+  document.getElementById('btnRunDbBackup')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btnRunDbBackup');
+    if (btn) { btn.disabled = true; btn.textContent = 'Backing up...'; }
+    try {
+      const res = await fetchJson('/api/admin/backups/run', { method: 'POST' });
+      if (res && res.ok) {
+        window.showToast(`Created backup snapshots: ${(res.files || []).join(', ')}`, 'success');
+        await loadBackups();
+      } else {
+        window.showToast(res?.error || 'Backup failed.', 'error');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Backup Now'; }
     }
   });
 
   // Instant Live Search for Extensions
   function filterAndRenderExtensions() {
+    populateCustomerFilterDropdown();
     const query = document.getElementById('searchExt')?.value.toLowerCase().trim() || '';
     const pbxFilter = document.getElementById('filterExtPbx')?.value || '';
+    const custFilter = document.getElementById('filterExtCustomer')?.value || '';
 
     let filtered = cachedExtensions;
     if (pbxFilter) {
       filtered = filtered.filter(ext => (ext.pbx_id || 'default') === pbxFilter);
+    }
+    if (custFilter) {
+      filtered = filtered.filter(ext => (ext.customer_name || '').trim() === custFilter);
     }
     if (query) {
       filtered = filtered.filter(ext =>
@@ -1689,6 +1849,7 @@
         (ext.display_name && ext.display_name.toLowerCase().includes(query)) ||
         (ext.sip_username && ext.sip_username.toLowerCase().includes(query)) ||
         (ext.email && ext.email.toLowerCase().includes(query)) ||
+        (ext.customer_name && ext.customer_name.toLowerCase().includes(query)) ||
         (ext.pbx_name && ext.pbx_name.toLowerCase().includes(query))
       );
     }
@@ -5327,6 +5488,8 @@
 
   async function loadConfig() {
     loadPbxInstances();
+    loadAlertConfig();
+    loadBackups();
 
     const data = await fetchJson('/api/admin/config');
 

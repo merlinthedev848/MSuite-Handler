@@ -8,7 +8,21 @@ dotenv.config();
 
 export const PORT = parseInt(process.env.PORT || '3000', 10);
 export const SERVER_DOMAIN = process.env.SERVER_DOMAIN || 'handler.chriskendall.media';
-export const APP_SECRET_KEY = process.env.APP_SECRET_KEY || 'UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE';
+const DEFAULT_APP_SECRET = 'UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE';
+export const APP_SECRET_KEY = process.env.APP_SECRET_KEY || DEFAULT_APP_SECRET;
+export const IS_DEFAULT_SECRET = !process.env.DATA_ENCRYPTION_KEY && APP_SECRET_KEY === DEFAULT_APP_SECRET;
+export const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+
+// Dynamic Application Version from package.json
+let resolvedVersion = '2.0.0';
+try {
+  const pkgPath = path.resolve(__dirname, '../package.json');
+  if (fs.existsSync(pkgPath)) {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (pkg && pkg.version) resolvedVersion = String(pkg.version);
+  }
+} catch {}
+export const APP_VERSION = resolvedVersion;
 
 // Admin Authentication
 export const ADMIN_USER = process.env.ADMIN_USER || 'admin';
@@ -20,12 +34,14 @@ export const DATA_DIR = process.env.DATA_DIR || path.resolve(__dirname, '../data
 export const VAULT_DIR = path.join(DATA_DIR, 'vault');
 export const UPLOADS_DIR = path.join(VAULT_DIR, 'uploads');
 export const FIRMWARE_DIR = process.env.FIRMWARE_DIR || path.join(DATA_DIR, 'firmware');
+export const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
 
 // Ensure storage directories exist
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(VAULT_DIR)) fs.mkdirSync(VAULT_DIR, { recursive: true });
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 if (!fs.existsSync(FIRMWARE_DIR)) fs.mkdirSync(FIRMWARE_DIR, { recursive: true });
+if (!fs.existsSync(BACKUPS_DIR)) fs.mkdirSync(BACKUPS_DIR, { recursive: true });
 
 // Operational Database (Zero PII) & GDPR Communications Vault
 export const SYSTEM_DB_PATH = path.join(DATA_DIR, 'system.db');

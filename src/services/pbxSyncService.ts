@@ -6,6 +6,7 @@ import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, PbxInstanceRow } from '../types/models';
 import { broadcastDeviceLog } from './telemetryStream';
 import { encryptSecret, decryptSecret, isWebSha256Hash } from './credentialCrypto';
+import { evaluateOfflineTransitions } from './alertService';
 
 export interface PbxSyncConfig {
   pbxId?: string;
@@ -440,6 +441,19 @@ export async function syncExtensionsFromYeastarApi(
   });
 
   syncTx(extensions);
+
+  // Trigger non-blocking offline transition alerting for MSP monitoring
+  try {
+    const customerMap = new Map<string, string>();
+    const custRows = systemDb.prepare('SELECT extension, customer_name FROM extensions').all() as { extension: string; customer_name?: string }[];
+    for (const r of custRows) customerMap.set(r.extension, r.customer_name || '');
+    evaluateOfflineTransitions(extensions.map(e => ({
+      extension: e.extension,
+      displayName: e.displayName,
+      customerName: customerMap.get(e.extension) || '',
+      pbxStatus: e.status || ''
+    }))).catch(() => {});
+  } catch {}
 
   const elapsedSec = ((Date.now() - syncStartedAt) / 1000).toFixed(2);
   const totalWithSecrets = extensions.filter(ext => Boolean(ext.password || existingSecretsMap.has(ext.extension))).length;

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import systemDb from '../database/systemDb';
 import { broadcastDeviceLog } from '../services/telemetryStream';
-import { ServerConfigRow } from '../types/models';
+import { APP_VERSION } from '../config';
 
 const router = Router();
 
@@ -79,7 +79,7 @@ router.post(['/cwmp', '/tr069', '/acs'], (req: Request, res: Response) => {
 </soapenv:Envelope>`;
 
   res.setHeader('Content-Type', 'text/xml; charset=utf-8');
-  res.setHeader('SOAPServer', 'CKM-GenieACS-Engine/1.4.1');
+  res.setHeader('SOAPServer', `MSuite-GenieACS-Engine/${APP_VERSION}`);
   return res.status(200).send(cwmpResponse);
 });
 

@@ -1,19 +1,21 @@
 {
-  "name": "ckm-handler",
-  "version": "1.8.2",
-  "description": "CKM Handler: Unified Communications, Provisioning Gateway, and GDPR Data Vault",
+  "name": "msuite-handler",
+  "version": "2.0.0",
+  "description": "MSuite Handler: Unified Communications, Provisioning Gateway, and GDPR Data Vault",
   "main": "dist/server.js",
   "scripts": {
     "build": "tsc",
     "start": "node dist/server.js",
-    "dev": "ts-node src/server.ts"
+    "dev": "ts-node src/server.ts",
+    "test": "node --test test/handlerCore.test.js",
+    "lint": "node -c public/admin/app.js"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "multer": "^1.4.5-lts.1",
+    "multer": "^2.0.0",
     "socket.io": "^4.8.1"
   },
   "devDependencies": {

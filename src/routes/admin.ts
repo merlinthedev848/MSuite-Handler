@@ -9,7 +9,7 @@ import dgram from 'dgram';
 import multer from 'multer';
 import systemDb, { hashPassword, verifyPassword, logActivity } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
-import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT } from '../config';
+import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT, APP_VERSION, IS_DEFAULT_SECRET } from '../config';
 import { generateRouterConfig, RouterConfigParams } from '../templates/routerTemplates';
 import { HANDSET_CATALOG, ROUTER_CATALOG, generateDefaultHandsetConfig } from '../templates/catalog';
 import { siteDefaultsForPbx, substituteTemplateVariables } from './hardwareProvision';
@@ -21,7 +21,8 @@ import { licenseState } from '../services/licenseGuard';
 import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, updatePbxSyncSchedule, generateStrongSipSecret, pushExtensionSecretToYeastar, bulkProvisionMissingYeastarSecrets } from '../services/pbxSyncService';
 import { encryptSecret, decryptSecret, isWebSha256Hash } from '../services/credentialCrypto';
 import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, RouterRow, DiscoveredDeviceRow, GdprRetentionPolicyRow, PhysicalHandsetRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
-import { getSocketStats } from '../services/socketService';
+import { getSocketStats, getActiveSoftphones } from '../services/socketService';
+import { runDatabaseBackup, listBackups, resolveBackupPath } from '../services/backupService';
 import { registerSseClient, getRecentDeviceLogs, getFilteredDeviceLogs, clearDeviceLogs, broadcastDeviceLog } from '../services/telemetryStream';
 import { 
   getFirmwareCatalogStatus, 
@@ -1047,7 +1048,7 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
   const rawRows = systemDb.prepare(`
     SELECT e.extension, e.sip_username, e.sip_password, e.display_name, e.email, e.is_active, e.created_at,
            e.last_registered_at, e.last_ip, e.user_agent, e.pbx_id,
-           e.caller_id, e.register_name, e.mobile, e.pbx_status, e.max_registrations, e.has_voicemail,
+           e.caller_id, e.register_name, e.mobile, e.pbx_status, e.max_registrations, e.has_voicemail, e.customer_name,
            COALESCE(p.name, 'Primary PBX Core') as pbx_name,
            COALESCE(p.host, 'pbx.chriskendall.media') as pbx_host,
            COALESCE(p.sip_port, 5060) as pbx_port,
@@ -2931,6 +2932,253 @@ router.get('/api/admin/address-books/:id/export-csv', adminAuth, requirePermissi
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}_contacts.csv"`);
   return res.send(lines.join('\r\n'));
+});
+
+// ==============================================================================
+// v2.0.0 MSP Operations: Customer Tagging, Safe CSV Import, Email PIN, Backups, Alerts & Softphone Fleet
+// ==============================================================================
+
+// 1. Inline MSP Customer Tagging on Extensions
+router.put('/api/admin/extensions/:ext/customer', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const ext = String(req.params.ext || '').trim();
+  const customerName = String(req.body?.customer_name ?? req.body?.customerName ?? '').trim().substring(0, 120);
+  if (!EXTENSION_RE.test(ext)) {
+    return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
+  }
+  const upd = systemDb.prepare('UPDATE extensions SET customer_name = ? WHERE extension = ?').run(customerName, ext);
+  if (upd.changes === 0) {
+    return res.status(404).json({ ok: false, error: `Extension ${ext} was not found.` });
+  }
+  logActivity('EXT_CUSTOMER_UPDATED', `Extension ${ext} assigned to customer "${customerName || 'Unassigned'}"`, req.ip);
+  return res.json({ ok: true, message: `Customer for Ext ${ext} updated.` });
+});
+
+// 2. Safe Read-Only Yeastar CSV / Pipe-Delimited Password Importer (AES-256-GCM at rest, ZERO PBX writes)
+router.post('/api/admin/extensions/import-csv', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const rawText = String(req.body?.csvText || req.body?.text || '').trim();
+  if (!rawText) {
+    return res.status(400).json({ ok: false, error: 'CSV or extension password list is required.' });
+  }
+
+  const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) {
+    return res.status(400).json({ ok: false, error: 'No rows found to import.' });
+  }
+
+  const parseCsvLine = (line: string): string[] => {
+    const out: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = !inQuotes;
+      } else if (ch === ',' && !inQuotes) {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
+
+  let extIdx = -1, nameIdx = -1, passIdx = -1, emailIdx = -1, custIdx = -1;
+  let startRow = 0;
+
+  // Detect header row (Yeastar Extensions Export CSV)
+  const firstCols = parseCsvLine(lines[0]).map(h => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  const hasHeader = firstCols.some(h => h.includes('extension') || h === 'number' || h.includes('registerpassword') || h.includes('password'));
+  if (hasHeader) {
+    startRow = 1;
+    extIdx = firstCols.findIndex(h => h === 'extension' || h === 'extensionnumber' || h === 'number' || h === 'ext' || h === 'callerid');
+    nameIdx = firstCols.findIndex(h => h === 'name' || h === 'displayname' || h === 'username' || h === 'fullname');
+    passIdx = firstCols.findIndex(h => h === 'registerpassword' || h === 'registrationpassword' || h === 'sippassword' || h === 'password' || h === 'secret');
+    emailIdx = firstCols.findIndex(h => h === 'email' || h === 'emailaddress' || h === 'useremail');
+    custIdx = firstCols.findIndex(h => h === 'customer' || h === 'customername' || h === 'company' || h === 'organization');
+  }
+
+  let updated = 0;
+  let created = 0;
+  let skipped = 0;
+
+  const getExtStmt = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?');
+  const updExtStmt = systemDb.prepare(`
+    UPDATE extensions
+    SET sip_password = CASE WHEN ? != '' THEN ? ELSE sip_password END,
+        display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+        email = CASE WHEN ? != '' THEN ? ELSE email END,
+        customer_name = CASE WHEN ? != '' THEN ? ELSE customer_name END
+    WHERE extension = ?
+  `);
+  const insExtStmt = systemDb.prepare(`
+    INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, customer_name, pbx_id)
+    VALUES (?, ?, ?, ?, ?, ?, 'default')
+  `);
+
+  systemDb.transaction(() => {
+    for (let i = startRow; i < lines.length; i++) {
+      const line = lines[i];
+      let ext = '', name = '', pass = '', email = '', customer = '';
+
+      if (!hasHeader && line.includes('|')) {
+        // Pipe-delimited format: 500 | Display Name | Secret [| Email | Customer]
+        const parts = line.split('|').map(p => p.trim());
+        ext = parts[0] || '';
+        name = parts[1] || '';
+        pass = parts[2] || '';
+        email = parts[3] || '';
+        customer = parts[4] || '';
+      } else {
+        const cols = parseCsvLine(line);
+        ext = (extIdx >= 0 ? cols[extIdx] : cols[0]) || '';
+        name = (nameIdx >= 0 ? cols[nameIdx] : cols[1]) || '';
+        pass = (passIdx >= 0 ? cols[passIdx] : cols[2]) || '';
+        email = (emailIdx >= 0 ? cols[emailIdx] : (hasHeader ? '' : cols[3])) || '';
+        customer = (custIdx >= 0 ? cols[custIdx] : (hasHeader ? '' : cols[4])) || '';
+      }
+
+      ext = ext.trim();
+      pass = pass.trim();
+      if (!EXTENSION_RE.test(ext)) {
+        skipped++;
+        continue;
+      }
+      if (isWebSha256Hash(pass)) {
+        pass = '';
+      }
+      const encPass = pass ? encryptSecret(pass) : '';
+      const existing = getExtStmt.get(ext);
+      if (existing) {
+        updExtStmt.run(encPass, encPass, name, name, email, email, customer, customer, ext);
+        updated++;
+      } else {
+        insExtStmt.run(ext, ext, encPass, name || `Extension ${ext}`, email, customer);
+        created++;
+      }
+    }
+  })();
+
+  logActivity('CSV_IMPORT', `Imported extension secrets from CSV (read-only to PBX): ${updated} updated, ${created} created, ${skipped} skipped.`, req.ip);
+  broadcastDeviceLog('SYSTEM', 'SUCCESS', `[CSV Import] Imported & AES-256-GCM encrypted ${updated + created} extension(s) (${updated} updated, ${created} created; PBX untouched).`, { ipAddress: req.ip });
+
+  return res.json({
+    ok: true,
+    updated,
+    created,
+    skipped,
+    message: `Imported ${updated + created} extension(s) encrypted at rest (${updated} updated, ${created} created${skipped ? `, ${skipped} skipped` : ''}). PBX was not modified.`
+  });
+});
+
+// 3. One-Click Email Setup PIN directly from Extensions Row
+router.post('/api/admin/extensions/:ext/email-pin', adminAuth, requirePermission('manage_extensions'), async (req: Request, res: Response) => {
+  const cleanExt = String(req.params.ext || '').trim();
+  if (!EXTENSION_RE.test(cleanExt)) {
+    return res.status(400).json({ ok: false, error: 'Invalid extension number.' });
+  }
+  const ext = systemDb.prepare('SELECT extension, display_name, email, sip_password FROM extensions WHERE extension = ?').get(cleanExt) as (ExtensionRow & { email?: string }) | undefined;
+  if (!ext) return res.status(404).json({ ok: false, error: `Extension ${cleanExt} not found.` });
+
+  const targetEmail = String(req.body?.email || ext.email || '').trim();
+  if (!targetEmail || !targetEmail.includes('@')) {
+    return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no registered email address. Click the email field to add one first.` });
+  }
+
+  const plainPass = decryptSecret(ext.sip_password || '').trim();
+  if (!plainPass || plainPass === 'ExtPassword123!' || isWebSha256Hash(plainPass)) {
+    return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no valid SIP secret stored yet.` });
+  }
+
+  // Reuse active unclaimed PIN or issue a fresh 72h 8-digit PIN
+  let pinRow = systemDb.prepare("SELECT code, expires_at FROM softphone_pins WHERE extension = ? AND claimed = 0 AND (expires_at IS NULL OR datetime(expires_at) > datetime('now')) LIMIT 1").get(cleanExt) as { code: string; expires_at?: string } | undefined;
+  if (!pinRow) {
+    const newPin = crypto.randomInt(10000000, 100000000).toString();
+    const expiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
+    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
+    systemDb.prepare('INSERT INTO softphone_pins (code, extension, expires_at) VALUES (?, ?, ?)').run(newPin, cleanExt, expiresAt);
+    pinRow = { code: newPin, expires_at: expiresAt };
+  }
+
+  const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+  const brand = cfg?.brand_name || 'MSuite SIP';
+  const smtpCfg: SmtpConfig = {
+    host: cfg?.smtp_host || '',
+    port: cfg?.smtp_port || 587,
+    secure: cfg?.smtp_secure === 1,
+    user: cfg?.smtp_user || '',
+    pass: decryptSecret(cfg?.smtp_pass || ''),
+    from: cfg?.smtp_from || `${brand} <no-reply@${SERVER_DOMAIN}>`
+  };
+
+  const formattedPin = `${pinRow.code.slice(0, 4)} ${pinRow.code.slice(4)}`;
+  const emailRes = await sendEmail(smtpCfg, {
+    to: targetEmail,
+    subject: `${brand} Provisioning Code for Extension ${cleanExt}`,
+    text: `Hello ${ext.display_name || cleanExt},\n\nYour 8-digit ${brand} provisioning code is: ${formattedPin}\n\nOpen ${brand}, enter this code, and click Activate.\n`,
+    html: `<div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;">
+      <h2 style="color:#1e293b;margin-top:0;">${brand} Quick Setup</h2>
+      <p>Hello <strong>${ext.display_name || `Extension ${cleanExt}`}</strong>,</p>
+      <p>Enter this 8-digit activation code in <strong>${brand}</strong> to automatically configure Extension <strong>${cleanExt}</strong>:</p>
+      <div style="font-size:28px;font-weight:700;letter-spacing:4px;text-align:center;padding:16px;background:#f0f9ff;color:#0369a1;border-radius:8px;margin:18px 0;">${formattedPin}</div>
+      <p style="font-size:12px;color:#64748b;">This single-use code expires in 72 hours.</p>
+    </div>`
+  });
+
+  if (!emailRes.success) {
+    return res.status(502).json({ ok: false, error: emailRes.message || 'SMTP delivery failed. Check Global System Settings -> Outbound SMTP.' });
+  }
+
+  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Email PIN] Dispatched 8-digit PIN for Ext ${cleanExt} to ${targetEmail}`, { deviceIdentifier: `Ext ${cleanExt}`, ipAddress: req.ip });
+  return res.json({ ok: true, code: pinRow.code, message: `Provisioning PIN ${pinRow.code} emailed to ${targetEmail}.` });
+});
+
+// 4. Automated WAL-Safe SQLite Backups
+router.get('/api/admin/backups', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
+  return res.json({ ok: true, backups: listBackups() });
+});
+
+router.post('/api/admin/backups/run', adminAuth, requirePermission('manage_pbx'), async (req: Request, res: Response) => {
+  const result = await runDatabaseBackup('manual-admin');
+  return res.status(result.ok ? 200 : 500).json({ ...result, backups: listBackups() });
+});
+
+router.get('/api/admin/backups/:filename/download', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
+  const resolved = resolveBackupPath(String(req.params.filename || ''));
+  if (!resolved) {
+    return res.status(404).json({ ok: false, error: 'Backup file not found.' });
+  }
+  return res.download(resolved, path.basename(resolved));
+});
+
+// 5. Offline Extension Alerting Configuration
+router.get('/api/admin/alerts/config', adminAuth, (req: Request, res: Response) => {
+  const cfg = systemDb.prepare('SELECT alert_offline_enabled, alert_webhook_url, alert_email FROM server_config WHERE id = 1').get() as Record<string, any> | undefined;
+  return res.json({
+    ok: true,
+    alertOfflineEnabled: Boolean(cfg?.alert_offline_enabled),
+    alertWebhookUrl: cfg?.alert_webhook_url || '',
+    alertEmail: cfg?.alert_email || ''
+  });
+});
+
+router.post('/api/admin/alerts/config', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
+  const enabled = req.body?.alertOfflineEnabled ? 1 : 0;
+  const webhookUrl = String(req.body?.alertWebhookUrl || '').trim();
+  const alertEmail = String(req.body?.alertEmail || '').trim();
+  if (webhookUrl && !/^https?:\/\//i.test(webhookUrl)) {
+    return res.status(400).json({ ok: false, error: 'Webhook URL must start with http:// or https://' });
+  }
+  systemDb.prepare('UPDATE server_config SET alert_offline_enabled = ?, alert_webhook_url = ?, alert_email = ? WHERE id = 1').run(enabled, webhookUrl, alertEmail);
+  logActivity('ALERTS_UPDATED', `Offline extension alerting ${enabled ? 'enabled' : 'disabled'}`, req.ip);
+  return res.json({ ok: true, message: 'Offline alerting configuration saved.' });
+});
+
+// 6. Live Connected Softphone Fleet Telemetry
+router.get('/api/admin/softphones/active', adminAuth, (req: Request, res: Response) => {
+  return res.json({ ok: true, clients: getActiveSoftphones(), stats: getSocketStats(), version: APP_VERSION, isDefaultSecret: IS_DEFAULT_SECRET });
 });
 
 export default router;

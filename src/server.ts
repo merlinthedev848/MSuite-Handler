@@ -3,10 +3,11 @@ import path from 'path';
 import fs from 'fs';
 import express from 'express';
 import cors from 'cors';
-import { PORT, SERVER_DOMAIN } from './config';
+import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, IS_DEFAULT_SECRET } from './config';
 import { initializeSocketService } from './services/socketService';
 import { startRetentionScheduler } from './services/retentionService';
 import { licenseGateMiddleware, startLicenseGuardDaemon } from './services/licenseGuard';
+import { startBackupScheduler } from './services/backupService';
 
 import softphoneProvisionRouter from './routes/softphoneProvision';
 import hardwareProvisionRouter from './routes/hardwareProvision';
@@ -29,7 +30,7 @@ const server = http.createServer(app);
 app.set('trust proxy', 1);
 
 // 1. Core Middleware
-app.use(cors({ origin: '*' }));
+app.use(cors({ origin: ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : '*' }));
 app.use(express.text({ type: ['text/*', 'application/xml', 'text/xml', 'application/soap+xml'] }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -38,7 +39,8 @@ app.use(express.urlencoded({ extended: true }));
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
-    service: 'ckm-handler',
+    service: 'msuite-handler',
+    version: APP_VERSION,
     domain: SERVER_DOMAIN,
     timestamp: new Date().toISOString()
   });
@@ -131,11 +133,16 @@ app.use((err: Error & { status?: number }, req: express.Request, res: express.Re
 // 6. Initialize Real-Time Socket.IO Server
 initializeSocketService(server);
 
-// 7. Start Automated GDPR Retention Scheduler & 24h License Guard Daemon
+// 7. Start Automated GDPR Retention Scheduler, Daily WAL Backups & 24h License Guard Daemon
 startRetentionScheduler();
+startBackupScheduler();
 startLicenseGuardDaemon();
 reconcileFirmwareStorage();
 startPbxSyncDaemon();
+
+if (IS_DEFAULT_SECRET) {
+  console.warn('[SECURITY WARNING] Running with default APP_SECRET_KEY. Set DATA_ENCRYPTION_KEY or a unique APP_SECRET_KEY in .env for production hardening.');
+}
 
 // 8. Start Server Listener
 server.listen(PORT, () => {
