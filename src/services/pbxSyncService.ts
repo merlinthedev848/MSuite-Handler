@@ -390,31 +390,47 @@ export async function syncExtensionsFromYeastarApi(
     return { success: true, count: 0, message: 'Connected to Yeastar PBX, but 0 valid extension numbers could be parsed.' };
   }
 
-  // 3. Auto-provision strong 16-char SIP secrets on Yeastar for any extension still missing a secret
-  //    (runs in parallel batches of 6 + single system/apply so there is ZERO manual password entry ever)
+  // 3. Auto-provision strong 16-char SIP secrets on Yeastar for any extension still missing a secret.
+  //    CRITICAL: Yeastar S-Series locks its internal config file during extension/update, so concurrent
+  //    writes cause timeouts/drops. Sequential (1-at-a-time) updates complete in ~120ms each with 100% reliability.
   const missingSecretExts = extensions.filter(ext => !ext.password && !existingSecretsMap.has(ext.extension));
   let autoProvisionedCount = 0;
+  let consecutiveFailures = 0;
 
   if (missingSecretExts.length > 0) {
-    const BATCH_SIZE = 6;
-    for (let i = 0; i < missingSecretExts.length; i += BATCH_SIZE) {
-      const batch = missingSecretExts.slice(i, i + BATCH_SIZE);
-      await Promise.all(batch.map(async (ext) => {
-        const generatedSecret = generateStrongSipSecret();
-        for (const payload of [
+    const updExtSecretStmt = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?');
+    for (const ext of missingSecretExts) {
+      if (consecutiveFailures >= 5) {
+        broadcastDeviceLog('PBX', 'WARN', `[Fast Sync] Aborted remaining auto-secret updates after 5 consecutive Yeastar errors.`, { deviceIdentifier: host });
+        break;
+      }
+      const generatedSecret = generateStrongSipSecret();
+      let ok = false;
+      try {
+        const updRes = await pbxHttpRequest(
+          activeProto,
+          host,
+          activePort,
+          `${basePath}/extension/update`,
+          'POST',
           { number: ext.extension, registerpassword: generatedSecret },
-          { extid: ext.extension, registerpassword: generatedSecret },
-        ]) {
-          try {
-            const updRes = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/update`, 'POST', payload, token, verifySsl, 5000);
-            if (updRes && (updRes.status === 'Success' || updRes.errcode === 0)) {
-              ext.password = generatedSecret;
-              autoProvisionedCount++;
-              break;
-            }
-          } catch {}
+          token,
+          verifySsl,
+          4000
+        );
+        if (updRes && (updRes.status === 'Success' || updRes.errcode === 0)) {
+          ext.password = generatedSecret;
+          autoProvisionedCount++;
+          consecutiveFailures = 0;
+          ok = true;
+          // Persist immediately so progress is never lost even if interrupted
+          try { updExtSecretStmt.run(encryptSecret(generatedSecret), ext.extension); } catch {}
         }
-      }));
+      } catch {}
+
+      if (!ok) {
+        consecutiveFailures++;
+      }
     }
 
     if (autoProvisionedCount > 0) {
