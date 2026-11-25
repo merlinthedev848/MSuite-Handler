@@ -1223,47 +1223,11 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
   let secretAutoProvisioned = false;
 
   if (isMissingOrInvalidSecret) {
-    // Attempt automatic Yeastar API SIP secret provisioning so the admin never has to enter passwords manually
-    const pbxId = owned.pbx_id || 'default';
-    const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(pbxId) as PbxInstanceRow | undefined;
-    const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
-
-    const pbxType = (inst?.pbx_type || cfg?.pbx_type || 'yeastar_api') as PbxSyncConfig['type'];
-    const apiHost = (inst?.api_host || inst?.host || cfg?.api_host || cfg?.pbx_server || '').trim();
-    const apiPort = Number(inst?.api_port || cfg?.api_port || 8260);
-    const apiUser = (inst?.api_user || cfg?.api_user || '').trim();
-    const apiSecret = decryptSecret(inst?.api_secret || cfg?.api_secret || '').trim();
-    const apiProtocol = ((inst?.api_protocol || cfg?.api_protocol || (apiPort === 8088 ? 'http' : 'https')) as 'http' | 'https');
-    const apiPath = (inst?.api_path || cfg?.api_path || 'api/v2.0.0').trim();
-    const verifySsl = Boolean(inst?.verify_ssl ?? cfg?.verify_ssl ?? 0);
-
-    if (pbxType === 'yeastar_api' && apiHost && apiUser && apiSecret) {
-      const generatedSecret = generateStrongSipSecret();
-      const pushRes = await pushExtensionSecretToYeastar(
-        { pbxId, type: 'yeastar_api', host: apiHost, port: apiPort, username: apiUser, secret: apiSecret, protocol: apiProtocol, apiPath, verifySsl },
-        cleanExt,
-        generatedSecret
-      );
-      if (pushRes.ok) {
-        systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(encryptSecret(generatedSecret), cleanExt);
-        extPass = generatedSecret;
-        secretAutoProvisioned = true;
-        broadcastDeviceLog('PBX', 'SUCCESS', `[Auto-Secret] Provisioned fresh SIP secret on Yeastar PBX for Ext ${cleanExt}`, {
-          deviceIdentifier: `Ext ${cleanExt}`,
-          ipAddress: req.ip
-        });
-      } else {
-        return res.status(400).json({
-          ok: false,
-          error: `Extension ${cleanExt} has no SIP secret stored (Yeastar API hides existing passwords as SHA-256 hashes), and automatic Yeastar secret push failed: ${pushRes.error}. Please check your Yeastar API credentials or set the extension password manually.`
-        });
-      }
-    } else {
-      return res.status(400).json({
-        ok: false,
-        error: `Extension ${cleanExt} does not have a SIP registration secret set. Configure Yeastar API credentials to auto-provision secrets, or click "Password" to set it manually.`
-      });
-    }
+    // NEVER silently rotate/overwrite passwords on a live PBX — that disconnects existing physical deskphones!
+    return res.status(400).json({
+      ok: false,
+      error: `Extension ${cleanExt} has no SIP secret stored in CKM Handler. To avoid disconnecting existing phones, CKM Handler will NOT modify passwords on the PBX automatically. Please set the extension's existing SIP password (or sync via read-only AMI port 5038).`
+    });
   }
 
   const hours = parseExpiryHours(expiryHours);

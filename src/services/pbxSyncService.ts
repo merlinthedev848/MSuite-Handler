@@ -390,57 +390,8 @@ export async function syncExtensionsFromYeastarApi(
     return { success: true, count: 0, message: 'Connected to Yeastar PBX, but 0 valid extension numbers could be parsed.' };
   }
 
-  // 3. Auto-provision strong 16-char SIP secrets on Yeastar for any extension still missing a secret.
-  //    CRITICAL: Yeastar S-Series locks its internal config file during extension/update, so concurrent
-  //    writes cause timeouts/drops. Sequential (1-at-a-time) updates complete in ~120ms each with 100% reliability.
-  const missingSecretExts = extensions.filter(ext => !ext.password && !existingSecretsMap.has(ext.extension));
-  let autoProvisionedCount = 0;
-  let consecutiveFailures = 0;
-
-  if (missingSecretExts.length > 0) {
-    const updExtSecretStmt = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?');
-    for (const ext of missingSecretExts) {
-      if (consecutiveFailures >= 5) {
-        broadcastDeviceLog('PBX', 'WARN', `[Fast Sync] Aborted remaining auto-secret updates after 5 consecutive Yeastar errors.`, { deviceIdentifier: host });
-        break;
-      }
-      const generatedSecret = generateStrongSipSecret();
-      let ok = false;
-      try {
-        const updRes = await pbxHttpRequest(
-          activeProto,
-          host,
-          activePort,
-          `${basePath}/extension/update`,
-          'POST',
-          { number: ext.extension, registerpassword: generatedSecret },
-          token,
-          verifySsl,
-          4000
-        );
-        if (updRes && (updRes.status === 'Success' || updRes.errcode === 0)) {
-          ext.password = generatedSecret;
-          autoProvisionedCount++;
-          consecutiveFailures = 0;
-          ok = true;
-          // Persist immediately so progress is never lost even if interrupted
-          try { updExtSecretStmt.run(encryptSecret(generatedSecret), ext.extension); } catch {}
-        }
-      } catch {}
-
-      if (!ok) {
-        consecutiveFailures++;
-      }
-    }
-
-    if (autoProvisionedCount > 0) {
-      try {
-        await pbxHttpRequest(activeProto, host, activePort, `${basePath}/system/apply`, 'POST', {}, token, verifySsl, 6000);
-      } catch {}
-    }
-  }
-
-  // 4. Insert or update all extensions in system.db with AES-256-GCM encrypted secrets
+  // 3. STRICT READ-ONLY SYNC: Never modify or rotate extension passwords on the live PBX during sync.
+  //    Insert or update extension metadata in system.db while preserving any existing encrypted secrets.
   const pbxId = config.pbxId || 'default';
   const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
     const stmt = systemDb.prepare(`
@@ -492,13 +443,11 @@ export async function syncExtensionsFromYeastarApi(
 
   const elapsedSec = ((Date.now() - syncStartedAt) / 1000).toFixed(2);
   const totalWithSecrets = extensions.filter(ext => Boolean(ext.password || existingSecretsMap.has(ext.extension))).length;
-  const summaryMsg = autoProvisionedCount > 0
-    ? `Synced ${extensions.length} extension(s) in ${elapsedSec}s (${autoProvisionedCount} new AES-256-GCM secret(s) auto-provisioned on Yeastar; ${totalWithSecrets}/${extensions.length} ready).`
-    : `Synced ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored).`;
+  const summaryMsg = `Read-only sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; PBX passwords untouched).`;
 
   broadcastDeviceLog('PBX', 'SUCCESS', `[Fast Sync] ${summaryMsg}`, {
     deviceIdentifier: host,
-    metadata: { count: extensions.length, autoProvisionedCount, totalWithSecrets, elapsedSec }
+    metadata: { count: extensions.length, totalWithSecrets, elapsedSec }
   });
 
   return {
