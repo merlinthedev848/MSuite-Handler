@@ -5893,3 +5893,28 @@ select option,
 #extTableBody .ext-secret-cell {
   white-space: nowrap;
 }
+
+.sortable-th {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.sortable-th:hover {
+  color: #0f172a;
+  background-color: #f1f5f9;
+}
+
+.sortable-th .sort-indicator {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 10px;
+  color: #94a3b8;
+  vertical-align: middle;
+}
+
+.sortable-th.sort-asc .sort-indicator,
+.sortable-th.sort-desc .sort-indicator {
+  color: #2563eb;
+}

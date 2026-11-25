@@ -1451,18 +1451,80 @@
     renderExtensionsTable(extFilteredList.length ? extFilteredList : cachedExtensions);
   });
 
+  let extSortKey = 'extension';
+  let extSortDir = 'asc';
+
+  function updateExtSortIndicators() {
+    document.querySelectorAll('#extDataTable thead th.sortable-th').forEach(th => {
+      const key = th.getAttribute('data-sort');
+      const ind = th.querySelector('.sort-indicator');
+      th.classList.remove('sort-asc', 'sort-desc');
+      if (key === extSortKey) {
+        th.classList.add(extSortDir === 'asc' ? 'sort-asc' : 'sort-desc');
+        if (ind) ind.textContent = extSortDir === 'asc' ? '▲' : '▼';
+      } else {
+        if (ind) ind.textContent = '⇅';
+      }
+    });
+  }
+
+  function sortExtensionsArray(list) {
+    const dir = extSortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      if (extSortKey === 'extension') {
+        const na = parseInt(a.extension, 10);
+        const nb = parseInt(b.extension, 10);
+        cmp = (!isNaN(na) && !isNaN(nb)) ? (na - nb) : String(a.extension || '').localeCompare(String(b.extension || ''), undefined, { numeric: true });
+      } else if (extSortKey === 'bound_handsets') {
+        cmp = (Number(a.bound_handsets) || 0) - (Number(b.bound_handsets) || 0);
+      } else if (extSortKey === 'sip_password') {
+        const rank = (e) => e.has_web_hash ? 0 : ((e.password_missing || !e.sip_password) ? 1 : 2);
+        cmp = rank(a) - rank(b);
+      } else if (extSortKey === 'status') {
+        const sa = `${a.is_active ? '1' : '0'}:${String(a.pbx_status || '').toLowerCase()}`;
+        const sb = `${b.is_active ? '1' : '0'}:${String(b.pbx_status || '').toLowerCase()}`;
+        cmp = sa.localeCompare(sb);
+      } else {
+        const va = String(a[extSortKey] || '').trim().toLowerCase();
+        const vb = String(b[extSortKey] || '').trim().toLowerCase();
+        if (!va && vb) return 1;
+        if (va && !vb) return -1;
+        cmp = va.localeCompare(vb, undefined, { numeric: true });
+      }
+      if (cmp !== 0) return cmp * dir;
+      // Tie-breaker: numeric extension ascending
+      return (parseInt(a.extension, 10) || 0) - (parseInt(b.extension, 10) || 0);
+    });
+  }
+
+  window.sortExtensionsBy = function(key) {
+    if (extSortKey === key) {
+      extSortDir = extSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      extSortKey = key;
+      extSortDir = 'asc';
+    }
+    extCurrentPage = 1;
+    updateExtSortIndicators();
+    renderExtensionsTable(extFilteredList.length ? extFilteredList : cachedExtensions);
+  };
+
   function renderExtensionsTable(list) {
     const tbody = document.getElementById('extTableBody');
     const footer = document.getElementById('extPagination');
     if (!tbody) return;
 
+    updateExtSortIndicators();
+
     if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="text-center">No extensions match your search.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="10" class="text-center">No extensions match your search.</td></tr>';
       if (footer) footer.style.display = 'none';
       return;
     }
 
-    const total = list.length;
+    const sortedList = sortExtensionsArray(list);
+    const total = sortedList.length;
     const numericSize = extPageSize === 'all' ? total : parseInt(extPageSize, 10);
     const totalPages = Math.ceil(total / numericSize);
     if (extCurrentPage > totalPages) extCurrentPage = totalPages;
@@ -1470,7 +1532,7 @@
 
     const startIdx = (extCurrentPage - 1) * numericSize;
     const endIdx = Math.min(startIdx + numericSize, total);
-    const pageItems = list.slice(startIdx, endIdx);
+    const pageItems = sortedList.slice(startIdx, endIdx);
 
     const canManage = hasPerm('manage_extensions');
     tbody.innerHTML = pageItems.map(ext => `

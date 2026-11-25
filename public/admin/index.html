@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=1.8.3">
+  <link rel="stylesheet" href="style.css?v=1.8.4">
   <script>
     // Immediately populate live host domain across endpoints on DOM ready
     document.addEventListener('DOMContentLoaded', () => {
@@ -75,7 +75,7 @@
           <span class="status-dot" id="sidebarHealthDot"></span>
           <span id="sidebarHealthText">PBX: not probed</span>
         </div>
-        <span class="muted" style="font-size: 11px;">v1.8.3</span>
+        <span class="muted" style="font-size: 11px;">v1.8.4</span>
       </div>
     </aside>
 
@@ -437,18 +437,18 @@
         </div>
 
         <div class="table-card">
-          <table class="data-table">
+          <table class="data-table" id="extDataTable">
             <thead>
               <tr>
-                <th>Ext</th>
-                <th>Display Name</th>
-                <th>PBX Core</th>
-                <th>Registered Email</th>
-                <th>SIP Username</th>
-                <th>SIP Password</th>
-                <th>Active PIN</th>
-                <th>Bound Handsets</th>
-                <th>Status</th>
+                <th class="sortable-th sort-asc" data-sort="extension" onclick="window.sortExtensionsBy('extension')">Ext <span class="sort-indicator">▲</span></th>
+                <th class="sortable-th" data-sort="display_name" onclick="window.sortExtensionsBy('display_name')">Display Name <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="pbx_name" onclick="window.sortExtensionsBy('pbx_name')">PBX Core <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="email" onclick="window.sortExtensionsBy('email')">Registered Email <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="sip_username" onclick="window.sortExtensionsBy('sip_username')">SIP Username <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="sip_password" onclick="window.sortExtensionsBy('sip_password')">SIP Password <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="active_pin" onclick="window.sortExtensionsBy('active_pin')">Active PIN <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="bound_handsets" onclick="window.sortExtensionsBy('bound_handsets')">Bound Handsets <span class="sort-indicator">⇅</span></th>
+                <th class="sortable-th" data-sort="status" onclick="window.sortExtensionsBy('status')">Status <span class="sort-indicator">⇅</span></th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -2482,6 +2482,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=1.8.3"></script>
+  <script src="app.js?v=1.8.4"></script>
 </body>
 </html>
