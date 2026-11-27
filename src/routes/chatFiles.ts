@@ -10,11 +10,12 @@ import { broadcastDeviceLog } from '../services/telemetryStream';
 
 const router = Router();
 
-// Block dangerous executable extensions from VoIP media vault
+// Block dangerous executable and active-markup extensions from VoIP media vault
 const BLOCKED_EXTENSIONS = new Set([
   '.exe', '.bat', '.cmd', '.sh', '.php', '.phtml', '.dll', '.so', '.vbs', '.com',
   '.ps1', '.psm1', '.js', '.mjs', '.cjs', '.jar', '.scr', '.msi', '.msp', '.reg',
-  '.hta', '.cpl', '.wsf', '.wsh', '.inf', '.py', '.rb'
+  '.hta', '.cpl', '.wsf', '.wsh', '.inf', '.py', '.rb',
+  '.svg', '.svgz', '.html', '.htm', '.xhtml', '.xml', '.mhtml', '.swf'
 ]);
 
 // Configure Multer for encrypted / obfuscated vault storage
@@ -89,20 +90,33 @@ router.get('/files/:fileId', (req: Request, res: Response) => {
     WHERE file_id = ?
   `).get(fileId) as MediaVaultFileRow | undefined;
 
-  if (!record || !fs.existsSync(record.stored_path)) {
+  if (!record) {
     return res.status(404).json({ success: false, error: 'File not found or has expired.' });
   }
 
-  res.setHeader('Content-Type', record.mime_type);
+  const resolvedUploadsRoot = path.resolve(UPLOADS_DIR);
+  const resolvedStoredPath = path.resolve(record.stored_path);
+  if (!resolvedStoredPath.startsWith(resolvedUploadsRoot + path.sep) || !fs.existsSync(resolvedStoredPath)) {
+    return res.status(404).json({ success: false, error: 'File not found or has expired.' });
+  }
+
+  const rawMime = String(record.mime_type || 'application/octet-stream').toLowerCase();
+  const isUnsafeActiveMime = /(html|xml|svg|javascript|ecmascript)/i.test(rawMime);
+  const safeContentType = isUnsafeActiveMime ? 'application/octet-stream' : rawMime;
+  const disposition = isUnsafeActiveMime ? 'attachment' : 'inline';
+
+  res.setHeader('Content-Type', safeContentType);
   res.setHeader('Content-Length', record.file_size);
-  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(record.original_name)}"`);
+  res.setHeader('Content-Disposition', `${disposition}; filename="${encodeURIComponent(record.original_name)}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
   res.setHeader('Cache-Control', 'private, no-store');
 
   broadcastDeviceLog('MESSAGING', 'INFO', `Vault media file downloaded: ${record.original_name} (${(record.file_size / 1024).toFixed(1)} KB)`, {
     ipAddress: req.ip
   });
 
-  const stream = fs.createReadStream(record.stored_path);
+  const stream = fs.createReadStream(resolvedStoredPath);
   stream.on('error', (err) => {
     if (!res.headersSent) {
       res.status(500).json({ success: false, error: 'Failed to read media file.' });

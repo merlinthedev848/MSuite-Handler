@@ -1,10 +1,41 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { Server as HttpServer } from 'http';
+import crypto from 'crypto';
 import { APP_SECRET_KEY } from '../config';
+import systemDb from '../database/systemDb';
 import { VaultStore } from '../database/vaultDb';
 import { broadcastDeviceLog } from './telemetryStream';
 
 let activeIo: SocketIOServer | null = null;
+
+function timingSafeMatch(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+function isAuthorizedSocketToken(tokenRaw: unknown): boolean {
+  const token = typeof tokenRaw === 'string' ? tokenRaw.trim() : '';
+  if (!token) return false;
+  if (timingSafeMatch(token, APP_SECRET_KEY)) return true;
+
+  try {
+    const cfg = systemDb.prepare('SELECT api_key FROM server_config WHERE id = 1').get() as { api_key?: string | null } | undefined;
+    if (cfg?.api_key && timingSafeMatch(token, cfg.api_key)) return true;
+
+    const session = systemDb.prepare(`
+      SELECT s.token FROM admin_sessions s
+      JOIN admin_users u ON s.user_id = u.id
+      WHERE s.token = ? AND datetime(s.expires_at) > datetime('now') AND u.is_active = 1
+      LIMIT 1
+    `).get(token);
+    if (session) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
 
 export function getSocketStats() {
   return {
@@ -26,14 +57,16 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
 
   activeIo = io;
 
-  // Authentication Middleware
+  // Authentication Middleware (fail closed)
   io.use((socket: Socket, next) => {
-    const token = socket.handshake.auth?.token || socket.handshake.query?.token;
-    if (token && token === APP_SECRET_KEY) {
+    const headerAuth = typeof socket.handshake.headers.authorization === 'string'
+      ? socket.handshake.headers.authorization.replace(/^Bearer\s+/i, '').trim()
+      : '';
+    const token = socket.handshake.auth?.token || socket.handshake.query?.token || socket.handshake.headers['x-api-key'] || headerAuth;
+    if (isAuthorizedSocketToken(token)) {
       return next();
     }
-    // Allow connecting if secret matches or if internal
-    return next();
+    return next(new Error('Unauthorized: Valid API token or session required'));
   });
 
   io.on('connection', (socket: Socket) => {

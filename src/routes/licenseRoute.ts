@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow } from '../types/models';
 import { broadcastDeviceLog } from '../services/telemetryStream';
@@ -52,12 +53,15 @@ const handleLicenseCheck = (req: Request, res: Response) => {
     });
   }
 
-  // 1. Managed & Local developer bypass, or matching system configured license key
-  const isManaged = !key || key.startsWith('MANAGED-') || key.startsWith('DEV-') || key.startsWith('LOCAL-') || key.startsWith('TEST-');
-  const matchesServerConfig = config.license_key && key.toLowerCase() === config.license_key.trim().toLowerCase();
-  const isValidFormat = key.length >= 10 && /^[A-Z0-9-]+$/i.test(key);
+  // 1. Managed & Local developer bypass, or constant-time match against system configured license key
+  const isManaged = !key || key.startsWith('MANAGED-') || key.startsWith('DEV-') || key.startsWith('LOCAL-');
+  const configuredKey = (config.license_key || '').trim();
+  let matchesServerConfig = false;
+  if (configuredKey && key.length === configuredKey.length) {
+    matchesServerConfig = crypto.timingSafeEqual(Buffer.from(key, 'utf8'), Buffer.from(configuredKey, 'utf8'));
+  }
 
-  const isAccepted = isManaged || matchesServerConfig || isValidFormat;
+  const isAccepted = isManaged || matchesServerConfig;
 
   if (!isAccepted) {
     broadcastDeviceLog('SECURITY', 'WARN', `Invalid license key format or key rejected from ${clientIp}: ${key}`, { ipAddress: clientIp });

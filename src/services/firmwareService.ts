@@ -5,6 +5,7 @@ import http from 'http';
 import https from 'https';
 import { URL } from 'url';
 import { FIRMWARE_DIR } from '../config';
+import { assertSafeDownloadUrl } from './urlSafety';
 import systemDb, { logActivity } from '../database/systemDb';
 import { broadcastDeviceLog } from './telemetryStream';
 import { FirmwareBinaryRow } from '../types/models';
@@ -256,7 +257,12 @@ function fetchBinaryStream(
       return reject(new Error('Too many HTTP redirects following vendor download URL.'));
     }
 
-    const parsedUrl = new URL(targetUrl);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = assertSafeDownloadUrl(targetUrl);
+    } catch (err) {
+      return reject(err instanceof Error ? err : new Error('Blocked unsafe download URL.'));
+    }
     const client = parsedUrl.protocol === 'https:' ? https : http;
 
     const req = client.get(targetUrl, {

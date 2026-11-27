@@ -87,7 +87,7 @@ const handleUpdateManifest = (req: express.Request, res: express.Response) => {
       return res.sendFile(p);
     }
   }
-  res.redirect(302, 'http://updates.chriskendall.media/merlin-sip/latest.json');
+  res.redirect(302, 'https://updates.chriskendall.media/merlin-sip/latest.json');
 };
 
 app.get(['/updates/merlin-sip/latest.json', '/updates/merlin-sip/update.json', '/api/updates/latest.json'], handleUpdateManifest);

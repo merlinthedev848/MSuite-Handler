@@ -56,13 +56,18 @@ function normalizeMac(value: unknown): string | null {
   return /^[0-9a-f]{12}$/.test(clean) ? clean : null;
 }
 
-// Configure Logo Upload Storage
+// Configure Logo Upload Storage (restrict strictly to safe raster/icon images to avoid SVG/HTML XSS)
+const ALLOWED_LOGO_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.ico', '.gif']);
+
 const logoStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, UPLOADS_DIR);
   },
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase() || '.png';
+    if (!ALLOWED_LOGO_EXTS.has(ext)) {
+      return cb(new Error('Unsupported logo file extension. Use PNG, JPG, WEBP, GIF, or ICO.'), '');
+    }
     const id = `logo_${Date.now()}`;
     cb(null, `${id}${ext}`);
   }
@@ -859,7 +864,7 @@ router.get('/api/admin/telemetry/service/:category', adminAuth, (req: Request, r
   return res.json({ ok: true, category, count: logs.length, logs });
 });
 
-router.post('/api/admin/shell/clear', adminAuth, (req: Request, res: Response) => {
+router.post('/api/admin/shell/clear', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
   clearDeviceLogs();
   return res.json({ ok: true, message: 'Shell connectivity log buffer cleared.' });
 });
@@ -1032,7 +1037,7 @@ router.get('/api/admin/overview', adminAuth, (req: Request, res: Response) => {
 });
 
 // Purge dummy/test data from communications vault
-router.post('/api/admin/vault/purge', adminAuth, (req: Request, res: Response) => {
+router.post('/api/admin/vault/purge', adminAuth, requirePermission('manage_gdpr'), (req: Request, res: Response) => {
   vaultDb.exec('DELETE FROM messages; DELETE FROM media_vault_files;');
   logActivity('VAULT_PURGE', 'All messages and media files were purged by administrator.', req.ip);
   return res.json({ ok: true, message: 'Communications vault purged. Message and file counts reset to 0.' });
@@ -1522,7 +1527,7 @@ router.get('/api/admin/firmware/status', adminAuth, (req: Request, res: Response
 });
 
 // POST /api/admin/firmware/download — Trigger auto-download to internal directory for a model
-router.post('/api/admin/firmware/download', adminAuth, async (req: Request, res: Response) => {
+router.post('/api/admin/firmware/download', adminAuth, requirePermission('manage_handsets'), async (req: Request, res: Response) => {
   const { brand, model, customUrl } = req.body;
   if (!brand || !model) {
     return res.status(400).json({ ok: false, error: 'Missing required parameters: brand and model' });
@@ -1542,7 +1547,7 @@ router.post('/api/admin/firmware/download', adminAuth, async (req: Request, res:
 });
 
 // POST /api/admin/firmware/sync-all — Trigger batch auto-download of all stable firmwares
-router.post('/api/admin/firmware/sync-all', adminAuth, async (req: Request, res: Response) => {
+router.post('/api/admin/firmware/sync-all', adminAuth, requirePermission('manage_handsets'), async (req: Request, res: Response) => {
   try {
     const result = await syncAllStableFirmwares();
     broadcastDeviceLog('FIRMWARE', 'SUCCESS', `[Firmware Batch Sync] Completed across catalog (${result.queued} models queued)`, {
@@ -1556,7 +1561,7 @@ router.post('/api/admin/firmware/sync-all', adminAuth, async (req: Request, res:
 });
 
 // POST /api/admin/firmware/upload — Upload binary directly to model directory
-router.post('/api/admin/firmware/upload', adminAuth, firmwareUpload.single('firmwareFile'), (req: Request, res: Response) => {
+router.post('/api/admin/firmware/upload', adminAuth, requirePermission('manage_handsets'), firmwareUpload.single('firmwareFile'), (req: Request, res: Response) => {
   const { brand, model } = req.body;
   if (!brand || !model || !req.file) {
     return res.status(400).json({ ok: false, error: 'Missing required fields: brand, model, and firmwareFile' });
@@ -1575,7 +1580,7 @@ router.post('/api/admin/firmware/upload', adminAuth, firmwareUpload.single('firm
 });
 
 // DELETE /api/admin/firmware/:brand/:model — Purge local firmware file
-router.delete('/api/admin/firmware/:brand/:model', adminAuth, (req: Request, res: Response) => {
+router.delete('/api/admin/firmware/:brand/:model', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
   const { brand, model } = req.params;
   try {
     deleteFirmwareFile(brand, model);
@@ -2363,6 +2368,8 @@ router.get('/api/admin/branding', adminAuth, (req: Request, res: Response) => {
 
 router.post('/api/admin/branding', adminAuth, requirePermission('manage_branding'), (req: Request, res: Response) => {
   const { brandName, primaryColor, accentColor, logoUrl } = req.body;
+  const rawLogo = String(logoUrl || '').trim();
+  const safeLogoUrl = (!rawLogo || rawLogo.startsWith('/') || /^https?:\/\//i.test(rawLogo)) ? rawLogo : '';
 
   systemDb.prepare(`
     UPDATE server_config 
@@ -2372,7 +2379,7 @@ router.post('/api/admin/branding', adminAuth, requirePermission('manage_branding
     String(brandName || 'MerlinSIP').trim(),
     String(primaryColor || '#2563EB').trim(),
     String(accentColor || '#38BDF8').trim(),
-    String(logoUrl || '').trim()
+    safeLogoUrl
   );
 
   return res.json({
@@ -2412,8 +2419,9 @@ router.get('/branding/logo', (req: Request, res: Response) => {
     if (logoFile) {
       const filePath = path.join(UPLOADS_DIR, logoFile);
       const ext = path.extname(logoFile).toLowerCase();
-      const mime = ext === '.png' ? 'image/png' : ext === '.svg' ? 'image/svg+xml' : ext === '.ico' ? 'image/x-icon' : 'image/jpeg';
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : ext === '.ico' ? 'image/x-icon' : 'image/jpeg';
       res.setHeader('Content-Type', mime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=3600');
       return res.sendFile(filePath);
     }

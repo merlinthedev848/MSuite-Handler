@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 
 // Support loading .env from app root regardless of PM2 working directory
@@ -8,11 +9,6 @@ dotenv.config();
 
 export const PORT = parseInt(process.env.PORT || '3000', 10);
 export const SERVER_DOMAIN = process.env.SERVER_DOMAIN || 'handler.chriskendall.media';
-export const APP_SECRET_KEY = process.env.APP_SECRET_KEY || 'UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE';
-
-// Admin Authentication
-export const ADMIN_USER = process.env.ADMIN_USER || 'admin';
-export const ADMIN_PASS = process.env.ADMIN_PASS || 'MerlinAdmin2026!';
 
 // Base Data Directories (GDPR Segregation)
 // Strictly anchor to app root data directory regardless of PM2 working directory
@@ -26,6 +22,30 @@ if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(VAULT_DIR)) fs.mkdirSync(VAULT_DIR, { recursive: true });
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 if (!fs.existsSync(FIRMWARE_DIR)) fs.mkdirSync(FIRMWARE_DIR, { recursive: true });
+
+function resolveAppSecretKey(): string {
+  const fromEnv = (process.env.APP_SECRET_KEY || '').trim();
+  if (fromEnv) return fromEnv;
+
+  const keyFile = path.join(DATA_DIR, '.app_secret_key');
+  try {
+    if (fs.existsSync(keyFile)) {
+      const existing = fs.readFileSync(keyFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(keyFile, generated + '\n', { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+export const APP_SECRET_KEY = resolveAppSecretKey();
+
+// Admin Authentication (generate ephemeral strong fallback instead of a hardcoded default password)
+export const ADMIN_USER = process.env.ADMIN_USER || 'admin';
+export const ADMIN_PASS = (process.env.ADMIN_PASS || '').trim() || crypto.randomBytes(18).toString('base64url');
 
 // Operational Database (Zero PII) & GDPR Communications Vault
 export const SYSTEM_DB_PATH = path.join(DATA_DIR, 'system.db');

@@ -101,20 +101,15 @@
     }
 
     const toast = document.createElement('div');
-
     toast.className = `toast toast-${type}`;
-
-    let icon = '';
-
-    if (type === 'success') icon = '';
-
-    else if (type === 'error') icon = '';
-
-    else if (type === 'warning') icon = '';
-
-
-
-    toast.innerHTML = `<span>${icon}</span> <span>${message}</span>`;
+    const icon = type === 'success' ? '' : type === 'error' ? '' : type === 'warning' ? '' : '';
+    const iconSpan = document.createElement('span');
+    iconSpan.textContent = icon;
+    const msgSpan = document.createElement('span');
+    msgSpan.textContent = String(message ?? '');
+    toast.appendChild(iconSpan);
+    toast.appendChild(document.createTextNode(' '));
+    toast.appendChild(msgSpan);
 
     container.appendChild(toast);
 
