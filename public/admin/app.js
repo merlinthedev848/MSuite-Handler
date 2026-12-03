@@ -9628,8 +9628,24 @@
       if (dial) dial.value = '999|112|911|[0-9*#+].T';
     }
 
+    syncPbxInstTypeFields(false);
     openModal('modalPbxInstance');
   };
+
+  function syncPbxInstTypeFields(updatePortDefault = true) {
+    const type = document.getElementById('pbxInstType')?.value || 'yeastar_api';
+    const protoRow = document.getElementById('rowPbxInstApiProtocol');
+    const portInput = document.getElementById('pbxInstApiPort');
+    const isRest = type === 'yeastar_api';
+    if (protoRow) protoRow.style.display = isRest ? 'flex' : 'none';
+    if (updatePortDefault && portInput) {
+      const cur = String(portInput.value || '').trim();
+      if (isRest && (cur === '' || cur === '5038')) portInput.value = '8088';
+      if (!isRest && (cur === '' || cur === '8088' || cur === '8260')) portInput.value = '5038';
+    }
+  }
+
+  document.getElementById('pbxInstType')?.addEventListener('change', () => syncPbxInstTypeFields(true));
 
   document.getElementById('btnOpenAddPbxModal')?.addEventListener('click', () => window.openPbxModal());
 
