@@ -27,6 +27,7 @@ export const APP_VERSION = resolvedVersion;
 // Admin Authentication
 export const ADMIN_USER = process.env.ADMIN_USER || 'admin';
 export const ADMIN_PASS = process.env.ADMIN_PASS || 'MerlinAdmin2026!';
+export const IS_DEFAULT_ADMIN_PASS = ADMIN_PASS === 'MerlinAdmin2026!';
 
 // Base Data Directories (GDPR Segregation)
 // Strictly anchor to app root data directory regardless of PM2 working directory

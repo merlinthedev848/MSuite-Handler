@@ -14,8 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     g++ \
     && rm -rf /var/lib/apt/lists/*
 
-COPY package.json ./
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 
 COPY tsconfig.json ./
 COPY src/ ./src/
@@ -40,11 +40,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY package.json ./
-RUN npm install --omit=dev && npm cache clean --force
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY public/ ./public/
+
+RUN mkdir -p /data && chown -R node:node /app /data
+USER node
 
 # Persistent data directory mount point
 VOLUME ["/data"]

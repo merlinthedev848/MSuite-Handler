@@ -226,7 +226,26 @@ systemDb.exec(`
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS user_licenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    license_key TEXT UNIQUE NOT NULL,
+    extension TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    plan TEXT NOT NULL DEFAULT 'standard',
+    max_devices INTEGER NOT NULL DEFAULT 3,
+    active_devices INTEGER NOT NULL DEFAULT 0,
+    expires_at DATETIME,
+    assigned_by TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    last_verified_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (extension) REFERENCES extensions (extension) ON DELETE CASCADE
+  );
+
   CREATE INDEX IF NOT EXISTS idx_pins_extension ON softphone_pins (extension);
+  CREATE INDEX IF NOT EXISTS idx_user_licenses_extension ON user_licenses (extension);
+  CREATE INDEX IF NOT EXISTS idx_user_licenses_key ON user_licenses (license_key);
   CREATE INDEX IF NOT EXISTS idx_handsets_extension ON physical_handsets (extension);
   CREATE INDEX IF NOT EXISTS idx_routers_mac ON routers (mac_address);
   CREATE INDEX IF NOT EXISTS idx_admin_users_username ON admin_users (username);

@@ -1,7 +1,9 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow } from '../types/models';
 import { broadcastDeviceLog } from '../services/telemetryStream';
+import { verifyUserLicenseKey } from '../services/licenseService';
 
 const router = Router();
 
@@ -28,15 +30,26 @@ const getServerConfigStmt = systemDb.prepare(`
  * Replaces legacy accounts.chriskendall.media endpoints
  */
 const handleLicenseCheck = (req: Request, res: Response) => {
-  const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   const rawKey = req.body?.license_key || req.body?.key || req.body?.token || req.query?.license_key || req.query?.key || req.query?.token;
   const productId = req.body?.product_id || req.query?.product_id || 'merlin-sip';
-  const machineId = req.body?.machine_id || req.query?.machine_id || '';
   const softwareVersion = req.body?.software_version || req.query?.software_version || '';
   const localKey = req.body?.local_key || req.query?.local_key || '';
 
   const config = (getServerConfigStmt.get() as ServerConfigRow | undefined) || defaultServerConfig;
   const key = String(rawKey || '').trim();
+
+  if (!key) {
+    return res.status(400).json({
+      success: false,
+      valid: false,
+      active: false,
+      status: 'Invalid',
+      verify_status: 'Invalid',
+      license_status: 'Invalid',
+      message: 'A valid license key is required.'
+    });
+  }
 
   const upperKey = key.toUpperCase();
   if (upperKey === 'REVOKED' || upperKey === 'EXPIRED' || upperKey === 'SUSPENDED') {
@@ -52,29 +65,41 @@ const handleLicenseCheck = (req: Request, res: Response) => {
     });
   }
 
-  // 1. Managed & Local developer bypass, or matching system configured license key
-  const isManaged = !key || key.startsWith('MANAGED-') || key.startsWith('DEV-') || key.startsWith('LOCAL-') || key.startsWith('TEST-');
-  const matchesServerConfig = config.license_key && key.toLowerCase() === config.license_key.trim().toLowerCase();
-  const isValidFormat = key.length >= 10 && /^[A-Z0-9-]+$/i.test(key);
+  // 1. Check per-user license in user_licenses table
+  const userLicenseCheck = verifyUserLicenseKey(key);
 
-  const isAccepted = isManaged || matchesServerConfig || isValidFormat;
+  // 2. Check exact match against server-wide configured license_key (timing-safe)
+  const serverKey = (config.license_key || '').trim();
+  const keyBuf = Buffer.from(key);
+  const serverBuf = Buffer.from(serverKey);
+  const matchesServerConfig = Boolean(serverKey && keyBuf.length === serverBuf.length && crypto.timingSafeEqual(keyBuf, serverBuf));
 
-  if (!isAccepted) {
-    broadcastDeviceLog('SECURITY', 'WARN', `Invalid license key format or key rejected from ${clientIp}: ${key}`, { ipAddress: clientIp });
-    return res.status(400).json({
+  // 3. Allow DEV-/LOCAL-/TEST- keys only in non-production environments
+  const isDevBypass = process.env.NODE_ENV !== 'production' && (upperKey.startsWith('DEV-') || upperKey.startsWith('LOCAL-') || upperKey.startsWith('TEST-'));
+
+  if (!userLicenseCheck.authorized && !matchesServerConfig && !isDevBypass) {
+    const statusLabel =
+      userLicenseCheck.code === 'LICENSE_REVOKED' ? 'Revoked'
+        : userLicenseCheck.code === 'LICENSE_SUSPENDED' ? 'Suspended'
+        : userLicenseCheck.code === 'LICENSE_EXPIRED' ? 'Expired'
+        : 'Invalid';
+    const httpCode = userLicenseCheck.code === 'LICENSE_REQUIRED' ? 403 : 403;
+    broadcastDeviceLog('SECURITY', 'WARN', `License verification rejected [${key}] from ${clientIp}: ${userLicenseCheck.message}`, { ipAddress: clientIp });
+    return res.status(httpCode).json({
       success: false,
       valid: false,
       active: false,
-      status: 'Invalid',
-      verify_status: 'Invalid',
-      license_status: 'Invalid',
-      message: 'Enter a valid license key.'
+      code: userLicenseCheck.code,
+      status: statusLabel,
+      verify_status: statusLabel,
+      license_status: statusLabel,
+      message: userLicenseCheck.message
     });
   }
 
   const baseHandlerUrl = (config.data_handler_url || 'https://handler.chriskendall.media').trim().replace(/\/$/, '');
   const companyName = config.brand_name || 'Chris Kendall Media Services';
-  const generatedLocalKey = localKey || `CKM-LOCAL-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+  const generatedLocalKey = localKey || `CKM-LOCAL-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
   logActivity('LICENSE_VERIFIED', `License [${key || 'MANAGED'}] verified for ${productId} (v${softwareVersion}) from ${clientIp}`, clientIp);
 

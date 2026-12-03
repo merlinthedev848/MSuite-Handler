@@ -126,11 +126,11 @@ function sendViaSmtpSocket(config: SmtpConfig, options: EmailOptions): Promise<{
         case 2: // STARTTLS response (220)
           if (code === 220) {
             step = 3;
-            // Upgrade socket to TLS
+            // Upgrade socket to TLS (verify certificates by default)
             const tlsSocket = tls.connect({
               socket: socket,
               host: host,
-              rejectUnauthorized: false
+              rejectUnauthorized: process.env.SMTP_ALLOW_SELF_SIGNED !== 'true'
             }, () => {
               socket = tlsSocket;
               tlsSocket.on('data', onData);
@@ -200,7 +200,7 @@ function sendViaSmtpSocket(config: SmtpConfig, options: EmailOptions): Promise<{
 
     try {
       if (isDirectSsl) {
-        socket = tls.connect(port, host, { rejectUnauthorized: false }, () => {});
+        socket = tls.connect(port, host, { rejectUnauthorized: process.env.SMTP_ALLOW_SELF_SIGNED !== 'true' }, () => {});
       } else {
         socket = net.createConnection(port, host, () => {});
       }

@@ -330,6 +330,34 @@ function fetchBinaryStream(
   });
 }
 
+function validateExternalDownloadUrl(rawUrl: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid firmware download URL.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Firmware download URL must use http:// or https://.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^(fc|fd|fe80)/i.test(host)
+  ) {
+    throw new Error('Firmware download URL cannot target loopback, private, or link-local addresses.');
+  }
+}
+
 // --------------------------------------------------------------------------
 // Auto-Download Firmware for a Single Model
 // --------------------------------------------------------------------------
@@ -350,9 +378,7 @@ export async function downloadFirmwareForModel(
     throw new Error(`Vendor URL for ${meta.name} is an interactive support portal (${meta.firmwareUrl}). Please upload the binary file (.rom/.bin) directly or supply a direct download URL.`);
   }
 
-  if (!downloadUrl.startsWith('http')) {
-    throw new Error(`No valid HTTP/HTTPS download URL configured for model ${meta.name}.`);
-  }
+  validateExternalDownloadUrl(downloadUrl);
 
   const dir = getModelFirmwareDir(brand, model);
   const destPath = path.join(dir, meta.firmwareFilename);

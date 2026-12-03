@@ -18,6 +18,12 @@ import { sanitizeDialPlan, sanitizeTimezone } from '../templates/site';
 import { HandsetAccountConfig } from '../templates/yealink';
 import { recordDeviceProvisionEvent, readDeviceProvisionLog, takeDiscoveredProvisionLog } from '../services/deviceProvisionLog';
 import { licenseState } from '../services/licenseGuard';
+import {
+  assignUserLicense,
+  authorizeExtensionLicense,
+  getLicenseForExtension,
+  normalizeLicenseStatus
+} from '../services/licenseService';
 import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, updatePbxSyncSchedule, generateStrongSipSecret, pushExtensionSecretToYeastar, bulkProvisionMissingYeastarSecrets } from '../services/pbxSyncService';
 import { encryptSecret, decryptSecret, isWebSha256Hash } from '../services/credentialCrypto';
 import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, RouterRow, DiscoveredDeviceRow, GdprRetentionPolicyRow, PhysicalHandsetRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
@@ -57,13 +63,17 @@ function normalizeMac(value: unknown): string | null {
   return /^[0-9a-f]{12}$/.test(clean) ? clean : null;
 }
 
-// Configure Logo Upload Storage
+// Configure Logo Upload Storage (raster images only to prevent stored XSS)
+const ALLOWED_LOGO_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.ico']);
 const logoStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, UPLOADS_DIR);
   },
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase() || '.png';
+    if (!ALLOWED_LOGO_EXTS.has(ext)) {
+      return cb(new Error('Only PNG, JPG, WEBP, or ICO logo files are allowed.'), '');
+    }
     const id = `logo_${Date.now()}`;
     cb(null, `${id}${ext}`);
   }
@@ -71,7 +81,14 @@ const logoStorage = multer.diskStorage({
 
 const logoUpload = multer({
   storage: logoStorage,
-  limits: { fileSize: 5 * 1024 * 1024 } // 5MB max logo size
+  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB max logo size
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!ALLOWED_LOGO_EXTS.has(ext)) {
+      return cb(new Error('Only PNG, JPG, WEBP, or ICO logo files are allowed.'));
+    }
+    cb(null, true);
+  }
 });
 
 // Configure In-Memory Buffer Upload for Firmware Binaries (up to 350MB)
@@ -92,7 +109,9 @@ export interface AuthenticatedAdmin {
 
 // Session-Backed & Basic Auth Admin Middleware
 export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
-  const queryToken = req.query.token as string | undefined;
+  // Allow query token only for EventSource SSE stream (which cannot set Authorization headers)
+  const isSseStream = req.path === '/api/admin/shell/stream';
+  const queryToken = isSseStream ? (req.query.token as string | undefined) : undefined;
   const authHeader = req.headers.authorization || (queryToken ? `Bearer ${queryToken}` : undefined);
   if (!authHeader) {
     res.setHeader('WWW-Authenticate', 'Basic realm="CKM Handler Admin"');
@@ -196,7 +215,7 @@ setInterval(() => {
 // Authentication Endpoints (Login, Logout, Current User)
 // ----------------------------------------------------------------------------
 router.post('/api/admin/login', (req: Request, res: Response) => {
-  const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown');
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const attempt = loginFailedAttempts.get(clientIp);
 
@@ -214,20 +233,29 @@ router.post('/api/admin/login', (req: Request, res: Response) => {
   }
 
   const cleanUser = String(username).trim();
+  const cleanPass = String(password);
   let matchedUser = systemDb.prepare('SELECT * FROM admin_users WHERE username = ? AND is_active = 1').get(cleanUser) as AdminUserRow | undefined;
 
   let isValid = false;
-  if (matchedUser && verifyPassword(password, matchedUser.password_hash, matchedUser.salt)) {
+  if (matchedUser && verifyPassword(cleanPass, matchedUser.password_hash, matchedUser.salt)) {
     isValid = true;
-  } else if (!matchedUser && cleanUser === ADMIN_USER && password === ADMIN_PASS) {
-    // Seed and match root user if logging in with env credentials
-    const { hash, salt } = hashPassword(ADMIN_PASS);
-    systemDb.prepare(`
-      INSERT OR IGNORE INTO admin_users (username, password_hash, salt, display_name, role, permissions, is_active)
-      VALUES (?, ?, ?, 'System Administrator', 'superadmin', '["*"]', 1)
-    `).run(ADMIN_USER, hash, salt);
-    matchedUser = systemDb.prepare('SELECT * FROM admin_users WHERE username = ?').get(cleanUser) as AdminUserRow | undefined;
-    isValid = true;
+  } else if (!matchedUser) {
+    const uBuf = Buffer.from(cleanUser);
+    const auBuf = Buffer.from(ADMIN_USER);
+    const pBuf = Buffer.from(cleanPass);
+    const apBuf = Buffer.from(ADMIN_PASS);
+    const userMatch = uBuf.length === auBuf.length && crypto.timingSafeEqual(uBuf, auBuf);
+    const passMatch = pBuf.length === apBuf.length && crypto.timingSafeEqual(pBuf, apBuf);
+    if (userMatch && passMatch) {
+      // Seed and match root user if logging in with env credentials
+      const { hash, salt } = hashPassword(ADMIN_PASS);
+      systemDb.prepare(`
+        INSERT OR IGNORE INTO admin_users (username, password_hash, salt, display_name, role, permissions, is_active)
+        VALUES (?, ?, ?, 'System Administrator', 'superadmin', '["*"]', 1)
+      `).run(ADMIN_USER, hash, salt);
+      matchedUser = systemDb.prepare('SELECT * FROM admin_users WHERE username = ?').get(cleanUser) as AdminUserRow | undefined;
+      isValid = true;
+    }
   }
 
   if (!isValid || !matchedUser) {
@@ -300,6 +328,7 @@ router.get('/api/admin/users', adminAuth, requirePermission('manage_users'), (re
 });
 
 router.post('/api/admin/users', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
+  const actor = (req as AdminRequest).adminUser as AuthenticatedAdmin;
   const { username, password, displayName, role, permissions } = req.body;
   if (!username || !password) {
     return res.status(400).json({ ok: false, error: 'Username and password are required.' });
@@ -310,24 +339,30 @@ router.post('/api/admin/users', adminAuth, requirePermission('manage_users'), (r
     return res.status(400).json({ ok: false, error: 'Username must be at least 3 characters.' });
   }
 
+  const requestedRole = ['superadmin', 'technician', 'support', 'custom'].includes(role) ? role : 'technician';
+  const requestedPerms = Array.isArray(permissions) ? permissions.map(String) : (requestedRole === 'superadmin' ? ['*'] : ['manage_extensions', 'manage_handsets']);
+  if (actor.role !== 'superadmin' && (requestedRole === 'superadmin' || requestedPerms.includes('*'))) {
+    return res.status(403).json({ ok: false, error: 'Only a Superadmin can create a Superadmin account or grant wildcard (*) permissions.' });
+  }
+
   const existing = systemDb.prepare('SELECT id FROM admin_users WHERE LOWER(username) = ?').get(cleanUser);
   if (existing) {
     return res.status(400).json({ ok: false, error: `Username [${cleanUser}] is already in use.` });
   }
 
   const { hash, salt } = hashPassword(password);
-  const userRole = ['superadmin', 'technician', 'support', 'custom'].includes(role) ? role : 'technician';
-  const permsJson = JSON.stringify(Array.isArray(permissions) ? permissions : (userRole === 'superadmin' ? ['*'] : ['manage_extensions', 'manage_handsets']));
+  const permsJson = JSON.stringify(requestedPerms);
 
   systemDb.prepare(`
     INSERT INTO admin_users (username, password_hash, salt, display_name, role, permissions, is_active)
     VALUES (?, ?, ?, ?, ?, ?, 1)
-  `).run(cleanUser, hash, salt, displayName || cleanUser, userRole, permsJson);
+  `).run(cleanUser, hash, salt, displayName || cleanUser, requestedRole, permsJson);
 
   return res.json({ ok: true, message: `Admin user [${cleanUser}] created successfully.` });
 });
 
 router.put('/api/admin/users/:id', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
+  const actor = (req as AdminRequest).adminUser as AuthenticatedAdmin;
   const id = parseInt(req.params.id, 10);
   const targetUser = systemDb.prepare('SELECT * FROM admin_users WHERE id = ?').get(id) as AdminUserRow | undefined;
   if (!targetUser) {
@@ -335,6 +370,10 @@ router.put('/api/admin/users/:id', adminAuth, requirePermission('manage_users'),
   }
 
   const { displayName, role, permissions, isActive, password } = req.body;
+  const requestedPerms = Array.isArray(permissions) ? permissions.map(String) : undefined;
+  if (actor.role !== 'superadmin' && (targetUser.role === 'superadmin' || role === 'superadmin' || requestedPerms?.includes('*'))) {
+    return res.status(403).json({ ok: false, error: 'Only a Superadmin can modify Superadmin accounts or grant wildcard (*) permissions.' });
+  }
 
   // Prevent demoting the last active superadmin
   if (targetUser.role === 'superadmin' && (role && role !== 'superadmin' || isActive === 0)) {
@@ -860,7 +899,7 @@ router.get('/api/admin/telemetry/service/:category', adminAuth, (req: Request, r
   return res.json({ ok: true, category, count: logs.length, logs });
 });
 
-router.post('/api/admin/shell/clear', adminAuth, (req: Request, res: Response) => {
+router.post('/api/admin/shell/clear', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
   clearDeviceLogs();
   return res.json({ ok: true, message: 'Shell connectivity log buffer cleared.' });
 });
@@ -869,6 +908,7 @@ router.post('/api/admin/shell/clear', adminAuth, (req: Request, res: Response) =
 router.get('/api/admin/overview', adminAuth, (req: Request, res: Response) => {
   const tSys0 = performance.now();
   const extCount = (systemDb.prepare('SELECT COUNT(*) as count FROM extensions').get() as CountRow).count;
+  const licensedExtCount = (systemDb.prepare("SELECT COUNT(DISTINCT extension) as count FROM user_licenses WHERE status = 'active'").get() as CountRow).count;
   const handsetCount = (systemDb.prepare('SELECT COUNT(*) as count FROM physical_handsets').get() as CountRow).count;
   const pinCount = (systemDb.prepare('SELECT COUNT(*) as count FROM softphone_pins WHERE claimed = 0').get() as CountRow).count;
   const routerCount = (systemDb.prepare('SELECT COUNT(*) as count FROM routers').get() as CountRow).count;
@@ -997,6 +1037,7 @@ router.get('/api/admin/overview', adminAuth, (req: Request, res: Response) => {
     ok: true,
     stats: {
       extensions: extCount,
+      licensedExtensions: licensedExtCount,
       handsets: handsetCount,
       unclaimedPins: pinCount,
       routers: routerCount,
@@ -1033,7 +1074,7 @@ router.get('/api/admin/overview', adminAuth, (req: Request, res: Response) => {
 });
 
 // Purge dummy/test data from communications vault
-router.post('/api/admin/vault/purge', adminAuth, (req: Request, res: Response) => {
+router.post('/api/admin/vault/purge', adminAuth, requirePermission('manage_gdpr'), (req: Request, res: Response) => {
   vaultDb.exec('DELETE FROM messages; DELETE FROM media_vault_files;');
   logActivity('VAULT_PURGE', 'All messages and media files were purged by administrator.', req.ip);
   return res.json({ ok: true, message: 'Communications vault purged. Message and file counts reset to 0.' });
@@ -1054,9 +1095,23 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
            COALESCE(p.sip_port, 5060) as pbx_port,
            COALESCE(p.sip_transport, 'UDP') as pbx_transport,
            (SELECT p2.code FROM softphone_pins p2 WHERE p2.extension = e.extension AND p2.claimed = 0 LIMIT 1) as active_pin,
-           (SELECT COUNT(*) FROM physical_handsets h WHERE h.extension = e.extension) as bound_handsets
+           (SELECT COUNT(*) FROM physical_handsets h WHERE h.extension = e.extension) as bound_handsets,
+           ul.id as license_id,
+           ul.license_key as license_key,
+           ul.status as license_status,
+           ul.plan as license_plan,
+           ul.max_devices as license_max_devices,
+           ul.active_devices as license_active_devices,
+           ul.expires_at as license_expires_at,
+           ul.notes as license_notes
     FROM extensions e
     LEFT JOIN pbx_instances p ON e.pbx_id = p.id
+    LEFT JOIN user_licenses ul ON ul.id = (
+      SELECT ul2.id FROM user_licenses ul2
+      WHERE ul2.extension = e.extension
+      ORDER BY CASE WHEN ul2.status = 'active' THEN 0 ELSE 1 END, ul2.id DESC
+      LIMIT 1
+    )
     ORDER BY e.extension ASC
   `).all() as Array<Record<string, any>>;
 
@@ -1084,7 +1139,7 @@ router.post('/api/admin/pbx/provision-secrets', adminAuth, requirePermission('ma
 });
 
 router.post('/api/admin/extensions', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
-  const { extension, username, password, displayName, email, pbx_id } = req.body;
+  const { extension, username, password, displayName, email, pbx_id, issueLicense, licensePlan, licenseMaxDevices, licenseExpiresAt } = req.body;
   const cleanExt = String(extension || '').trim();
   const cleanPass = String(password || '');
   if (!cleanExt || !cleanPass.trim()) {
@@ -1111,12 +1166,24 @@ router.post('/api/admin/extensions', adminAuth, requirePermission('manage_extens
     VALUES (?, ?, ?, ?, ?, ?)
   `).run(cleanExt, cleanUser, encryptSecret(cleanPass), cleanName, cleanEmail, targetPbxId);
 
+  let assignedLicense = null;
+  if (issueLicense === true || issueLicense === 1 || String(issueLicense) === 'true') {
+    const adminUser = (req as AdminRequest).adminUser;
+    assignedLicense = assignUserLicense({
+      extension: cleanExt,
+      plan: licensePlan ? String(licensePlan) : 'standard',
+      maxDevices: licenseMaxDevices ? Number(licenseMaxDevices) : 3,
+      expiresAt: licenseExpiresAt ? String(licenseExpiresAt) : null,
+      assignedBy: adminUser?.username || 'admin'
+    });
+  }
+
   broadcastDeviceLog('SOFTPHONE', 'INFO', `[Extension Managed] Extension ${cleanExt} (${cleanName}) configured`, {
     deviceIdentifier: `Ext ${cleanExt}`,
     ipAddress: req.ip
   });
 
-  return res.json({ ok: true, message: `Extension ${cleanExt} saved successfully.` });
+  return res.json({ ok: true, license: assignedLicense, message: `Extension ${cleanExt} saved successfully.` });
 });
 
 router.put('/api/admin/extensions/:ext/email', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
@@ -1207,9 +1274,9 @@ router.delete('/api/admin/extensions/:ext', adminAuth, requirePermission('manage
   return res.json({ ok: true, message: `Extension ${ext} removed.` });
 });
 
-// 3. Generate 8-Digit Softphone PIN (auto-provisions Yeastar SIP secret if missing)
+// 3. Generate 8-Digit Softphone PIN (requires active per-user license)
 router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions'), async (req: Request, res: Response) => {
-  const { extension, expiryHours } = req.body;
+  const { extension, expiryHours, issueLicense } = req.body;
   const cleanExt = String(extension || '').trim();
   if (!EXTENSION_RE.test(cleanExt)) {
     return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
@@ -1217,6 +1284,23 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
   const owned = systemDb.prepare('SELECT extension, sip_password, display_name, pbx_id FROM extensions WHERE extension = ?').get(cleanExt) as (ExtensionRow & { pbx_id?: string }) | undefined;
   if (!owned) {
     return res.status(404).json({ ok: false, error: `Extension ${cleanExt} was not found.` });
+  }
+
+  let licenseAuth = authorizeExtensionLicense(cleanExt);
+  if (!licenseAuth.authorized && (issueLicense === true || issueLicense === 1 || String(issueLicense) === 'true')) {
+    const adminUser = (req as AdminRequest).adminUser;
+    assignUserLicense({
+      extension: cleanExt,
+      assignedBy: adminUser?.username || 'admin'
+    });
+    licenseAuth = authorizeExtensionLicense(cleanExt);
+  }
+  if (!licenseAuth.authorized) {
+    return res.status(403).json({
+      ok: false,
+      code: licenseAuth.code,
+      error: licenseAuth.message
+    });
   }
 
   let extPass = decryptSecret(owned.sip_password || '').trim();
@@ -1340,7 +1424,28 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
     `).run(extRecord.display_name, extRecord.sip_password, cleanExt);
   }
 
-  // 3. Issue fresh 8-digit PIN
+  // 3. Ensure extension has an active per-user license (auto-issue if missing during quick-provision unless explicitly disabled)
+  let userLicense = getLicenseForExtension(cleanExt);
+  if (!userLicense && req.body?.issueLicense !== false) {
+    const adminUser = (req as AdminRequest).adminUser;
+    userLicense = assignUserLicense({
+      extension: cleanExt,
+      plan: req.body?.licensePlan ? String(req.body.licensePlan) : 'standard',
+      maxDevices: req.body?.licenseMaxDevices ? Number(req.body.licenseMaxDevices) : 3,
+      expiresAt: req.body?.licenseExpiresAt ? String(req.body.licenseExpiresAt) : null,
+      assignedBy: adminUser?.username || 'admin'
+    });
+  }
+  const licenseCheck = authorizeExtensionLicense(cleanExt);
+  if (!licenseCheck.authorized) {
+    return res.status(403).json({
+      ok: false,
+      code: licenseCheck.code,
+      error: licenseCheck.message
+    });
+  }
+
+  // 4. Issue fresh 8-digit PIN
   const pin = crypto.randomInt(10000000, 100000000).toString();
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
 
@@ -1359,6 +1464,7 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
     displayName: extRecord.display_name,
     code: pin,
     expiresAt,
+    license: licenseCheck.license || userLicense || null,
     warning: pbxWarning || undefined,
     handlerUrl: serverCfg.data_handler_url,
     pbxServer: serverCfg.pbx_server,
@@ -1487,7 +1593,7 @@ router.get('/api/admin/firmware/status', adminAuth, (req: Request, res: Response
 });
 
 // POST /api/admin/firmware/download — Trigger auto-download to internal directory for a model
-router.post('/api/admin/firmware/download', adminAuth, async (req: Request, res: Response) => {
+router.post('/api/admin/firmware/download', adminAuth, requirePermission('manage_pbx'), async (req: Request, res: Response) => {
   const { brand, model, customUrl } = req.body;
   if (!brand || !model) {
     return res.status(400).json({ ok: false, error: 'Missing required parameters: brand and model' });
@@ -1507,7 +1613,7 @@ router.post('/api/admin/firmware/download', adminAuth, async (req: Request, res:
 });
 
 // POST /api/admin/firmware/sync-all — Trigger batch auto-download of all stable firmwares
-router.post('/api/admin/firmware/sync-all', adminAuth, async (req: Request, res: Response) => {
+router.post('/api/admin/firmware/sync-all', adminAuth, requirePermission('manage_pbx'), async (req: Request, res: Response) => {
   try {
     const result = await syncAllStableFirmwares();
     broadcastDeviceLog('FIRMWARE', 'SUCCESS', `[Firmware Batch Sync] Completed across catalog (${result.queued} models queued)`, {
@@ -1521,7 +1627,7 @@ router.post('/api/admin/firmware/sync-all', adminAuth, async (req: Request, res:
 });
 
 // POST /api/admin/firmware/upload — Upload binary directly to model directory
-router.post('/api/admin/firmware/upload', adminAuth, firmwareUpload.single('firmwareFile'), (req: Request, res: Response) => {
+router.post('/api/admin/firmware/upload', adminAuth, requirePermission('manage_pbx'), firmwareUpload.single('firmwareFile'), (req: Request, res: Response) => {
   const { brand, model } = req.body;
   if (!brand || !model || !req.file) {
     return res.status(400).json({ ok: false, error: 'Missing required fields: brand, model, and firmwareFile' });
@@ -1540,7 +1646,7 @@ router.post('/api/admin/firmware/upload', adminAuth, firmwareUpload.single('firm
 });
 
 // DELETE /api/admin/firmware/:brand/:model — Purge local firmware file
-router.delete('/api/admin/firmware/:brand/:model', adminAuth, (req: Request, res: Response) => {
+router.delete('/api/admin/firmware/:brand/:model', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
   const { brand, model } = req.params;
   try {
     deleteFirmwareFile(brand, model);
@@ -2386,8 +2492,9 @@ router.get('/branding/logo', (req: Request, res: Response) => {
     if (logoFile) {
       const filePath = path.join(UPLOADS_DIR, logoFile);
       const ext = path.extname(logoFile).toLowerCase();
-      const mime = ext === '.png' ? 'image/png' : ext === '.svg' ? 'image/svg+xml' : ext === '.ico' ? 'image/x-icon' : 'image/jpeg';
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.ico' ? 'image/x-icon' : 'image/jpeg';
       res.setHeader('Content-Type', mime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=3600');
       return res.sendFile(filePath);
     }
@@ -3179,6 +3286,109 @@ router.post('/api/admin/alerts/config', adminAuth, requirePermission('manage_pbx
 // 6. Live Connected Softphone Fleet Telemetry
 router.get('/api/admin/softphones/active', adminAuth, (req: Request, res: Response) => {
   return res.json({ ok: true, clients: getActiveSoftphones(), stats: getSocketStats(), version: APP_VERSION, isDefaultSecret: IS_DEFAULT_SECRET });
+});
+
+// 7. Per-User License Management (authorizes both license & provisioning)
+router.get('/api/admin/licenses', adminAuth, (req: Request, res: Response) => {
+  const licenses = systemDb.prepare(`
+    SELECT ul.*, e.display_name, e.email, e.is_active as extension_active
+    FROM user_licenses ul
+    LEFT JOIN extensions e ON ul.extension = e.extension
+    ORDER BY ul.id DESC
+  `).all();
+  return res.json({ ok: true, licenses });
+});
+
+router.post('/api/admin/licenses', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const { extension, licenseKey, plan, maxDevices, expiresAt, status, notes } = req.body || {};
+  const cleanExt = String(extension || '').trim();
+  if (!EXTENSION_RE.test(cleanExt)) {
+    return res.status(400).json({ ok: false, error: 'Valid numeric extension (2-10 digits) is required.' });
+  }
+  const extExists = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?').get(cleanExt);
+  if (!extExists) {
+    return res.status(404).json({ ok: false, error: `Extension ${cleanExt} was not found.` });
+  }
+  const adminUser = (req as AdminRequest).adminUser;
+  const license = assignUserLicense({
+    extension: cleanExt,
+    licenseKey: licenseKey ? String(licenseKey).trim() : undefined,
+    plan: plan ? String(plan).trim() : 'standard',
+    maxDevices: maxDevices ? Number(maxDevices) : 3,
+    expiresAt: expiresAt ? String(expiresAt).trim() : null,
+    status: status ? normalizeLicenseStatus(status) : 'active',
+    assignedBy: adminUser?.username || 'admin',
+    notes: notes ? String(notes).trim() : ''
+  });
+  logActivity('USER_LICENSE_ASSIGNED', `License [${license.license_key}] (${license.status}) assigned to Ext ${cleanExt}`, req.ip);
+  return res.json({ ok: true, license, message: `License assigned to extension ${cleanExt}.` });
+});
+
+router.put('/api/admin/extensions/:ext/license', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const cleanExt = String(req.params.ext || '').trim();
+  if (!EXTENSION_RE.test(cleanExt)) {
+    return res.status(400).json({ ok: false, error: 'Valid numeric extension (2-10 digits) is required.' });
+  }
+  const extExists = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?').get(cleanExt);
+  if (!extExists) {
+    return res.status(404).json({ ok: false, error: `Extension ${cleanExt} was not found.` });
+  }
+  const { licenseKey, plan, maxDevices, expiresAt, status, notes } = req.body || {};
+  const adminUser = (req as AdminRequest).adminUser;
+  const license = assignUserLicense({
+    extension: cleanExt,
+    licenseKey: licenseKey ? String(licenseKey).trim() : undefined,
+    plan: plan ? String(plan).trim() : 'standard',
+    maxDevices: maxDevices ? Number(maxDevices) : 3,
+    expiresAt: expiresAt ? String(expiresAt).trim() : null,
+    status: status ? normalizeLicenseStatus(status) : 'active',
+    assignedBy: adminUser?.username || 'admin',
+    notes: notes ? String(notes).trim() : ''
+  });
+  logActivity('USER_LICENSE_UPDATED', `License [${license.license_key}] (${license.status}) updated for Ext ${cleanExt}`, req.ip);
+  return res.json({ ok: true, license, message: `License updated for extension ${cleanExt}.` });
+});
+
+router.put('/api/admin/licenses/:id', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const id = parseInt(String(req.params.id || ''), 10);
+  if (!Number.isFinite(id) || id < 1) {
+    return res.status(400).json({ ok: false, error: 'Valid license ID is required.' });
+  }
+  const existing = systemDb.prepare('SELECT * FROM user_licenses WHERE id = ?').get(id) as Record<string, any> | undefined;
+  if (!existing) {
+    return res.status(404).json({ ok: false, error: 'License not found.' });
+  }
+  const { status, plan, maxDevices, expiresAt, notes, resetDevices } = req.body || {};
+  const nextStatus = status !== undefined ? normalizeLicenseStatus(status) : existing.status;
+  const nextPlan = plan !== undefined ? String(plan).trim() || 'standard' : existing.plan;
+  const nextMax = maxDevices !== undefined ? Math.max(1, Math.min(100, Number(maxDevices) || 3)) : existing.max_devices;
+  const nextExpires = expiresAt !== undefined ? (expiresAt ? String(expiresAt).trim() : null) : existing.expires_at;
+  const nextNotes = notes !== undefined ? String(notes).trim() : existing.notes;
+  const nextDevices = resetDevices ? 0 : existing.active_devices;
+
+  systemDb.prepare(`
+    UPDATE user_licenses
+    SET status = ?, plan = ?, max_devices = ?, active_devices = ?, expires_at = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(nextStatus, nextPlan, nextMax, nextDevices, nextExpires, nextNotes, id);
+
+  const updated = systemDb.prepare('SELECT * FROM user_licenses WHERE id = ?').get(id);
+  logActivity('USER_LICENSE_UPDATED', `License #${id} for Ext ${existing.extension} set to ${nextStatus}`, req.ip);
+  return res.json({ ok: true, license: updated, message: 'User license updated.' });
+});
+
+router.delete('/api/admin/licenses/:id', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const id = parseInt(String(req.params.id || ''), 10);
+  if (!Number.isFinite(id) || id < 1) {
+    return res.status(400).json({ ok: false, error: 'Valid license ID is required.' });
+  }
+  const existing = systemDb.prepare('SELECT extension, license_key FROM user_licenses WHERE id = ?').get(id) as { extension: string; license_key: string } | undefined;
+  if (!existing) {
+    return res.status(404).json({ ok: false, error: 'License not found.' });
+  }
+  systemDb.prepare('DELETE FROM user_licenses WHERE id = ?').run(id);
+  logActivity('USER_LICENSE_DELETED', `License [${existing.license_key}] removed from Ext ${existing.extension}`, req.ip);
+  return res.json({ ok: true, message: 'User license deleted.' });
 });
 
 export default router;

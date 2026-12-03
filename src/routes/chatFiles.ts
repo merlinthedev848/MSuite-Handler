@@ -1,20 +1,76 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
-import { UPLOADS_DIR } from '../config';
+import { UPLOADS_DIR, APP_SECRET_KEY } from '../config';
+import systemDb from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
 import { MediaVaultFileRow } from '../types/models';
 import { broadcastDeviceLog } from '../services/telemetryStream';
+import { decryptSecret } from '../services/credentialCrypto';
 
 const router = Router();
 
-// Block dangerous executable extensions from VoIP media vault
+function safeEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const ab = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+}
+
+/**
+ * Authenticates chat media upload/download requests using any valid MSuite credential:
+ *   1. Authorization: Basic <extension>:<sip_password>
+ *   2. Authorization: Bearer <admin_session_token | api_key | APP_SECRET_KEY>
+ *   3. X-API-Key / X-CKM-App-Secret header
+ */
+function chatFileAuth(req: Request, res: Response, next: NextFunction) {
+  const authHeader = String(req.headers.authorization || '');
+  const apiKeyHeader = String(req.headers['x-api-key'] || '').trim();
+  const appSecretHeader = String(req.headers['x-ckm-app-secret'] || '').trim();
+
+  if (appSecretHeader && safeEqual(appSecretHeader, APP_SECRET_KEY)) {
+    return next();
+  }
+
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const token = bearerMatch ? bearerMatch[1].trim() : apiKeyHeader;
+  if (token) {
+    if (safeEqual(token, APP_SECRET_KEY)) return next();
+    try {
+      const session = systemDb.prepare("SELECT token FROM admin_sessions WHERE token = ? AND datetime(expires_at) > datetime('now')").get(token);
+      if (session) return next();
+      const cfg = systemDb.prepare('SELECT api_key FROM server_config WHERE id = 1').get() as { api_key?: string } | undefined;
+      if (cfg?.api_key && safeEqual(token, cfg.api_key)) return next();
+    } catch {}
+  }
+
+  const basicMatch = authHeader.match(/^Basic\s+(.+)$/i);
+  if (basicMatch) {
+    try {
+      const decoded = Buffer.from(basicMatch[1], 'base64').toString('utf-8');
+      const sep = decoded.indexOf(':');
+      if (sep > 0) {
+        const user = decoded.slice(0, sep);
+        const pass = decoded.slice(sep + 1);
+        const row = systemDb.prepare('SELECT sip_password FROM extensions WHERE (sip_username = ? OR extension = ?) AND is_active = 1 LIMIT 1').get(user, user) as { sip_password: string } | undefined;
+        if (row && safeEqual(pass, decryptSecret(row.sip_password || ''))) {
+          return next();
+        }
+      }
+    } catch {}
+  }
+
+  return res.status(401).json({ success: false, error: 'Authentication required for media vault access.' });
+}
+
+// Block dangerous executable, script, and active web content extensions from VoIP media vault
 const BLOCKED_EXTENSIONS = new Set([
   '.exe', '.bat', '.cmd', '.sh', '.php', '.phtml', '.dll', '.so', '.vbs', '.com',
   '.ps1', '.psm1', '.js', '.mjs', '.cjs', '.jar', '.scr', '.msi', '.msp', '.reg',
-  '.hta', '.cpl', '.wsf', '.wsh', '.inf', '.py', '.rb'
+  '.hta', '.cpl', '.wsf', '.wsh', '.inf', '.py', '.rb',
+  '.html', '.htm', '.xhtml', '.svg', '.xml', '.swf'
 ]);
 
 // Configure Multer for encrypted / obfuscated vault storage
@@ -42,7 +98,7 @@ const upload = multer({
 });
 
 // 1. File / Voice Note / Recording Upload
-router.post('/files/upload', upload.single('file'), (req: Request, res: Response) => {
+router.post('/files/upload', chatFileAuth, upload.single('file'), (req: Request, res: Response) => {
   if (!req.file) {
     return res.status(400).json({ success: false, error: 'No file was uploaded.' });
   }
@@ -77,7 +133,7 @@ router.post('/files/upload', upload.single('file'), (req: Request, res: Response
 });
 
 // 2. File Download / Media Streaming
-router.get('/files/:fileId', (req: Request, res: Response) => {
+router.get('/files/:fileId', chatFileAuth, (req: Request, res: Response) => {
   const fileId = req.params.fileId;
   if (!/^[a-zA-Z0-9_-]+$/.test(fileId)) {
     return res.status(400).json({ success: false, error: 'Invalid file ID format.' });
@@ -93,9 +149,10 @@ router.get('/files/:fileId', (req: Request, res: Response) => {
     return res.status(404).json({ success: false, error: 'File not found or has expired.' });
   }
 
-  res.setHeader('Content-Type', record.mime_type);
+  res.setHeader('Content-Type', record.mime_type || 'application/octet-stream');
   res.setHeader('Content-Length', record.file_size);
-  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(record.original_name)}"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(record.original_name)}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, no-store');
 
   broadcastDeviceLog('MESSAGING', 'INFO', `Vault media file downloaded: ${record.original_name} (${(record.file_size / 1024).toFixed(1)} KB)`, {

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=2.1.0">
+  <link rel="stylesheet" href="/admin/style.css?v=2.1.0">
   <script>
     // Immediately populate live host domain across endpoints on DOM ready
     document.addEventListener('DOMContentLoaded', () => {
@@ -432,6 +432,12 @@
             </select>
             <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 150px;">
               <option value="">All PBX Cores</option>
+            </select>
+            <select id="filterExtLicense" class="form-select form-select-sm" style="min-width: 145px;">
+              <option value="">All Licenses</option>
+              <option value="active">Licensed (Active)</option>
+              <option value="unlicensed">Unlicensed</option>
+              <option value="inactive">Revoked / Suspended</option>
             </select>
             <button class="btn btn-sm btn-secondary" id="btnExportExtCsv" title="Export Extensions to CSV" style="white-space: nowrap;">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
@@ -1031,7 +1037,7 @@
                 <div style="display: flex; align-items: center; gap: 12px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 14px;">
                   <div id="previewLogoBox" style="width: 40px; height: 40px; border-radius: 8px; background: #2563eb; display: flex; align-items: center; justify-content: center; overflow: hidden;">
                     <span id="previewLogoFallback" style="font-weight: 600; font-size: 18px;">M</span>
-                    <img id="previewLogoImg" src="" style="width: 100%; height: 100%; object-fit: contain; display: none;">
+                    <img id="previewLogoImg" src="" alt="Company logo preview" style="width: 100%; height: 100%; object-fit: contain; display: none;">
                   </div>
                   <div>
                     <div id="previewBrandTitle" style="font-weight: 600; font-size: 15px;">MerlinSIP</div>
@@ -1088,8 +1094,8 @@
                 <p class="muted">Connect WHMCS, Perfex CRM, Stripe billing portals, or custom client dashboards so customers can reset their 8-digit softphone PINs with one click.</p>
               </div>
               <div style="display: flex; gap: 8px;">
-                <a href="/api/v1/billing/whmcs-sample" class="btn btn-sm btn-primary" target="_blank">Download WHMCS Module</a>
-                <a href="/api/v1/billing/docs" class="btn btn-sm btn-secondary" target="_blank">API Documentation</a>
+                <a href="/api/v1/billing/whmcs-sample" class="btn btn-sm btn-primary" target="_blank" rel="noopener noreferrer">Download WHMCS Module</a>
+                <a href="/api/v1/billing/docs" class="btn btn-sm btn-secondary" target="_blank" rel="noopener noreferrer">API Documentation</a>
               </div>
             </div>
 
@@ -1551,6 +1557,20 @@
               <button type="button" class="btn btn-secondary" id="btnGenExtPass">Generate</button>
             </div>
           </div>
+          <div class="form-group" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 8px;">
+              <input type="checkbox" id="addExtIssueLicense" checked>
+              <span>Issue Active Per-User License (Required for PIN &amp; Softphone Provisioning)</span>
+            </label>
+            <div id="addExtLicensePlanGroup" style="display: flex; gap: 10px; align-items: center;">
+              <label for="addExtLicensePlan" style="margin: 0; font-size: 12px; color: var(--text-muted); white-space: nowrap;">License Plan:</label>
+              <select id="addExtLicensePlan" class="form-select" style="flex: 1;">
+                <option value="standard">Standard (Up to 3 devices)</option>
+                <option value="pro">Pro (Up to 5 devices)</option>
+                <option value="enterprise">Enterprise (Up to 10 devices)</option>
+              </select>
+            </div>
+          </div>
           <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
             <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddExt')">Cancel</button>
             <button type="submit" class="btn btn-primary">Save Extension</button>
@@ -1840,6 +1860,7 @@
             <div class="metric-title" style="color: #0369a1;">8-DIGIT PROVISIONING PIN</div>
             <div id="qpResultCode" style="font-size: 34px; font-weight: 600; color: #0284c7; letter-spacing: 4px; margin: 8px 0;"></div>
             <div id="qpResultExt" class="metric-sub" style="font-weight: 600;"></div>
+            <div id="qpResultLicense" style="font-size: 12px; color: #0369a1; margin-top: 6px; font-family: ui-monospace, monospace;"></div>
           </div>
           <div class="form-group">
             <label>One-Click MerlinSIP Auto-Setup Link</label>
@@ -1988,7 +2009,7 @@
           <div style="display: flex; gap: 6px;">
             <button type="button" class="btn btn-sm btn-secondary" id="btnResetHandsetDefault">Revert to Template</button>
             <button type="button" class="btn btn-sm btn-secondary" id="btnCopyHandsetConfig">Copy</button>
-            <a class="btn btn-sm btn-primary" id="btnTestFetchHandset" href="#" target="_blank">Test Fetch URL</a>
+            <a class="btn btn-sm btn-primary" id="btnTestFetchHandset" href="#" target="_blank" rel="noopener noreferrer">Test Fetch URL</a>
           </div>
         </div>
 
@@ -2043,7 +2064,7 @@
             <button type="button" class="btn btn-sm btn-secondary" id="btnResetRouterDefault">Reset to Default</button>
             <button type="button" class="btn btn-sm btn-secondary" id="btnCopyRouterScript">Copy</button>
             <button type="button" class="btn btn-sm btn-secondary" id="btnDownloadRouterScriptModal">Download</button>
-            <a class="btn btn-sm btn-primary" id="btnTestFetchRouter" href="#" target="_blank">Direct Boot URL</a>
+            <a class="btn btn-sm btn-primary" id="btnTestFetchRouter" href="#" target="_blank" rel="noopener noreferrer">Direct Boot URL</a>
           </div>
         </div>
         <textarea id="routerScriptEditor" class="code-editor" spellcheck="false" placeholder="Loading router script..."></textarea>
@@ -2198,7 +2219,7 @@
               <code id="epPhonebook" class="endpoint-code">--</code>
               <div class="endpoint-actions">
                 <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epPhonebook')">Copy</button>
-                <a class="btn btn-xs btn-primary" id="linkPhonebook" href="/phonebook/yealink.xml" target="_blank">Open</a>
+                <a class="btn btn-xs btn-primary" id="linkPhonebook" href="/phonebook/yealink.xml" target="_blank" rel="noopener noreferrer">Open</a>
               </div>
             </div>
           </div>
@@ -2213,7 +2234,7 @@
               <code id="epPin" class="endpoint-code">--</code>
               <div class="endpoint-actions">
                 <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epPin')">Copy</button>
-                <a class="btn btn-xs btn-primary" id="linkPin" href="/pin" target="_blank">Open Portal</a>
+                <a class="btn btn-xs btn-primary" id="linkPin" href="/pin" target="_blank" rel="noopener noreferrer">Open Portal</a>
               </div>
             </div>
           </div>
@@ -2227,8 +2248,8 @@
               <code id="epBillingReset" class="endpoint-code">--</code>
               <div class="endpoint-actions">
                 <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epBillingReset')">Copy</button>
-                <a class="btn btn-xs btn-secondary" id="linkBillingDocs" href="/api/v1/billing/docs" target="_blank">Docs</a>
-                <a class="btn btn-xs btn-primary" id="linkBillingWhmcs" href="/api/v1/billing/whmcs-sample" target="_blank">WHMCS PHP</a>
+                <a class="btn btn-xs btn-secondary" id="linkBillingDocs" href="/api/v1/billing/docs" target="_blank" rel="noopener noreferrer">Docs</a>
+                <a class="btn btn-xs btn-primary" id="linkBillingWhmcs" href="/api/v1/billing/whmcs-sample" target="_blank" rel="noopener noreferrer">WHMCS PHP</a>
               </div>
             </div>
           </div>
@@ -2242,7 +2263,7 @@
               <code id="epSync" class="endpoint-code">--</code>
               <div class="endpoint-actions">
                 <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epSync')">Copy</button>
-                <a class="btn btn-xs btn-primary" id="linkSync" href="/api/v1/config/sync" target="_blank">Test</a>
+                <a class="btn btn-xs btn-primary" id="linkSync" href="/api/v1/config/sync" target="_blank" rel="noopener noreferrer">Test</a>
               </div>
             </div>
           </div>
@@ -2275,7 +2296,7 @@
             <span id="devTelemMetaExtra" class="muted" style="font-size: 12px;"></span>
           </div>
           <div style="display: flex; gap: 6px; align-items: center;">
-            <a id="btnDevTelemFetchDirect" class="btn btn-sm btn-secondary" href="#" target="_blank" title="Fetch live Option 66 provisioning output directly in browser">Fetch Config</a>
+            <a id="btnDevTelemFetchDirect" class="btn btn-sm btn-secondary" href="#" target="_blank" rel="noopener noreferrer" title="Fetch live Option 66 provisioning output directly in browser">Fetch Config</a>
             <button type="button" class="btn btn-sm btn-secondary" onclick="window.copyDeviceLogs()" title="Copy all logs to clipboard">Copy Logs</button>
             <button type="button" class="btn btn-sm btn-secondary" onclick="window.clearDeviceModalLogs()" title="Clear view">Clear</button>
           </div>
@@ -2566,6 +2587,98 @@
     </div>
   </div>
 
-  <script src="app.js?v=2.1.0"></script>
+  <!-- Modal: Manage Per-User License -->
+  <div id="modalUserLicense" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalUserLicenseTitle">
+    <div class="modal-card" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3 id="modalUserLicenseTitle">Manage User License</h3>
+        <button type="button" class="modal-close" onclick="closeModal('modalUserLicense')" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formUserLicense">
+          <input type="hidden" id="licExtNum">
+          <input type="hidden" id="licRowId">
+          <div class="form-group" id="licKeyGroup">
+            <label for="licKeyInput">Assigned License Key</label>
+            <div style="display: flex; gap: 8px;">
+              <input type="text" id="licKeyInput" readonly style="font-family: ui-monospace, monospace; font-size: 12.5px; background: #f8fafc;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnCopyLicKey">Copy</button>
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label for="licStatusSelect">License Status</label>
+              <select id="licStatusSelect" class="form-select">
+                <option value="active">Active (Authorized)</option>
+                <option value="suspended">Suspended</option>
+                <option value="revoked">Revoked</option>
+                <option value="expired">Expired</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="licPlanSelect">Plan Tier</label>
+              <select id="licPlanSelect" class="form-select">
+                <option value="standard">Standard</option>
+                <option value="pro">Pro</option>
+                <option value="enterprise">Enterprise</option>
+              </select>
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label for="licMaxDevices">Max Devices</label>
+              <input type="number" id="licMaxDevices" min="1" max="100" value="3">
+            </div>
+            <div class="form-group">
+              <label for="licExpiresAt">Expiration Date (Optional)</label>
+              <input type="date" id="licExpiresAt">
+            </div>
+          </div>
+          <div class="form-group" id="licDeviceUsageRow" style="display: flex; align-items: center; justify-content: space-between; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px;">
+            <span id="licDeviceUsageText" style="font-size: 12.5px; color: #334155;">Active activations: 0</span>
+            <label style="display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 500; cursor: pointer;">
+              <input type="checkbox" id="licResetDevices"> Reset count
+            </label>
+          </div>
+          <div class="form-group">
+            <label for="licNotesInput">Admin Notes (Optional)</label>
+            <input type="text" id="licNotesInput" placeholder="e.g. Customer billing ref or seat note">
+          </div>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 18px;">
+            <button type="button" class="btn btn-ghost-danger btn-sm hidden" id="btnDeleteUserLicense">Revoke &amp; Delete</button>
+            <div style="display: flex; gap: 8px; margin-left: auto;">
+              <button type="button" class="btn btn-secondary" onclick="closeModal('modalUserLicense')">Cancel</button>
+              <button type="submit" class="btn btn-primary" id="btnSaveUserLicense">Save License</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Reusable Styled Prompt Input (replaces native browser prompt()) -->
+  <div id="modalPromptInput" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalPromptTitle">
+    <div class="modal-card" style="max-width: 460px;">
+      <div class="modal-header">
+        <h3 id="modalPromptTitle">Enter Value</h3>
+        <button type="button" class="modal-close" id="btnClosePromptModal" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="formPromptInput">
+          <div class="form-group">
+            <label id="modalPromptLabel" for="modalPromptField">Value</label>
+            <input type="text" id="modalPromptField" autocomplete="off">
+            <small id="modalPromptHint" class="muted" style="display: block; margin-top: 6px; font-size: 12px;"></small>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+            <button type="button" class="btn btn-secondary" id="btnCancelPromptModal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnSubmitPromptModal">Save</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="/admin/app.js?v=2.1.0"></script>
 </body>
 </html>

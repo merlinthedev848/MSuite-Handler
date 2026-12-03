@@ -3,7 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import express from 'express';
 import cors from 'cors';
-import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, IS_DEFAULT_SECRET } from './config';
+import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS } from './config';
 import { initializeSocketService } from './services/socketService';
 import { startRetentionScheduler } from './services/retentionService';
 import { licenseGateMiddleware, startLicenseGuardDaemon } from './services/licenseGuard';
@@ -29,7 +29,14 @@ const server = http.createServer(app);
 // Enable trust proxy for Nginx reverse proxy
 app.set('trust proxy', 1);
 
-// 1. Core Middleware
+// 1. Core Middleware & Baseline Security Headers
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 app.use(cors({ origin: ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : '*' }));
 app.use(express.text({ type: ['text/*', 'application/xml', 'text/xml', 'application/soap+xml'] }));
 app.use(express.json());
@@ -89,7 +96,7 @@ const handleUpdateManifest = (req: express.Request, res: express.Response) => {
       return res.sendFile(p);
     }
   }
-  res.redirect(302, 'http://updates.chriskendall.media/merlin-sip/latest.json');
+  res.redirect(302, 'https://updates.chriskendall.media/merlin-sip/latest.json');
 };
 
 app.get(['/updates/merlin-sip/latest.json', '/updates/merlin-sip/update.json', '/api/updates/latest.json'], handleUpdateManifest);
@@ -126,7 +133,9 @@ app.use((err: Error & { status?: number }, req: express.Request, res: express.Re
   const status = typeof err.status === 'number' ? err.status : 500;
   res.status(status).json({
     ok: false,
-    error: err.message || 'Internal Server Error'
+    error: status >= 500 && process.env.NODE_ENV === 'production'
+      ? 'Internal Server Error'
+      : (err.message || 'Internal Server Error')
   });
 });
 
@@ -142,6 +151,12 @@ startPbxSyncDaemon();
 
 if (IS_DEFAULT_SECRET) {
   console.warn('[SECURITY WARNING] Running with default APP_SECRET_KEY. Set DATA_ENCRYPTION_KEY or a unique APP_SECRET_KEY in .env for production hardening.');
+}
+if (IS_DEFAULT_ADMIN_PASS) {
+  console.warn('[SECURITY WARNING] Running with default ADMIN_PASS. Set a strong ADMIN_PASS in .env for production hardening.');
+}
+if (ALLOWED_ORIGINS.length === 0) {
+  console.warn('[SECURITY WARNING] ALLOWED_ORIGINS is not set; CORS is currently open (*). Set ALLOWED_ORIGINS in .env for production.');
 }
 
 // 8. Start Server Listener

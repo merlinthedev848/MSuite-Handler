@@ -191,8 +191,35 @@ function detectDeviceMetadata(cleanMac: string, filename: string, userAgent: str
   return { brand, model };
 }
 
+// Rate limit unknown/invalid MAC provisioning probes per IP (max 20 per minute)
+const failedMacAttempts = new Map<string, { count: number; resetAt: number }>();
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, rec] of failedMacAttempts.entries()) {
+    if (now >= rec.resetAt) failedMacAttempts.delete(ip);
+  }
+}, 5 * 60 * 1000).unref();
+
+function recordFailedMacAttempt(ip: string): boolean {
+  const now = Date.now();
+  const cur = failedMacAttempts.get(ip);
+  if (!cur || now >= cur.resetAt) {
+    failedMacAttempts.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  cur.count++;
+  return cur.count <= 20;
+}
+
 // Hardware Deskphone Provisioning Handler
 router.get('/provision/:filename', (req: Request, res: Response) => {
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const curLimit = failedMacAttempts.get(clientIp);
+  if (curLimit && Date.now() < curLimit.resetAt && curLimit.count > 20) {
+    return res.status(429).send('# Error: Too many provisioning probes. Rate limited.');
+  }
+
+  res.setHeader('Cache-Control', 'no-store');
   const filename = req.params.filename.toLowerCase();
 
   // 1. Check for vendor generic/common model bootstrap configs
@@ -220,6 +247,7 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
     .replace(/[^0-9a-f]/gi, '');
 
   if (cleanMac.length !== 12) {
+    recordFailedMacAttempt(clientIp);
     broadcastDeviceLog('SECURITY', 'WARN', `Invalid MAC address length request: [${filename}] from IP ${req.ip}`, { ipAddress: req.ip, userAgent: req.headers['user-agent'] as string });
     return res.status(404).send('# Error: Invalid MAC address length.');
   }
@@ -256,6 +284,7 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
     }
 
     if (!handset) {
+      recordFailedMacAttempt(clientIp);
       // Record unadopted device in discovery queue (Omada pending adoption state)
       recordDiscoveredDeviceStmt.run(cleanMac.toUpperCase(), meta.brand, meta.model, req.ip, (req.headers['user-agent'] as string) || 'Unknown');
       recordDeviceProvisionEvent(cleanMac, {
@@ -386,6 +415,12 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
 // Router & VoIP Gateway Automated Fetch
 // Example: GET /provision/router/1.rsc or GET /provision/router/001565112233.sh
 router.get('/provision/router/:identifier', (req: Request, res: Response) => {
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const curLimit = failedMacAttempts.get(clientIp);
+  if (curLimit && Date.now() < curLimit.resetAt && curLimit.count > 20) {
+    return res.status(429).send('# Error: Too many provisioning probes. Rate limited.');
+  }
+  res.setHeader('Cache-Control', 'no-store');
   const raw = req.params.identifier.toLowerCase();
   const cleanId = raw.replace(/\.(rsc|sh|cfg|txt|xml|conf)$/i, '');
 
@@ -397,6 +432,7 @@ router.get('/provision/router/:identifier', (req: Request, res: Response) => {
   }
 
   if (!routerRec) {
+    recordFailedMacAttempt(clientIp);
     return res.status(404).send('# Error: Router configuration profile not found.');
   }
 

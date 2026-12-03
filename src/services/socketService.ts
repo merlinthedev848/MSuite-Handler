@@ -82,6 +82,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
       try {
         const row = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ? AND is_active = 1').get(ext) as { sip_password?: string } | undefined;
         if (row && safeTokenEqual(sipPass, decryptSecret(row.sip_password || ''))) {
+          socket.data.authenticatedExtension = ext;
           return next();
         }
       } catch {}
@@ -123,9 +124,14 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
     // Softphone fleet telemetry registration & heartbeat
     socket.on('register_client', (info: { extension?: string; displayName?: string; appVersion?: string; platform?: string }) => {
       if (!info || typeof info !== 'object') return;
+      const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
       const existing = connectedSoftphones.get(socket.id);
       if (existing) {
-        if (info.extension) existing.extension = String(info.extension).trim();
+        if (boundExt) {
+          existing.extension = boundExt;
+        } else if (info.extension) {
+          existing.extension = String(info.extension).trim();
+        }
         if (info.displayName) existing.displayName = String(info.displayName).trim();
         if (info.appVersion) existing.appVersion = String(info.appVersion).trim();
         if (info.platform) existing.platform = String(info.platform).trim().substring(0, 64);
@@ -183,8 +189,10 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
         }
 
         const { conversationId, senderId, messageType, content, fileName, fileSize, fileId } = payload;
+        const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
+        const effectiveSenderId = boundExt || String(senderId || '').trim();
 
-        if (!conversationId || !senderId || !content) {
+        if (!conversationId || !effectiveSenderId || !content) {
           if (ackCallback) ackCallback({ success: false, error: 'Missing required message fields.' });
           return;
         }
@@ -192,7 +200,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
         // Synchronous SQLite statement execution with AES-256-GCM encryption at rest
         const newRow = VaultStore.insertMessage(
           conversationId,
-          senderId,
+          effectiveSenderId,
           messageType || 'text',
           content,
           fileId ? String(fileId) : undefined,

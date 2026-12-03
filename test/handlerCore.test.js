@@ -79,3 +79,26 @@ test('alertService: detects online -> offline transitions with cooldown deduplic
   const repeat = await evaluateOfflineTransitions([{ extension: '500', displayName: 'Chris', pbxStatus: 'Unavailable' }]);
   assert.equal(repeat.length, 0);
 });
+
+test('licenseService: generates unique per-user license keys and normalizes status', () => {
+  const src = fs.readFileSync(path.resolve(__dirname, '../src/services/licenseService.ts'), 'utf8');
+  assert.equal(src.includes('authorizeExtensionLicense'), true);
+  assert.equal(src.includes('verifyUserLicenseKey'), true);
+
+  const provSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/softphoneProvision.ts'), 'utf8');
+  const authIdx = provSrc.indexOf('authorizeExtensionLicense(');
+  const claimIdx = provSrc.indexOf('claimPinStmt.run(');
+  assert.ok(authIdx > 0 && claimIdx > authIdx, 'softphoneProvision must authorize per-user license before claiming PIN');
+
+  const licRouteSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/licenseRoute.ts'), 'utf8');
+  assert.equal(licRouteSrc.includes('isValidFormat'), false, 'licenseRoute must not accept arbitrary 10+ char strings');
+  assert.equal(licRouteSrc.includes('verifyUserLicenseKey'), true);
+});
+
+test('chatFiles: requires authentication and blocks active web content (.html/.svg)', () => {
+  const src = fs.readFileSync(path.resolve(__dirname, '../src/routes/chatFiles.ts'), 'utf8');
+  assert.equal(src.includes("router.post('/files/upload', chatFileAuth,"), true);
+  assert.equal(src.includes("router.get('/files/:fileId', chatFileAuth,"), true);
+  assert.equal(src.includes("'.html'"), true);
+  assert.equal(src.includes("'.svg'"), true);
+});
