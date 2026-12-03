@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/admin/style.css?v=2.1.0">
+  <link rel="stylesheet" href="/admin/style.css?v=2.3.0">
   <script>
     // Immediately populate live host domain across endpoints on DOM ready
     document.addEventListener('DOMContentLoaded', () => {
@@ -75,7 +75,7 @@
           <span class="status-dot" id="sidebarHealthDot"></span>
           <span id="sidebarHealthText">PBX: not probed</span>
         </div>
-        <span class="muted" style="font-size: 11px;">v2.1.0</span>
+        <span class="muted" style="font-size: 11px;">v2.3.0</span>
       </div>
     </aside>
 
@@ -422,18 +422,19 @@
           </div>
         </div>
 
-        <div class="table-filter-bar" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
-          <div class="search-box-wrapper" style="flex: 1 1 280px; max-width: 420px;">
+        <div class="table-filter-bar">
+          <div class="search-box-wrapper">
+            <span class="search-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg></span>
             <input type="text" id="searchExt" class="search-input" placeholder="Search extensions by number, name, customer, or email...">
           </div>
-          <div style="display: flex; align-items: center; gap: 8px; margin-left: auto;">
-            <select id="filterExtCustomer" class="form-select form-select-sm" style="min-width: 150px;">
+          <div class="table-filter-controls">
+            <select id="filterExtCustomer" class="form-select form-select-sm" style="min-width: 145px;">
               <option value="">All Customers</option>
             </select>
-            <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 150px;">
+            <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 140px;">
               <option value="">All PBX Cores</option>
             </select>
-            <select id="filterExtLicense" class="form-select form-select-sm" style="min-width: 145px;">
+            <select id="filterExtLicense" class="form-select form-select-sm" style="min-width: 140px;">
               <option value="">All Licenses</option>
               <option value="active">Licensed (Active)</option>
               <option value="unlicensed">Unlicensed</option>
@@ -658,7 +659,25 @@
         </div>
 
         <div class="card mt-4">
-          <div class="table-card">
+          <div class="table-filter-bar" style="padding: 14px 16px; border-bottom: 1px solid var(--border-light);">
+            <div class="search-box-wrapper">
+              <span class="search-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg></span>
+              <input type="text" id="searchFirmware" class="search-input" placeholder="Search firmware by manufacturer, model, version, or filename...">
+            </div>
+            <div class="table-filter-controls">
+              <select id="filterFwVendor" class="form-select form-select-sm" style="min-width: 160px;">
+                <option value="">All Manufacturers</option>
+              </select>
+              <select id="filterFwStatus" class="form-select form-select-sm" style="min-width: 150px;">
+                <option value="">All Statuses</option>
+                <option value="cached">Cached Locally</option>
+                <option value="cloud">Vendor Cloud</option>
+                <option value="portal">Vendor Portal</option>
+              </select>
+              <span class="badge badge-secondary" id="fwCountBadge" style="white-space: nowrap;">0 images</span>
+            </div>
+          </div>
+          <div class="table-card" style="box-shadow: none; border: none; border-radius: 0;">
             <table class="data-table">
               <thead>
                 <tr>
@@ -772,6 +791,10 @@
                   <label>Public Provisioning & Data Handler URL (<code>{$domain}</code>) *</label>
                   <input type="text" id="cfgDataHandlerUrl" required placeholder="https://handler.chriskendall.media">
                   <small>Public URL for Option 66 deskphone files, softphone PINs, chat, and directory sync.</small>
+                </div>
+
+                <div style="display: flex; justify-content: flex-end; margin-top: 16px;">
+                  <button type="submit" class="btn btn-primary" id="btnSaveCoreDomainConfig">Save Core Domain Settings</button>
                 </div>
               </div>
             </div>
@@ -948,7 +971,7 @@
             </form>
           </div>
         <!-- Proactive Offline Extension Alerting -->
-          <div class="card form-card mt-4" style="max-width: 820px;">
+          <div class="card form-card mt-4">
             <div class="card-header">
               <h3>Proactive Offline Extension Alerting (MSP Monitor)</h3>
               <p class="muted">Automatically alerts your team via Webhook (Teams / Slack / Discord) or Email whenever a registered extension drops offline during read-only PBX syncs (15-minute cooldown per extension).</p>
@@ -1033,14 +1056,15 @@
                 <h3>Live Softphone UI Preview</h3>
                 <p class="muted">Simulated preview of how your brand theme will render in the desktop softphone:</p>
               </div>
-              <div id="previewCard" style="margin-top: 20px; background: #0f172a; border-radius: 12px; padding: 20px; color: #fff; width: 100%; max-width: 340px; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.3);">
+              <div style="display: flex; justify-content: center; padding: 12px 0;">
+              <div id="previewCard" style="background: #0f172a; border-radius: 12px; padding: 20px; color: #fff; width: 100%; max-width: 340px; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.25);">
                 <div style="display: flex; align-items: center; gap: 12px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 14px;">
                   <div id="previewLogoBox" style="width: 40px; height: 40px; border-radius: 8px; background: #2563eb; display: flex; align-items: center; justify-content: center; overflow: hidden;">
                     <span id="previewLogoFallback" style="font-weight: 600; font-size: 18px;">M</span>
                     <img id="previewLogoImg" src="" alt="Company logo preview" style="width: 100%; height: 100%; object-fit: contain; display: none;">
                   </div>
                   <div>
-                    <div id="previewBrandTitle" style="font-weight: 600; font-size: 15px;">MerlinSIP</div>
+                    <div id="previewBrandTitle" style="font-weight: 600; font-size: 15px;">MSuite Handler</div>
                     <div id="previewSubtitle" style="font-size: 11px; color: #94a3b8;">Active Extension: 101</div>
                   </div>
                 </div>
@@ -1051,6 +1075,7 @@
                   </div>
                   <button id="previewCallBtn" type="button" style="width: 100%; padding: 10px; border-radius: 8px; border: none; background: #2563eb; color: #fff; font-weight: 500;">Place Call</button>
                 </div>
+              </div>
               </div>
             </div>
           </div>
@@ -1074,13 +1099,131 @@
                     <th>Username</th>
                     <th>Display Name</th>
                     <th>Role</th>
+                    <th>Permissions</th>
                     <th>Status</th>
                     <th>Last Login</th>
                     <th style="text-align: right;">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="userTableBody">
-                  <tr><td colspan="6" class="text-center">Loading admin accounts...</td></tr>
+                  <tr><td colspan="7" class="text-center">Loading admin accounts...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- External REST API v2 Scoped Keys -->
+          <div class="card mt-6">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+              <div>
+                <h3>External REST API v2 &amp; Internal Bus Keys</h3>
+                <p class="muted">Issue least-privilege, rate-limited <code>msk_...</code> API keys for external integrations, MSP automation, and internal service-to-service communication.</p>
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <a href="/api/v2/docs" class="btn btn-sm btn-secondary" target="_blank" rel="noopener noreferrer">API v2 Docs</a>
+                <a href="/api/v2/openapi.json" class="btn btn-sm btn-secondary" target="_blank" rel="noopener noreferrer">OpenAPI 3.0 JSON</a>
+              </div>
+            </div>
+
+            <form id="formCreateScopedApiKey" class="mt-4" style="background: #f8fafc; border: 1px solid var(--border-light); border-radius: 10px; padding: 14px 16px;">
+              <div class="form-row">
+                <div class="form-group" style="flex: 2; margin-bottom: 10px;">
+                  <label for="newApiKeyName">Key Label / Integration Name *</label>
+                  <input type="text" id="newApiKeyName" required placeholder="e.g. WHMCS Billing Connector or Monitoring Agent">
+                </div>
+                <div class="form-group" style="flex: 1; margin-bottom: 10px;">
+                  <label for="newApiKeyRateLimit">Rate Limit (req / min)</label>
+                  <input type="number" id="newApiKeyRateLimit" value="120" min="10" max="10000">
+                </div>
+              </div>
+              <div class="form-group" style="margin-bottom: 12px;">
+                <label>Granted Scopes</label>
+                <div class="scope-pill-grid" id="apiKeyScopesGrid">
+                  <label class="scope-check-pill"><input type="checkbox" value="read:extensions" checked> read:extensions</label>
+                  <label class="scope-check-pill"><input type="checkbox" value="write:extensions"> write:extensions</label>
+                  <label class="scope-check-pill"><input type="checkbox" value="read:credentials"> read:credentials</label>
+                  <label class="scope-check-pill"><input type="checkbox" value="read:handsets" checked> read:handsets</label>
+                  <label class="scope-check-pill"><input type="checkbox" value="write:handsets"> write:handsets</label>
+                  <label class="scope-check-pill"><input type="checkbox" value="read:pbx" checked> read:pbx</label>
+                  <label class="scope-check-pill"><input type="checkbox" value="sync:pbx"> sync:pbx</label>
+                  <label class="scope-check-pill"><input type="checkbox" value="read:directory"> read:directory</label>
+                  <label class="scope-check-pill"><input type="checkbox" value="manage:webhooks"> manage:webhooks</label>
+                  <label class="scope-check-pill"><input type="checkbox" value="internal:bus"> internal:bus</label>
+                </div>
+              </div>
+              <div style="display: flex; justify-content: flex-end;">
+                <button type="submit" class="btn btn-primary btn-sm" id="btnCreateScopedApiKey">+ Issue Scoped API Key</button>
+              </div>
+              <div id="newApiKeyReveal" class="api-key-secret-banner hidden">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                  <strong style="color: #166534; font-size: 12.5px;">Copy this API key now — it will not be shown again:</strong>
+                  <button type="button" class="btn btn-xs btn-secondary" id="btnCopyNewScopedKey">Copy Key</button>
+                </div>
+                <code id="newApiKeySecretValue"></code>
+              </div>
+            </form>
+
+            <div class="table-responsive mt-4">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Prefix</th>
+                    <th>Scopes</th>
+                    <th>Rate Limit</th>
+                    <th>Last Used</th>
+                    <th style="text-align: right;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="scopedApiKeysTableBody">
+                  <tr><td colspan="6" class="text-center muted">Loading scoped API keys...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Signed Outbound Webhooks -->
+          <div class="card mt-6">
+            <div class="card-header">
+              <div>
+                <h3>Signed Outbound Webhooks (HMAC-SHA256)</h3>
+                <p class="muted">Subscribe external CRMs, ticketing platforms, or automation pipelines to real-time MSuite events signed with <code>X-MSuite-Signature</code>.</p>
+              </div>
+            </div>
+
+            <form id="formCreateWebhook" class="mt-4" style="background: #f8fafc; border: 1px solid var(--border-light); border-radius: 10px; padding: 14px 16px;">
+              <div class="form-row">
+                <div class="form-group" style="flex: 1; margin-bottom: 10px;">
+                  <label for="newWebhookName">Subscription Name *</label>
+                  <input type="text" id="newWebhookName" required placeholder="e.g. HaloPSA / Slack NOC">
+                </div>
+                <div class="form-group" style="flex: 2; margin-bottom: 10px;">
+                  <label for="newWebhookUrl">Destination Endpoint URL *</label>
+                  <input type="url" id="newWebhookUrl" required placeholder="https://example.com/webhooks/msuite">
+                </div>
+              </div>
+              <div class="form-row" style="align-items: flex-end;">
+                <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                  <label for="newWebhookEvents">Subscribed Events (comma-separated, or <code>*</code> for all)</label>
+                  <input type="text" id="newWebhookEvents" value="*" placeholder="*, extension.offline, extension.pin_generated, pbx.synced">
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm" id="btnCreateWebhook" style="height: 38px;">+ Register Webhook</button>
+              </div>
+            </form>
+
+            <div class="table-responsive mt-4">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Endpoint URL</th>
+                    <th>Events</th>
+                    <th>Status</th>
+                    <th style="text-align: right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="webhooksTableBody">
+                  <tr><td colspan="5" class="text-center muted">Loading webhook subscriptions...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1102,9 +1245,10 @@
             <div class="form-group mt-4">
               <label>Master API Key (Header: <code>X-API-Key</code> or <code>Authorization: Bearer &lt;key&gt;</code>)</label>
               <div style="display: flex; gap: 8px;">
-                <input type="text" id="cfgApiKey" readonly style="font-family: monospace; background: #f8fafc; font-weight: 600;">
-                <button type="button" class="btn btn-secondary" id="btnCopyApiKey">Copy</button>
-                <button type="button" class="btn btn-danger" id="btnRegenApiKey">Regenerate Key</button>
+                <input type="password" id="cfgApiKey" readonly style="font-family: monospace; background: #f8fafc; font-weight: 600;">
+                <button type="button" class="btn btn-secondary" id="btnToggleApiKey" style="white-space: nowrap;">Show</button>
+                <button type="button" class="btn btn-secondary" id="btnCopyApiKey" style="white-space: nowrap;">Copy</button>
+                <button type="button" class="btn btn-danger" id="btnRegenApiKey" style="white-space: nowrap;">Regenerate Key</button>
               </div>
               <small>Keep this key secret. Any external integration holding this key can reset customer PINs and manage extensions.</small>
             </div>
@@ -1239,6 +1383,12 @@
 
       <!-- TAB 8: LIVE DEVICE CONNECTIVITY SHELL -->
       <section class="tab-pane" id="pane-shell">
+        <div class="section-header-panel">
+          <div class="section-header-info">
+            <h2>Live Device Connectivity Shell</h2>
+            <p class="section-subtitle">Real-time streaming telemetry across SIP, Option 66 deskphones, softphone sockets, PBX syncs, and API webhooks.</p>
+          </div>
+        </div>
         <div class="shell-container">
           <div class="shell-header">
             <div class="shell-title">
@@ -1358,7 +1508,7 @@
       <div class="login-icon">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
       </div>
-      <h2>CKM Handler Admin</h2>
+      <h2>MSuite Handler Admin</h2>
       <p>Enter your administrator credentials to access the management portal.</p>
       <form id="formLogin">
         <div class="form-group" style="text-align: left;">
@@ -2679,6 +2829,6 @@
     </div>
   </div>
 
-  <script src="/admin/app.js?v=2.1.0"></script>
+  <script src="/admin/app.js?v=2.3.0"></script>
 </body>
 </html>

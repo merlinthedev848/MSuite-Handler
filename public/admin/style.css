@@ -6423,3 +6423,406 @@ textarea:focus,
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+/* ============================================================================
+   MSuite Handler v2.3.0 — Comprehensive Dashboard Refresh & Visual Bug Fixes
+   ============================================================================ */
+
+/* 1. Sidebar: eliminate horizontal scrollbar white bar artifact */
+.sidebar .nav-menu {
+  overflow-x: hidden;
+  padding: 12px 10px;
+}
+
+.sidebar .nav-btn {
+  width: 100%;
+  margin: 2px 0;
+  padding: 9px 12px;
+  box-sizing: border-box;
+}
+
+.sidebar .nav-menu::-webkit-scrollbar {
+  width: 4px;
+  height: 0;
+}
+
+.sidebar .nav-menu::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+}
+
+/* 2. Topbar: prevent aggressive truncation on desktop viewports */
+.topbar {
+  padding: 0 24px;
+  gap: 12px;
+}
+
+.topbar-search-pill {
+  max-width: 240px;
+  min-width: 185px;
+  padding: 0 11px;
+  gap: 8px;
+}
+
+.topbar-search-pill .search-pill-label {
+  max-width: none !important;
+  flex: 1;
+  text-align: left;
+}
+
+.status-chip {
+  max-width: 270px;
+  padding: 0 10px;
+}
+
+.status-chip-secondary {
+  max-width: 190px;
+}
+
+.user-pill-btn {
+  max-width: 230px;
+}
+
+#userRoleBadge,
+.user-role-text {
+  max-width: 185px;
+}
+
+@media (max-width: 1480px) {
+  .topbar-search-pill {
+    min-width: 150px;
+    max-width: 195px;
+  }
+  .status-chip {
+    max-width: 220px;
+  }
+  .status-chip-secondary {
+    max-width: 155px;
+  }
+  .user-pill-btn {
+    max-width: 175px;
+  }
+  #userRoleBadge,
+  .user-role-text {
+    max-width: 130px;
+  }
+}
+
+@media (max-width: 1240px) {
+  .topbar-breadcrumb .breadcrumb-root,
+  .topbar-breadcrumb .breadcrumb-sep {
+    display: none;
+  }
+  .status-chip-secondary {
+    display: none;
+  }
+  #btnToggleShellDrawer span,
+  #btnRefresh .btn-label {
+    display: none;
+  }
+  #btnToggleShellDrawer svg {
+    margin-right: 0 !important;
+  }
+}
+
+/* 3. Global Form Inputs: ensure email & url inputs match text/number full-width styling */
+.form-group input[type="email"],
+.form-group input[type="url"],
+.form-group input[type="text"],
+.form-group input[type="number"],
+.form-group input[type="password"] {
+  width: 100%;
+  padding: 9px 12px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  height: 38px;
+  box-sizing: border-box;
+}
+
+/* 4. Global <select> Fix: eliminate double carets & 2-line option wrapping */
+select,
+.form-select,
+.form-group select {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  white-space: nowrap !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background-color: #ffffff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 10px center !important;
+  background-size: 14px 14px !important;
+  padding: 8px 32px 8px 12px;
+  height: 38px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+select::picker-icon {
+  display: none !important;
+}
+
+select::-ms-expand {
+  display: none;
+}
+
+.form-select.form-select-sm,
+select.form-select-sm {
+  width: auto !important;
+  height: 36px;
+  padding: 6px 30px 6px 11px;
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+
+/* 5. Search & Filter Toolbars: crisp single-row alignment & generous search width */
+.table-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.search-box-wrapper {
+  flex: 1 1 320px;
+  max-width: 520px;
+  min-width: 240px;
+}
+
+.search-box-wrapper .search-input {
+  width: 100%;
+  height: 36px;
+  font-size: 13px;
+}
+
+.table-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.table-filter-controls .btn {
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 6. Responsive Overview KPI Grid (no orphan cards at 993px) */
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 16px;
+}
+
+/* Card Header spacing & non-colliding buttons */
+.card-header {
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.card-header > div:first-child {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+/* Lowercase ms unit preservation on status pills */
+.status-pill-ms {
+  text-transform: none !important;
+}
+
+/* 7. Table Empty States: never right-align colspan empty states */
+.data-table td[colspan],
+.data-table td.text-center,
+.data-table td.table-empty-cell {
+  text-align: center !important;
+  padding: 36px 20px !important;
+  color: #64748b;
+  font-size: 13px;
+}
+
+/* 8. Extensions Table: fit cleanly at 1440px without horizontal clipping */
+#extDataTable th,
+#extDataTable td {
+  padding: 8px 8px;
+  font-size: 12.5px;
+}
+
+#extDataTable .ext-email-trigger {
+  max-width: 175px;
+}
+
+#extDataTable .table-actions-group {
+  gap: 3px;
+}
+
+#extDataTable .table-actions-group .btn {
+  padding: 3px 7px;
+  font-size: 11px;
+  height: 26px;
+  line-height: 18px;
+}
+
+/* 9. Firmware Repository: clean badges & non-wrapping status pills */
+#pane-firmware .data-table th,
+#pane-firmware .badge {
+  white-space: nowrap;
+}
+
+.fw-vendor-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  margin-right: 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #dbeafe;
+  vertical-align: middle;
+}
+
+/* 10. Live Device Shell: dark-themed controls & legible metadata contrast */
+.shell-header .shell-search-input,
+#shellSearchInput {
+  background-color: #0f172a !important;
+  border: 1px solid #334155 !important;
+  color: #f8fafc !important;
+  height: 30px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  width: 220px;
+}
+
+.shell-header .shell-search-input::placeholder,
+#shellSearchInput::placeholder {
+  color: #94a3b8;
+}
+
+.shell-header .shell-search-input:focus,
+#shellSearchInput:focus {
+  border-color: #38bdf8 !important;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2) !important;
+}
+
+.shell-header .btn-secondary {
+  background: #1e293b !important;
+  border-color: #334155 !important;
+  color: #e2e8f0 !important;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.shell-header .btn-secondary:hover {
+  background: #334155 !important;
+  border-color: #475569 !important;
+  color: #ffffff !important;
+}
+
+.shell-header .btn-primary {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 11.5px;
+}
+
+.shell-time {
+  color: #94a3b8 !important;
+}
+
+.shell-statusbar {
+  color: #cbd5e1 !important;
+  background: #0f172a !important;
+  border-top: 1px solid #1e293b !important;
+}
+
+/* 11. Overview Audit Stream: avoid premature mid-line clipping */
+.audit-stream-card .log-entry,
+.audit-stream-card .log-line {
+  gap: 10px;
+}
+
+.audit-stream-card .log-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 12. Settings Cards: uniform widths, clean button text, aligned GDPR grid */
+#subpane-settings-automation .card.form-card {
+  max-width: none !important;
+  width: 100%;
+}
+
+#subpane-settings-gdpr .grid-2col,
+#subpane-settings-branding .grid-2col {
+  align-items: start;
+}
+
+#btnUploadLogo {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 13. API v2 Scoped Keys & Webhooks UI Helpers */
+.scope-pill-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.scope-check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid #d5dce6;
+  background: #f8fafc;
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+}
+
+.scope-check-pill:hover {
+  border-color: #94a3b8;
+  background: #ffffff;
+}
+
+.scope-check-pill input {
+  margin: 0;
+  cursor: pointer;
+}
+
+.api-key-secret-banner {
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-top: 12px;
+}
+
+.api-key-secret-banner code {
+  display: block;
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: #ffffff;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+  font-size: 12.5px;
+  word-break: break-all;
+  color: #166534;
+}

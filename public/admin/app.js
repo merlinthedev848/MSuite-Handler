@@ -1098,7 +1098,7 @@
 
             <div class="health-meta-group">
 
-              <span class="health-latency">${escapeHtml(c.latency)}</span>
+              ${c.latency && c.latency !== '-' && c.latency !== '--' ? `<span class="health-latency">${escapeHtml(c.latency)}</span>` : ''}
 
               <span class="health-pill ${isOp ? 'op' : (isQuiet ? 'idle' : 'warn')}">${escapeHtml(badgeLabel)}</span>
 
@@ -4459,7 +4459,7 @@
 
     if (!data || !data.ok || !data.handsets.length) {
 
-      if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center">No physical handsets registered. Click "+ Register Physical Handset" to add one by MAC address.</td></tr>';
+      if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center">No physical handsets registered. Click "+ Register Handset" to add one by MAC address.</td></tr>';
 
       cachedHandsets = [];
 
@@ -6154,7 +6154,7 @@
 
         <tr>
 
-          <td style="font-weight: 500;">${u.username}</td> ${isSelf ? '<span class="badge badge-secondary" style="font-size:10px;">YOU</span>' : ''}</td>
+          <td style="font-weight: 500; white-space: nowrap;">${escapeHtml(u.username)} ${isSelf ? '<span class="badge badge-secondary" style="font-size:10px; margin-left: 6px; vertical-align: middle;">YOU</span>' : ''}</td>
 
           <td>${u.display_name}</td>
 
@@ -8780,6 +8780,80 @@
     }
   };
 
+  let cachedFirmwareList = [];
+
+  function renderFirmwareTable() {
+    const tbody = document.getElementById('firmwareTableBody');
+    const countBadge = document.getElementById('fwCountBadge');
+    if (!tbody) return;
+
+    const q = (document.getElementById('searchFirmware')?.value || '').toLowerCase().trim();
+    const vendorFilter = (document.getElementById('filterFwVendor')?.value || '').toLowerCase();
+    const statusFilter = (document.getElementById('filterFwStatus')?.value || '').toLowerCase();
+
+    const filtered = cachedFirmwareList.filter(f => {
+      if (vendorFilter && String(f.brandName || '').toLowerCase() !== vendorFilter) return false;
+      if (statusFilter === 'cached' && !f.isDownloaded) return false;
+      if (statusFilter === 'cloud' && (f.isDownloaded || !f.directDownloadUrl)) return false;
+      if (statusFilter === 'portal' && (f.isDownloaded || f.directDownloadUrl)) return false;
+      if (q) {
+        const hay = `${f.brandName} ${f.modelName} ${f.version} ${f.filename}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (countBadge) {
+      countBadge.textContent = filtered.length === cachedFirmwareList.length
+        ? `${cachedFirmwareList.length} images`
+        : `${filtered.length} / ${cachedFirmwareList.length} images`;
+    }
+
+    if (!filtered.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center muted">No firmware images match your filter.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = filtered.map(f => {
+      const isDownloaded = f.isDownloaded;
+      const statusBadge = isDownloaded
+        ? '<span class="badge badge-success">Cached Locally</span>'
+        : f.directDownloadUrl
+          ? '<span class="badge badge-warning">Vendor Cloud</span>'
+          : '<span class="badge" style="background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1;">Vendor Portal</span>';
+
+      const sizeDisplay = (!f.fileSizeFormatted || f.fileSizeFormatted === '--' || f.fileSizeFormatted === '0 MB' || f.fileSizeFormatted === '0.0 MB')
+        ? '<span class="muted">&mdash;</span>'
+        : escapeHtml(f.fileSizeFormatted);
+
+      return `
+        <tr>
+          <td><span class="fw-vendor-badge">${escapeHtml(f.brandName)}</span><span style="font-weight: 500; color: #0f172a;">${escapeHtml(f.modelName)}</span></td>
+          <td><code>${escapeHtml(f.version)}</code></td>
+          <td><code class="text-xs">${escapeHtml(f.filename)}</code></td>
+          <td>${statusBadge}</td>
+          <td style="white-space: nowrap;">${sizeDisplay}</td>
+          <td style="text-align: right; white-space: nowrap;">
+            ${isDownloaded
+              ? '<span class="text-xs muted" style="color: #10b981; font-weight: 600;">Option 66 Ready</span>'
+              : f.directDownloadUrl
+                ? `<button class="btn btn-xs btn-primary" onclick="autoDownloadFirmware('${jsAttr(f.brandId)}', '${jsAttr(f.id)}')">Cache Locally</button>`
+                : `<div style="display: inline-flex; gap: 6px;">
+                     <button class="btn btn-xs btn-primary" onclick="window.openFirmwareUploadModal('${jsAttr(f.brandId)}', '${jsAttr(f.id)}', '${jsAttr(f.brandName)}', '${jsAttr(f.modelName)}')" title="Upload official binary file (.rom / .bin)">Upload</button>
+                     <button class="btn btn-xs btn-secondary" onclick="window.promptCustomFirmwareUrl ? window.promptCustomFirmwareUrl('${jsAttr(f.brandId)}', '${jsAttr(f.id)}', '${jsAttr(f.brandName)}', '${jsAttr(f.modelName)}') : promptCustomFirmwareUrl('${jsAttr(f.brandId)}', '${jsAttr(f.id)}', '${jsAttr(f.brandName)}', '${jsAttr(f.modelName)}')" title="Enter custom direct download URL">URL</button>
+                     ${f.portalUrl ? `<a href="${escapeHtml(f.portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-secondary" title="Open vendor support portal in new tab" style="text-decoration: none;">Portal</a>` : ''}
+                   </div>`
+            }
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  document.getElementById('searchFirmware')?.addEventListener('input', renderFirmwareTable);
+  document.getElementById('filterFwVendor')?.addEventListener('change', renderFirmwareTable);
+  document.getElementById('filterFwStatus')?.addEventListener('change', renderFirmwareTable);
+
   // Load firmware repository table
   async function loadFirmwareRepository() {
     const tbody = document.getElementById('firmwareTableBody');
@@ -8787,7 +8861,7 @@
 
     const data = await fetchJson('/api/admin/firmware/status');
     const catalog = data?.catalog || {};
-    
+
     // Flatten models from each brand across handsets and routers
     const list = [];
     if (Array.isArray(catalog.handsets)) {
@@ -8836,41 +8910,23 @@
       });
     }
 
+    cachedFirmwareList = list;
+
+    // Populate manufacturer filter options dynamically
+    const vendorSel = document.getElementById('filterFwVendor');
+    if (vendorSel) {
+      const prev = vendorSel.value;
+      const vendors = Array.from(new Set(list.map(f => f.brandName).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+      vendorSel.innerHTML = '<option value="">All Manufacturers</option>' + vendors.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+      if (vendors.includes(prev)) vendorSel.value = prev;
+    }
+
     if (!list.length) {
       tbody.innerHTML = '<tr><td colspan="6" class="text-center muted">No firmware images cataloged.</td></tr>';
       return;
     }
 
-    tbody.innerHTML = list.map(f => {
-      const isDownloaded = f.isDownloaded;
-      const statusBadge = isDownloaded 
-        ? '<span class="badge badge-success">Cached Locally</span>'
-        : f.directDownloadUrl
-          ? '<span class="badge badge-warning">Vendor Cloud</span>'
-          : '<span class="badge" style="background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1;">Vendor Portal</span>';
-
-      return `
-        <tr>
-          <td>${f.brandName.toUpperCase()} ${f.modelName}</td>
-          <td><code>${f.version}</code></td>
-          <td><code class="text-xs">${f.filename}</code></td>
-          <td>${statusBadge}</td>
-          <td>${f.fileSizeFormatted}</td>
-          <td style="text-align: right; white-space: nowrap;">
-            ${isDownloaded 
-              ? '<span class="text-xs muted" style="color: #10b981; font-weight: 600;">Option 66 Ready</span>' 
-              : f.directDownloadUrl 
-                ? `<button class="btn btn-xs btn-primary" onclick="autoDownloadFirmware('${f.brandId}', '${f.id}')">Cache Locally</button>`
-                : `<div style="display: inline-flex; gap: 6px;">
-                     <button class="btn btn-xs btn-primary" onclick="window.openFirmwareUploadModal('${f.brandId}', '${f.id}', '${f.brandName}', '${f.modelName}')" title="Upload official binary file (.rom / .bin)">Upload</button>
-                     <button class="btn btn-xs btn-secondary" onclick="window.promptCustomFirmwareUrl ? window.promptCustomFirmwareUrl('${f.brandId}', '${f.id}', '${f.brandName}', '${f.modelName}') : promptCustomFirmwareUrl('${f.brandId}', '${f.id}', '${f.brandName}', '${f.modelName}')" title="Enter custom direct download URL">URL</button>
-                     ${f.portalUrl ? `<a href="${f.portalUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-secondary" title="Open vendor support portal in new tab" style="text-decoration: none;">Portal</a>` : ''}
-                   </div>`
-            }
-          </td>
-        </tr>
-      `;
-    }).join('');
+    renderFirmwareTable();
   }
 
   document.getElementById('btnSyncAllFwRepository')?.addEventListener('click', async () => {
@@ -9402,10 +9458,10 @@
     }
 
     const latEl = document.getElementById('pingLatencyVal');
-    if (latEl) latEl.textContent = inst.last_ping_rtt ? `${inst.last_ping_rtt} ms` : '< 1 ms';
+    if (latEl) latEl.textContent = (inst.last_ping_rtt !== null && inst.last_ping_rtt !== undefined && inst.last_ping_rtt !== '') ? `${inst.last_ping_rtt} ms` : (inst.last_ping_status === 'CONNECTED' ? '< 1 ms' : '—');
 
     const details = document.getElementById('pingDetails');
-    if (details) details.textContent = `[${inst.name}] Protocol: SIP RFC 3261 · Target: ${inst.host}:${inst.sip_port} (${inst.sip_transport}) · ${inst.extension_count || 0} extensions assigned.`;
+    if (details) details.textContent = `[${inst.name}] Protocol: SIP RFC 3261 · Target: ${inst.host}:${inst.sip_port} (${inst.sip_transport}) · ${inst.extension_count || 0} extensions assigned${inst.last_ping_rtt ? ` · RTT: ${inst.last_ping_rtt} ms` : ''}.`;
   };
 
   function renderPbxInstancesTable(instances) {
@@ -9437,7 +9493,7 @@
           <td>${p.extension_count || 0} ext</td>
           <td>${syncBadge}</td>
           <td>
-            <span class="status-pill ${p.last_ping_status === 'FAILED' ? 'degraded' : 'operational'}" style="font-size: 11px; padding: 2px 8px;">
+            <span class="status-pill status-pill-ms ${p.last_ping_status === 'FAILED' ? 'degraded' : 'operational'}" style="font-size: 11px; padding: 2px 8px;">
               ${rttText}
             </span>
           </td>
@@ -10389,6 +10445,174 @@
       }, 20);
     });
   };
+
+  // ============================================================================
+  // v2.3.0: Master API Key Mask Toggle + Scoped API Keys + Signed Webhooks UI
+  // ============================================================================
+  document.getElementById('btnToggleApiKey')?.addEventListener('click', () => {
+    const input = document.getElementById('cfgApiKey');
+    const btn = document.getElementById('btnToggleApiKey');
+    if (!input || !btn) return;
+    const showing = input.type === 'text';
+    input.type = showing ? 'password' : 'text';
+    btn.textContent = showing ? 'Show' : 'Hide';
+  });
+
+  async function loadScopedApiKeys() {
+    const tbody = document.getElementById('scopedApiKeysTableBody');
+    if (!tbody) return;
+    const data = await fetchJson('/api/admin/api-keys');
+    if (!data || !data.ok) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center muted">Unable to load scoped API keys.</td></tr>';
+      return;
+    }
+    const keys = data.keys || [];
+    if (!keys.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center muted">No scoped API keys issued yet. Create one above to connect external tools or internal services.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = keys.map(k => {
+      const scopes = Array.isArray(k.scopes) ? k.scopes : [];
+      const scopeHtml = scopes.map(s => `<span class="tag" style="margin: 2px 3px 2px 0;">${escapeHtml(s)}</span>`).join('');
+      const lastUsed = k.last_used_at ? new Date(k.last_used_at).toLocaleString() : '<span class="muted">Never</span>';
+      return `
+        <tr>
+          <td style="font-weight: 500;">${escapeHtml(k.name)}</td>
+          <td><code>${escapeHtml(k.key_prefix)}...</code></td>
+          <td style="max-width: 320px;">${scopeHtml}</td>
+          <td style="white-space: nowrap;">${escapeHtml(k.rate_limit_rpm || 120)} req/min</td>
+          <td style="white-space: nowrap;">${lastUsed}</td>
+          <td style="text-align: right; white-space: nowrap;">
+            <button type="button" class="btn btn-xs btn-ghost-danger" onclick="window.revokeScopedApiKey('${jsAttr(k.id)}', '${jsAttr(k.name)}')">Revoke</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  window.revokeScopedApiKey = async (id, name) => {
+    if (!confirm(`Revoke scoped API key "${name}"? Any integration using it will immediately lose access.`)) return;
+    const res = await fetchJson(`/api/admin/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res && res.ok) {
+      window.showToast(`Revoked API key "${name}".`, 'success');
+      loadScopedApiKeys();
+    } else {
+      window.showToast(res?.error || 'Failed to revoke API key.', 'error');
+    }
+  };
+
+  document.getElementById('formCreateScopedApiKey')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = document.getElementById('newApiKeyName')?.value.trim();
+    const rateLimitRpm = parseInt(document.getElementById('newApiKeyRateLimit')?.value || '120', 10) || 120;
+    const scopes = Array.from(document.querySelectorAll('#apiKeyScopesGrid input[type="checkbox"]:checked')).map(cb => cb.value);
+    if (!name || !scopes.length) {
+      window.showToast('Provide a key label and select at least one scope.', 'warning');
+      return;
+    }
+    const res = await fetchJson('/api/admin/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, scopes, rateLimitRpm })
+    });
+    if (res && res.ok && res.apiKey) {
+      const reveal = document.getElementById('newApiKeyReveal');
+      const valEl = document.getElementById('newApiKeySecretValue');
+      if (valEl) valEl.textContent = res.apiKey;
+      if (reveal) reveal.classList.remove('hidden');
+      document.getElementById('newApiKeyName').value = '';
+      window.showToast(`Issued scoped API key "${name}".`, 'success');
+      loadScopedApiKeys();
+    } else {
+      window.showToast(res?.error || 'Failed to issue scoped API key.', 'error');
+    }
+  });
+
+  document.getElementById('btnCopyNewScopedKey')?.addEventListener('click', () => {
+    const k = document.getElementById('newApiKeySecretValue')?.textContent;
+    if (k) window.copyToClipboard(k, 'Scoped API key copied!');
+  });
+
+  async function loadWebhooksList() {
+    const tbody = document.getElementById('webhooksTableBody');
+    if (!tbody) return;
+    const data = await fetchJson('/api/admin/webhooks');
+    if (!data || !data.ok) {
+      tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">Unable to load webhook subscriptions.</td></tr>';
+      return;
+    }
+    const hooks = data.webhooks || [];
+    if (!hooks.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">No outbound webhooks registered yet.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = hooks.map(w => {
+      const events = Array.isArray(w.events) ? w.events : ['*'];
+      const eventsHtml = events.map(ev => `<span class="tag" style="margin: 2px 3px 2px 0;">${escapeHtml(ev)}</span>`).join('');
+      return `
+        <tr>
+          <td style="font-weight: 500;">${escapeHtml(w.name)}</td>
+          <td><code class="text-xs">${escapeHtml(w.url)}</code></td>
+          <td>${eventsHtml}</td>
+          <td><span class="badge ${w.enabled ? 'badge-success' : 'badge-secondary'}">${w.enabled ? 'Active' : 'Disabled'}</span></td>
+          <td style="text-align: right; white-space: nowrap;">
+            <div class="table-actions-group" style="justify-content: flex-end;">
+              <button type="button" class="btn btn-xs btn-secondary" onclick="window.testWebhookSubscription('${jsAttr(w.id)}', '${jsAttr(w.name)}')">Test Ping</button>
+              <button type="button" class="btn btn-xs btn-ghost-danger" onclick="window.deleteWebhookSubscription('${jsAttr(w.id)}', '${jsAttr(w.name)}')">Delete</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  window.testWebhookSubscription = async (id, name) => {
+    const res = await fetchJson(`/api/admin/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' });
+    if (res && res.ok) {
+      window.showToast(`Test event dispatched to "${name}".`, 'success');
+    } else {
+      window.showToast(res?.error || `Test delivery failed for "${name}".`, 'error');
+    }
+  };
+
+  window.deleteWebhookSubscription = async (id, name) => {
+    if (!confirm(`Delete webhook subscription "${name}"?`)) return;
+    const res = await fetchJson(`/api/admin/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res && res.ok) {
+      window.showToast(`Deleted webhook "${name}".`, 'success');
+      loadWebhooksList();
+    } else {
+      window.showToast(res?.error || 'Failed to delete webhook.', 'error');
+    }
+  };
+
+  document.getElementById('formCreateWebhook')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = document.getElementById('newWebhookName')?.value.trim();
+    const url = document.getElementById('newWebhookUrl')?.value.trim();
+    const rawEvents = document.getElementById('newWebhookEvents')?.value || '*';
+    const events = rawEvents.split(',').map(s => s.trim()).filter(Boolean);
+    if (!name || !url) return;
+    const res = await fetchJson('/api/admin/webhooks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, url, events: events.length ? events : ['*'] })
+    });
+    if (res && res.ok) {
+      document.getElementById('newWebhookName').value = '';
+      document.getElementById('newWebhookUrl').value = '';
+      window.showToast(`Registered webhook "${name}". Signing secret: ${res.webhook?.secret || 'generated'}`, 'success');
+      loadWebhooksList();
+    } else {
+      window.showToast(res?.error || 'Failed to register webhook.', 'error');
+    }
+  });
+
+  // Auto-load API v2 keys & webhooks when opening Access Control & Webhooks subtab
+  document.querySelector('[data-subtab="settings-security"]')?.addEventListener('click', () => {
+    loadScopedApiKeys();
+    loadWebhooksList();
+  });
 
   // Close topmost open modal on Escape key
   document.addEventListener('keydown', (e) => {
