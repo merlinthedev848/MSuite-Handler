@@ -1012,7 +1012,7 @@
                 <div class="form-group">
                   <label>Company Logo Image</label>
                   <div style="display: flex; gap: 8px; align-items: center;">
-                    <input type="file" id="logoFileInput" accept="image/png,image/jpeg,image/svg+xml,image/x-icon,image/webp" style="display: none;">
+                    <input type="file" id="logoFileInput" accept="image/png,image/jpeg,image/x-icon,image/webp" style="display: none;">
                     <button type="button" class="btn btn-secondary" id="btnUploadLogo">Choose Logo File...</button>
                     <span id="logoFileName" class="muted" style="font-size: 12px;">No file selected</span>
                   </div>
@@ -1745,26 +1745,26 @@
             <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: #64748b;">
               Active PBX Profile (From Global Settings)
             </div>
-            <a href="#" id="linkEditGlobalPbx" style="font-size: 12px; color: #2563eb; text-decoration: none; font-weight: 600;">
+            <button type="button" id="linkEditGlobalPbx" style="background: none; border: none; padding: 0; cursor: pointer; font-size: 12px; color: #2563eb; text-decoration: none; font-weight: 600;">
               Manage in Global Settings
-            </a>
+            </button>
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12.5px;">
             <div>
               <span class="muted" style="font-size: 11px;">PBX Target:</span><br>
-              <span id="syncCardHost" style="color: #0f172a; font-weight: 500;">pbx.chriskendall.media</strong>
+              <span id="syncCardHost" style="color: #0f172a; font-weight: 500;">pbx.chriskendall.media</span>
             </div>
             <div>
               <span class="muted" style="font-size: 11px;">Integration Engine:</span><br>
-              <span id="syncCardEngine" style="color: #0f172a; font-weight: 500;">Yeastar REST API (Port 8260)</strong>
+              <span id="syncCardEngine" style="color: #0f172a; font-weight: 500;">Yeastar REST API (Port 8260)</span>
             </div>
             <div>
               <span class="muted" style="font-size: 11px;">API / AMI Account:</span><br>
-              <span id="syncCardUser" style="color: #0f172a; font-weight: 500;">perfexapi</strong>
+              <span id="syncCardUser" style="color: #0f172a; font-weight: 500;">perfexapi</span>
             </div>
             <div>
               <span class="muted" style="font-size: 11px;">Connection Security:</span><br>
-              <span id="syncCardSecurity" style="color: #0f172a; font-weight: 500;">HTTPS (Encrypted)</strong>
+              <span id="syncCardSecurity" style="color: #0f172a; font-weight: 500;">HTTPS (Encrypted)</span>
             </div>
           </div>
         </div>
@@ -2041,7 +2041,6 @@
         </div>
       </div>
     </div>
-  </div>
   </div>
 
   <!-- Edit Router Custom Script Modal -->
@@ -2471,7 +2470,7 @@
             <input type="file" id="abCsvFileInput" accept=".csv,text/csv,text/plain" class="form-control" style="padding: 8px;">
             <small class="muted" style="display: block; margin-top: 4px;">
               Supported columns: <code>Name, Number, Extension, Mobile, Email, Company, Department, Notes</code>
-              (<a href="#" id="linkModalDownloadSampleCsv" style="color: #2563eb; text-decoration: underline;">Download sample CSV</a>)
+              (<button type="button" id="linkModalDownloadSampleCsv" style="background: none; border: none; padding: 0; cursor: pointer; font-size: inherit; color: #2563eb; text-decoration: underline;">Download sample CSV</button>)
             </small>
           </div>
 

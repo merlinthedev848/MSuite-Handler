@@ -867,7 +867,7 @@ export function startPbxSyncDaemon(): void {
   const mins = config?.auto_sync_interval_mins || 5;
   const isEnabled = config?.auto_sync_enabled !== 0;
 
-  setTimeout(runAutoPbxSync, 15000);
+  setTimeout(runAutoPbxSync, 15000).unref();
   if (isEnabled) {
     pbxSyncTimer = setInterval(runAutoPbxSync, mins * 60 * 1000);
     pbxSyncTimer.unref();

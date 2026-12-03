@@ -114,7 +114,7 @@
 
 
 
-    toast.innerHTML = `<span>${icon}</span> <span>${message}</span>`;
+    toast.innerHTML = `<span>${icon}</span> <span>${escapeHtml(message)}</span>`;
 
     container.appendChild(toast);
 
@@ -1811,7 +1811,7 @@
 
   window.downloadDbBackup = async function(filename) {
     try {
-      const token = localStorage.getItem('ckm_admin_token') || '';
+      const token = getAuthToken();
       const resp = await fetch(`/api/admin/backups/${encodeURIComponent(filename)}/download`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
@@ -4511,7 +4511,7 @@
 
 
 
-    document.getElementById('editHandsetTitle').textContent = `Edit Provisioning Profile &mdash; ${res.brand.toUpperCase()} ${res.model || ''}`;
+    document.getElementById('editHandsetTitle').textContent = `Edit Provisioning Profile — ${res.brand.toUpperCase()} ${res.model || ''}`;
 
     document.getElementById('editHandsetSub').textContent = `Device MAC: ${mac.toUpperCase()} | Assigned to Extension ${res.extension} (${res.displayName})`;
 
@@ -5041,7 +5041,7 @@
 
 
 
-    document.getElementById('editRouterTitle').textContent = `Edit VoIP Script &mdash; ${res.siteName} (${res.brand.toUpperCase()} ${res.model || ''})`;
+    document.getElementById('editRouterTitle').textContent = `Edit VoIP Script — ${res.siteName} (${res.brand.toUpperCase()} ${res.model || ''})`;
 
     document.getElementById('editRouterSub').textContent = `Target Platform: ${res.brand.toUpperCase()} | File: ${res.filename}`;
 
@@ -6144,7 +6144,7 @@
 
       const perms = isSuper ? ['Full Superadmin Access'] : (u.permissions || []);
 
-      const permPills = perms.map(p => `<span class="tag" style="margin: 2px 2px 2px 0;">${p}</span>`).join('');
+      const permPills = perms.map(p => `<span class="tag" style="margin: 2px 2px 2px 0;">${escapeHtml(p)}</span>`).join('');
 
       const isSelf = currentUser && currentUser.id === u.id;
 
@@ -6154,23 +6154,23 @@
 
         <tr>
 
-          <td style="font-weight: 500;">${u.username}</td> ${isSelf ? '<span class="badge badge-secondary" style="font-size:10px;">YOU</span>' : ''}</td>
+          <td style="font-weight: 500;">${escapeHtml(u.username)} ${isSelf ? '<span class="badge badge-secondary" style="font-size:10px;">YOU</span>' : ''}</td>
 
-          <td>${u.display_name}</td>
+          <td>${escapeHtml(u.display_name)}</td>
 
-          <td><span class="badge ${isSuper ? 'badge-primary' : 'badge-secondary'}">${u.role.toUpperCase()}</span></td>
+          <td><span class="badge ${isSuper ? 'badge-primary' : 'badge-secondary'}">${escapeHtml((u.role || '').toUpperCase())}</span></td>
 
           <td style="max-width: 280px;">${permPills}</td>
 
           <td><span class="badge ${u.is_active ? 'badge-primary' : 'badge-secondary'}">${u.is_active ? 'Active' : 'Disabled'}</span></td>
 
-          <td>${u.last_login_at ? new Date(u.last_login_at).toLocaleString() : '<span class="muted">Never logged in</span>'}</td>
+          <td>${u.last_login_at ? escapeHtml(new Date(u.last_login_at).toLocaleString()) : '<span class="muted">Never logged in</span>'}</td>
 
           <td>
 
-            <button class="btn btn-sm btn-secondary" onclick="editUser(${u.id})">Edit</button>
+            <button class="btn btn-sm btn-secondary" onclick="editUser(${Number(u.id)})">Edit</button>
 
-            ${!isSelf ? `<button class="btn btn-sm btn-danger" onclick="deleteUser(${u.id}, '${u.username}')">Delete</button>` : ''}
+            ${!isSelf ? `<button class="btn btn-sm btn-danger" onclick="deleteUser(${Number(u.id)}, '${jsAttr(u.username)}')">Delete</button>` : ''}
 
           </td>
 
@@ -6796,11 +6796,11 @@
 
       const time = `${hours}:${minutes}:${seconds}.${ms}`;
 
-      const catClass = `shell-cat-${(item.category || 'system').toLowerCase()}`;
+      const catClass = `shell-cat-${escapeHtml((item.category || 'system').toLowerCase().replace(/[^a-z0-9_-]/g, ''))}`;
 
-      const lvlClass = `shell-lvl-${item.level || 'INFO'}`;
+      const lvlClass = `shell-lvl-${escapeHtml((item.level || 'INFO').replace(/[^A-Za-z0-9_-]/g, ''))}`;
 
-      const devBadge = item.deviceIdentifier ? `<span class="shell-dev">[${item.deviceIdentifier}]</span> ` : '';
+      const devBadge = item.deviceIdentifier ? `<span class="shell-dev">[${escapeHtml(item.deviceIdentifier)}]</span> ` : '';
 
 
 
@@ -6808,13 +6808,13 @@
 
         <div class="shell-entry">
 
-          <span class="shell-time">${time}</span>
+          <span class="shell-time">${escapeHtml(time)}</span>
 
-          <span class="shell-cat ${catClass}">${item.category}</span>
+          <span class="shell-cat ${catClass}">${escapeHtml(item.category)}</span>
 
-          <span class="shell-msg ${lvlClass}">${devBadge}${item.message}</span>
+          <span class="shell-msg ${lvlClass}">${devBadge}${escapeHtml(item.message)}</span>
 
-          <span class="shell-ip">${item.ipAddress || ''}</span>
+          <span class="shell-ip">${escapeHtml(item.ipAddress || '')}</span>
 
         </div>
 
@@ -7639,7 +7639,7 @@
 
           id: e.extension,
 
-          title: `Ext ${e.extension} &mdash; ${e.display_name || 'Extension'}`,
+          title: `Ext ${e.extension} — ${e.display_name || 'Extension'}`,
 
           tag: 'Extension',
 
@@ -7739,13 +7739,13 @@
 
         <div class="palette-item-left">
 
-          <span class="palette-item-icon">${item.icon}</span>
+          <span class="palette-item-icon">${escapeHtml(item.icon)}</span>
 
-          <span>${item.title}</span>
+          <span>${escapeHtml(item.title)}</span>
 
         </div>
 
-        <span class="palette-item-tag">${item.tag}</span>
+        <span class="palette-item-tag">${escapeHtml(item.tag)}</span>
 
       </div>
 
@@ -8115,7 +8115,7 @@
 
       l.id,
 
-      l.action,
+      l.event_type || l.action || '',
 
       l.details || '',
 
@@ -8365,25 +8365,25 @@
 
         <tr>
 
-          <td><code style="font-weight: 500;">${d.mac_address}</code></td>
+          <td><code style="font-weight: 500;">${escapeHtml(d.mac_address)}</code></td>
 
-          <td>${(d.brand || 'Yealink').toUpperCase()} ${d.model || ''}</td>
+          <td>${escapeHtml((d.brand || 'Yealink').toUpperCase())} ${escapeHtml(d.model || '')}</td>
 
-          <td><span class="font-mono">${d.ip_address}</span></td>
+          <td><span class="font-mono">${escapeHtml(d.ip_address)}</span></td>
 
           <td><span class="badge" style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a;">Pending Adoption</span></td>
 
-          <td>${new Date(d.last_seen_at).toLocaleTimeString()}</td>
+          <td>${escapeHtml(new Date(d.last_seen_at).toLocaleTimeString())}</td>
 
           <td style="text-align: right;">
 
             <div style="display: inline-flex; gap: 4px;">
 
-              <button class="btn btn-sm btn-outline" onclick="window.viewDeviceLogs('${d.mac_address}', 'discovered', { mac: '${d.mac_address}', brand: '${d.brand}', ip: '${d.ip_address}' })">Logs</button>
+              <button class="btn btn-sm btn-outline" onclick="window.viewDeviceLogs('${jsAttr(d.mac_address)}', 'discovered', { mac: '${jsAttr(d.mac_address)}', brand: '${jsAttr(d.brand)}', ip: '${jsAttr(d.ip_address)}' })">Logs</button>
 
-              <button class="btn btn-sm btn-primary" onclick="window.openAdoptModal('${d.mac_address}', '${d.brand}', '${d.model}')">Adopt Device</button>
+              <button class="btn btn-sm btn-primary" onclick="window.openAdoptModal('${jsAttr(d.mac_address)}', '${jsAttr(d.brand)}', '${jsAttr(d.model)}')">Adopt Device</button>
 
-              <button class="btn btn-sm btn-secondary" onclick="window.ignoreDiscoveredDevice('${d.mac_address}')">Dismiss</button>
+              <button class="btn btn-sm btn-secondary" onclick="window.ignoreDiscoveredDevice('${jsAttr(d.mac_address)}')">Dismiss</button>
 
             </div>
 
@@ -8851,20 +8851,20 @@
 
       return `
         <tr>
-          <td>${f.brandName.toUpperCase()} ${f.modelName}</td>
-          <td><code>${f.version}</code></td>
-          <td><code class="text-xs">${f.filename}</code></td>
+          <td>${escapeHtml((f.brandName || '').toUpperCase())} ${escapeHtml(f.modelName)}</td>
+          <td><code>${escapeHtml(f.version)}</code></td>
+          <td><code class="text-xs">${escapeHtml(f.filename)}</code></td>
           <td>${statusBadge}</td>
-          <td>${f.fileSizeFormatted}</td>
+          <td>${escapeHtml(f.fileSizeFormatted)}</td>
           <td style="text-align: right; white-space: nowrap;">
             ${isDownloaded 
               ? '<span class="text-xs muted" style="color: #10b981; font-weight: 600;">Option 66 Ready</span>' 
               : f.directDownloadUrl 
-                ? `<button class="btn btn-xs btn-primary" onclick="autoDownloadFirmware('${f.brandId}', '${f.id}')">Cache Locally</button>`
+                ? `<button class="btn btn-xs btn-primary" onclick="autoDownloadFirmware('${jsAttr(f.brandId)}', '${jsAttr(f.id)}')">Cache Locally</button>`
                 : `<div style="display: inline-flex; gap: 6px;">
-                     <button class="btn btn-xs btn-primary" onclick="window.openFirmwareUploadModal('${f.brandId}', '${f.id}', '${f.brandName}', '${f.modelName}')" title="Upload official binary file (.rom / .bin)">Upload</button>
-                     <button class="btn btn-xs btn-secondary" onclick="window.promptCustomFirmwareUrl ? window.promptCustomFirmwareUrl('${f.brandId}', '${f.id}', '${f.brandName}', '${f.modelName}') : promptCustomFirmwareUrl('${f.brandId}', '${f.id}', '${f.brandName}', '${f.modelName}')" title="Enter custom direct download URL">URL</button>
-                     ${f.portalUrl ? `<a href="${f.portalUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-secondary" title="Open vendor support portal in new tab" style="text-decoration: none;">Portal</a>` : ''}
+                     <button class="btn btn-xs btn-primary" onclick="window.openFirmwareUploadModal('${jsAttr(f.brandId)}', '${jsAttr(f.id)}', '${jsAttr(f.brandName)}', '${jsAttr(f.modelName)}')" title="Upload official binary file (.rom / .bin)">Upload</button>
+                     <button class="btn btn-xs btn-secondary" onclick="window.promptCustomFirmwareUrl ? window.promptCustomFirmwareUrl('${jsAttr(f.brandId)}', '${jsAttr(f.id)}', '${jsAttr(f.brandName)}', '${jsAttr(f.modelName)}') : promptCustomFirmwareUrl('${jsAttr(f.brandId)}', '${jsAttr(f.id)}', '${jsAttr(f.brandName)}', '${jsAttr(f.modelName)}')" title="Enter custom direct download URL">URL</button>
+                     ${f.portalUrl ? `<a href="${escapeHtml(f.portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-secondary" title="Open vendor support portal in new tab" style="text-decoration: none;">Portal</a>` : ''}
                    </div>`
             }
           </td>

@@ -23,12 +23,11 @@ export function substituteTemplateVariables(raw: string, config: Partial<ServerC
   const pbxPort = String(config?.pbx_port || 5060);
   const pbxTransport = String(config?.pbx_transport || 'UDP');
 
-    const extVal = accountCfg?.extension || '';
+  const extVal = accountCfg?.extension || '';
   const userVal = accountCfg?.username || extVal;
   const passVal = accountCfg?.password || '';
   const displayVal = accountCfg?.displayName || `Ext ${extVal}`;
 
-  return raw
   return raw
     .replace(/\{\$domain\}/gi, () => domain)
     .replace(/\{\$dataHandlerUrl\}/gi, () => domain)

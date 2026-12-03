@@ -9,6 +9,7 @@ import systemDb, { logActivity } from '../database/systemDb';
 import { broadcastDeviceLog } from './telemetryStream';
 import { FirmwareBinaryRow } from '../types/models';
 import { HANDSET_CATALOG, ROUTER_CATALOG, DeviceModelMeta } from '../templates/catalog';
+import { assertSafeDownloadUrl } from './urlSafety';
 
 export interface FirmwareRecord {
   id?: number;
@@ -256,20 +257,25 @@ function fetchBinaryStream(
       return reject(new Error('Too many HTTP redirects following vendor download URL.'));
     }
 
-    const parsedUrl = new URL(targetUrl);
+    const parsedUrl = assertSafeDownloadUrl(targetUrl);
     const client = parsedUrl.protocol === 'https:' ? https : http;
 
-    const req = client.get(targetUrl, {
+    const req = client.get(parsedUrl.toString(), {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) CKM-Handler-FirmwareDownloader/1.0',
         'Accept': '*/*'
       },
       timeout: 120000 // 2 minute timeout for large binary packages
     }, (res) => {
-      // Follow Redirects
+      // Follow Redirects (re-validating against SSRF on every hop)
       if ([301, 302, 303, 307, 308].includes(res.statusCode || 0) && res.headers.location) {
-        const nextUrl = new URL(res.headers.location, targetUrl).toString();
+        const nextUrl = new URL(res.headers.location, parsedUrl.toString()).toString();
         res.resume();
+        try {
+          assertSafeDownloadUrl(nextUrl);
+        } catch (err) {
+          return reject(err);
+        }
         return resolve(fetchBinaryStream(nextUrl, destPath, redirectCount + 1));
       }
 
@@ -331,31 +337,7 @@ function fetchBinaryStream(
 }
 
 function validateExternalDownloadUrl(rawUrl: string): void {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error('Invalid firmware download URL.');
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Firmware download URL must use http:// or https://.');
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^(fc|fd|fe80)/i.test(host)
-  ) {
-    throw new Error('Firmware download URL cannot target loopback, private, or link-local addresses.');
-  }
+  assertSafeDownloadUrl(rawUrl);
 }
 
 // --------------------------------------------------------------------------

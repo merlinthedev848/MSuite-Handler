@@ -49,6 +49,15 @@ function validEmail(value: string): boolean {
   return value === '' || EMAIL_RE.test(value);
 }
 
+function escapeHtml(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function parseExpiryHours(value: unknown): number | null {
   if (value === undefined || value === null || value === '') return 72;
   const hours = parseInt(String(value), 10);
@@ -1980,7 +1989,7 @@ router.post('/api/admin/smtp/test', adminAuth, requirePermission('manage_pbx'), 
     text: `This is an automated test message confirming that your outbound SMTP gateway configuration is working properly on ${req.get('host') || 'your PBX server'}.\n\nTimestamp: ${new Date().toISOString()}`,
     html: `<div style="font-family:sans-serif;padding:20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
       <h2 style="color:#2563eb;margin-top:0;">MerlinSIP SMTP Test</h2>
-      <p>This is a test notification confirming that the outbound SMTP mailer configuration on <strong>${req.get('host') || 'your server'}</strong> is functional.</p>
+      <p>This is a test notification confirming that the outbound SMTP mailer configuration on <strong>${escapeHtml(req.get('host') || 'your server')}</strong> is functional.</p>
       <p style="color:#64748b;font-size:12px;">Dispatched at: ${new Date().toUTCString()}</p>
     </div>`
   });
@@ -2122,7 +2131,7 @@ router.post('/api/admin/routers', adminAuth, requirePermission('manage_routers')
     String(model || '').trim(),
     String(macAddress || '').trim(),
     String(lanSubnet || '192.168.1.1/24').trim(),
-    parseInt(voiceVlanId || '20', 10),
+    parseInt(String(voiceVlanId || '20'), 10) || 20,
     String(voiceSubnet || '10.20.0.1/24').trim(),
     disableSipAlg ? 1 : 0,
     enableQos ? 1 : 0,
@@ -2496,7 +2505,7 @@ router.get('/branding/logo', (req: Request, res: Response) => {
       res.setHeader('Content-Type', mime);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=3600');
-      return res.sendFile(filePath);
+      return res.sendFile(path.resolve(filePath));
     }
   } catch {
     // fallback
@@ -3226,10 +3235,10 @@ router.post('/api/admin/extensions/:ext/email-pin', adminAuth, requirePermission
     subject: `${brand} Provisioning Code for Extension ${cleanExt}`,
     text: `Hello ${ext.display_name || cleanExt},\n\nYour 8-digit ${brand} provisioning code is: ${formattedPin}\n\nOpen ${brand}, enter this code, and click Activate.\n`,
     html: `<div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;">
-      <h2 style="color:#1e293b;margin-top:0;">${brand} Quick Setup</h2>
-      <p>Hello <strong>${ext.display_name || `Extension ${cleanExt}`}</strong>,</p>
-      <p>Enter this 8-digit activation code in <strong>${brand}</strong> to automatically configure Extension <strong>${cleanExt}</strong>:</p>
-      <div style="font-size:28px;font-weight:700;letter-spacing:4px;text-align:center;padding:16px;background:#f0f9ff;color:#0369a1;border-radius:8px;margin:18px 0;">${formattedPin}</div>
+      <h2 style="color:#1e293b;margin-top:0;">${escapeHtml(brand)} Quick Setup</h2>
+      <p>Hello <strong>${escapeHtml(ext.display_name || `Extension ${cleanExt}`)}</strong>,</p>
+      <p>Enter this 8-digit activation code in <strong>${escapeHtml(brand)}</strong> to automatically configure Extension <strong>${escapeHtml(cleanExt)}</strong>:</p>
+      <div style="font-size:28px;font-weight:700;letter-spacing:4px;text-align:center;padding:16px;background:#f0f9ff;color:#0369a1;border-radius:8px;margin:18px 0;">${escapeHtml(formattedPin)}</div>
       <p style="font-size:12px;color:#64748b;">This single-use code expires in 72 hours.</p>
     </div>`
   });

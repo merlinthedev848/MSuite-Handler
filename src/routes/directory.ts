@@ -495,34 +495,4 @@ router.get(['/phonebook/cisco.xml', '/phonebook/spa.xml'], (req: Request, res: R
   return res.send(xml);
 });
 
-// 7. Gigaset & Poly XML Phonebooks
-router.get(['/phonebook/gigaset.xml', '/phonebook/poly.xml'], (req: Request, res: Response) => {
-  const result = getScopedContactsForRequest(req);
-  if (!result.authorized) {
-    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    return res.status(401).send(`<?xml version="1.0" encoding="UTF-8"?>\r\n<Directory><Title>Unauthorized</Title></Directory>`);
-  }
-
-  const vendor = req.path.includes('gigaset') ? 'Gigaset' : 'Poly';
-  broadcastDeviceLog('DESKPHONE', 'INFO', `${vendor} shared phonebook XML fetched (${result.contacts.length} entries)`, {
-    ipAddress: req.ip,
-    userAgent: req.headers['user-agent'] as string
-  });
-  let xml = '<?xml version="1.0" encoding="UTF-8"?>\r\n<Directory>\r\n';
-
-  for (const c of result.contacts) {
-    xml += '  <DirectoryEntry>\r\n';
-    xml += '    <Name>' + escapeXml(c.name) + '</Name>\r\n';
-    xml += '    <Telephone>' + escapeXml(c.number) + '</Telephone>\r\n';
-    if (c.mobile && c.mobile !== c.number) {
-      xml += '    <Telephone>' + escapeXml(c.mobile) + '</Telephone>\r\n';
-    }
-    xml += '  </DirectoryEntry>\r\n';
-  }
-
-  xml += '</Directory>';
-  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-  return res.send(xml);
-});
-
 export default router;

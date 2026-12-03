@@ -229,8 +229,8 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
         const room = `conv_${conversationId}`;
         io.to(room).emit('receive_message', broadcastPayload);
 
-        broadcastDeviceLog('MESSAGING', 'INFO', `Message sent by ${senderId} in [${conversationId}] (${messageType || 'text'}, ${content.length} chars)`, {
-          deviceIdentifier: senderId,
+        broadcastDeviceLog('MESSAGING', 'INFO', `Message sent by ${effectiveSenderId} in [${conversationId}] (${messageType || 'text'}, ${content.length} chars)`, {
+          deviceIdentifier: effectiveSenderId,
           ipAddress: clientIp
         });
 
@@ -257,8 +257,12 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
     // Real-Time Typing Indicator
     socket.on('typing_indicator', (payload: { conversationId: string; senderId: string; isTyping: boolean }) => {
       if (!payload || typeof payload !== 'object' || !payload.conversationId) return;
+      const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
       const room = `conv_${payload.conversationId}`;
-      socket.to(room).emit('user_typing', payload);
+      socket.to(room).emit('user_typing', {
+        ...payload,
+        senderId: boundExt || payload.senderId
+      });
     });
 
     socket.on('disconnect', () => {
