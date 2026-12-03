@@ -16,6 +16,8 @@ import chatFilesRouter from './routes/chatFiles';
 import gdprRouter from './routes/gdpr';
 import adminRouter from './routes/admin';
 import integrationApiRouter from './routes/integrationApi';
+import apiV2Router from './routes/apiV2';
+import internalApiRouter from './routes/internalApi';
 import firmwareRouter from './routes/firmwareRoute';
 import cwmpRouter from './routes/cwmpRoute';
 import selfServicePinRouter from './routes/selfServicePin';
@@ -66,6 +68,8 @@ app.use(chatFilesRouter);
 app.use(adminRouter);
 app.use(gdprRouter);
 app.use(integrationApiRouter);
+app.use(apiV2Router);
+app.use(internalApiRouter);
 app.use(selfServicePinRouter);
 app.use(licenseRouter);
 

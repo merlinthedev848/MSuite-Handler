@@ -42,6 +42,22 @@ export function getActiveSoftphones(): ActiveSoftphoneClient[] {
   return Array.from(connectedSoftphones.values()).sort((a, b) => a.extension.localeCompare(b.extension, undefined, { numeric: true }));
 }
 
+export function broadcastToSoftphones(eventName: string, payload: Record<string, unknown>, targetExtension?: string): number {
+  if (!activeIo) return 0;
+  if (targetExtension) {
+    let sent = 0;
+    for (const client of connectedSoftphones.values()) {
+      if (client.extension === targetExtension) {
+        activeIo.to(client.socketId).emit(eventName, payload);
+        sent++;
+      }
+    }
+    return sent;
+  }
+  activeIo.emit(eventName, payload);
+  return connectedSoftphones.size;
+}
+
 export function initializeSocketService(httpServer: HttpServer): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
     cors: {

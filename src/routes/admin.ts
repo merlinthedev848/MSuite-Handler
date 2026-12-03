@@ -29,6 +29,8 @@ import { encryptSecret, decryptSecret, isWebSha256Hash } from '../services/crede
 import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, RouterRow, DiscoveredDeviceRow, GdprRetentionPolicyRow, PhysicalHandsetRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { getSocketStats, getActiveSoftphones } from '../services/socketService';
 import { runDatabaseBackup, listBackups, resolveBackupPath } from '../services/backupService';
+import { createScopedApiKey, listScopedApiKeys, revokeScopedApiKey, VALID_API_SCOPES } from '../services/apiKeyService';
+import { createWebhook, listWebhooks, deleteWebhook, listWebhookDeliveries, dispatchWebhookEvent } from '../services/webhookService';
 import { registerSseClient, getRecentDeviceLogs, getFilteredDeviceLogs, clearDeviceLogs, broadcastDeviceLog } from '../services/telemetryStream';
 import { 
   getFirmwareCatalogStatus, 
@@ -3389,6 +3391,57 @@ router.delete('/api/admin/licenses/:id', adminAuth, requirePermission('manage_ex
   systemDb.prepare('DELETE FROM user_licenses WHERE id = ?').run(id);
   logActivity('USER_LICENSE_DELETED', `License [${existing.license_key}] removed from Ext ${existing.extension}`, req.ip);
   return res.json({ ok: true, message: 'User license deleted.' });
+});
+
+// Scoped External & Internal API Keys Management
+router.get('/api/admin/api-keys', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
+  return res.json({ ok: true, keys: listScopedApiKeys(), availableScopes: VALID_API_SCOPES });
+});
+
+router.post('/api/admin/api-keys', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
+  try {
+    const created = createScopedApiKey(req.body?.name, req.body?.scopes, req.body?.rateLimitRpm, req.body?.expiresInDays);
+    return res.status(201).json({ ok: true, key: created });
+  } catch (err: unknown) {
+    return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to create API key.' });
+  }
+});
+
+router.delete('/api/admin/api-keys/:id', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
+  const id = parseInt(String(req.params.id || ''), 10);
+  if (!id || !revokeScopedApiKey(id)) return res.status(404).json({ ok: false, error: 'API key not found.' });
+  return res.json({ ok: true, message: `API key #${id} revoked.` });
+});
+
+// Outbound Signed Webhooks Management
+router.get('/api/admin/webhooks', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
+  return res.json({ ok: true, webhooks: listWebhooks() });
+});
+
+router.post('/api/admin/webhooks', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
+  try {
+    const created = createWebhook(req.body?.name, req.body?.url, req.body?.events);
+    return res.status(201).json({ ok: true, webhook: created });
+  } catch (err: unknown) {
+    return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid webhook configuration.' });
+  }
+});
+
+router.delete('/api/admin/webhooks/:id', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
+  const id = parseInt(String(req.params.id || ''), 10);
+  if (!id || !deleteWebhook(id)) return res.status(404).json({ ok: false, error: 'Webhook not found.' });
+  return res.json({ ok: true, message: `Webhook #${id} deleted.` });
+});
+
+router.post('/api/admin/webhooks/:id/test', adminAuth, requirePermission('manage_settings'), async (req: Request, res: Response) => {
+  const id = parseInt(String(req.params.id || ''), 10);
+  const result = await dispatchWebhookEvent('webhook.test', { message: 'Admin triggered signed webhook test', domain: SERVER_DOMAIN }, id);
+  return res.json({ ok: result.delivered > 0, ...result });
+});
+
+router.get('/api/admin/webhooks/:id/deliveries', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
+  const id = parseInt(String(req.params.id || ''), 10);
+  return res.json({ ok: true, deliveries: listWebhookDeliveries(id) });
 });
 
 export default router;

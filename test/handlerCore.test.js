@@ -18,6 +18,18 @@ const {
   resetAlertStateForTest
 } = require('../dist/services/alertService');
 
+const {
+  createScopedApiKey,
+  verifyApiKey,
+  hasApiScope,
+  revokeScopedApiKey
+} = require('../dist/services/apiKeyService');
+
+const {
+  signWebhookPayload,
+  verifyWebhookSignature
+} = require('../dist/services/webhookService');
+
 test('credentialCrypto: AES-256-GCM at-rest round-trip & idempotency', () => {
   const secret = 'H~3oTGNGR-@WOT^-';
   const enc = encryptSecret(secret);
@@ -78,6 +90,33 @@ test('alertService: detects online -> offline transitions with cooldown deduplic
   // Stays offline within cooldown: no duplicate alert
   const repeat = await evaluateOfflineTransitions([{ extension: '500', displayName: 'Chris', pbxStatus: 'Unavailable' }]);
   assert.equal(repeat.length, 0);
+});
+
+test('apiKeyService: scoped API key create, verify, scope enforcement, and revoke', () => {
+  const created = createScopedApiKey('UnitTest External Client', ['read:extensions', 'provision:pins'], 60);
+  assert.ok(created.rawKey.startsWith('msk_'));
+
+  const ctx = verifyApiKey(created.rawKey);
+  assert.ok(ctx, 'Valid key must verify');
+  assert.equal(hasApiScope(ctx, 'read:extensions'), true);
+  assert.equal(hasApiScope(ctx, 'provision:pins'), true);
+  assert.equal(hasApiScope(ctx, 'write:extensions'), false);
+  assert.equal(hasApiScope(ctx, 'internal:bus'), false);
+
+  assert.equal(revokeScopedApiKey(created.id), true);
+  assert.equal(verifyApiKey(created.rawKey), null, 'Revoked key must fail verification');
+});
+
+test('webhookService: HMAC-SHA256 signing and tamper verification', () => {
+  const secret = 'whsec_test_signing_key_123';
+  const ts = '1795612800';
+  const body = JSON.stringify({ event: 'pin.issued', data: { extension: '503' } });
+  const sig = signWebhookPayload(secret, ts, body);
+
+  assert.ok(sig.startsWith('sha256='));
+  assert.equal(verifyWebhookSignature(secret, ts, body, sig), true);
+  assert.equal(verifyWebhookSignature(secret, ts, body + ' ', sig), false, 'Tampered body must fail');
+  assert.equal(verifyWebhookSignature('wrong_secret', ts, body, sig), false, 'Wrong secret must fail');
 });
 
 test('licenseService: generates unique per-user license keys and normalizes status', () => {
