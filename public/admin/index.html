@@ -9,7 +9,17 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/admin/style.css?v=2.3.0">
+  <link rel="stylesheet" href="/admin/style.css?v=2.4.0">
+  <script>
+    // Apply saved theme immediately before paint to avoid flash
+    (function() {
+      try {
+        if (localStorage.getItem('msuite_theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_) {}
+    })();
+  </script>
   <script>
     // Immediately populate live host domain across endpoints on DOM ready
     document.addEventListener('DOMContentLoaded', () => {
@@ -75,7 +85,7 @@
           <span class="status-dot" id="sidebarHealthDot"></span>
           <span id="sidebarHealthText">PBX: not probed</span>
         </div>
-        <span class="muted" style="font-size: 11px;">v2.3.0</span>
+        <span class="muted" style="font-size: 11px;">v2.4.0</span>
       </div>
     </aside>
 
@@ -120,6 +130,9 @@
 
           <!-- Actions & User Profile Group -->
           <div class="topbar-actions-group">
+            <button class="btn btn-icon btn-secondary" id="btnThemeToggle" type="button" title="Toggle Midnight NOC Dark Mode" aria-label="Toggle dark or light theme">
+              <span class="btn-icon-symbol" id="themeToggleIcon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg></span>
+            </button>
             <button class="btn btn-icon btn-secondary" id="btnRefresh" type="button" title="Refresh Telemetry & Data" aria-label="Refresh telemetry and dashboard data">
               <span class="btn-icon-symbol"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg></span>
               <span class="btn-label">Refresh</span>
@@ -140,20 +153,36 @@
 
       <!-- TAB 1: OVERVIEW -->
       <section class="tab-pane active" id="pane-overview">
-        <!-- Omada / GenieACS Executive Pulse Banner -->
-        <div class="system-pulse-banner">
-          <div class="pulse-left">
-            <span class="pulse-radar-dot"></span>
-            <div>
-              <div class="pulse-title" id="pulseTitle">Checking services</div>
-              <div class="pulse-subtitle" id="pulseSubtitle">Loading live provisioning status.</div>
+        <!-- Executive NOC Command Hero -->
+        <div class="system-pulse-banner noc-hero-banner">
+          <div class="noc-hero-top">
+            <div class="pulse-left">
+              <span class="pulse-radar-dot"></span>
+              <div>
+                <div class="noc-hero-eyebrow">MSUITE TELEPHONY COMMAND CENTER</div>
+                <div class="pulse-title" id="pulseTitle">Checking services</div>
+                <div class="pulse-subtitle" id="pulseSubtitle">Loading live provisioning status.</div>
+              </div>
+            </div>
+            <div class="noc-hero-actions">
+              <button type="button" class="btn btn-sm noc-hero-btn-primary" onclick="document.getElementById('btnTriggerQuickSync')?.click()" title="Run read-only PBX extension sync">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                <span>Sync PBX</span>
+              </button>
+              <button type="button" class="btn btn-sm noc-hero-btn" onclick="switchTab('extensions'); setTimeout(() => document.getElementById('btnOpenAddExtModal')?.click(), 60);" title="Create a new SIP extension">
+                <span>+ New Extension</span>
+              </button>
+              <a href="/api/v2/docs" target="_blank" rel="noopener noreferrer" class="btn btn-sm noc-hero-btn" style="text-decoration: none;" title="Open External REST API v2 Documentation">
+                <span>API v2 Docs</span>
+              </a>
+              <button class="btn btn-sm noc-hero-btn" id="btnOpenEndpointsModal" type="button" title="View Public Client & Provisioning URLs" aria-label="View public client and provisioning URLs">Client Endpoints</button>
             </div>
           </div>
-          <div class="pulse-right">
-            <span class="pulse-chip" id="chipPbxHealth" style="cursor: pointer;" title="Click to probe active PBX Core latency">PBX: not probed</span>
-            <span class="pulse-chip" id="chipAutoAdoptStatus" style="cursor: pointer;" title="Click to toggle Zero-Touch Auto-Adoption">Auto-Adopt: Disabled</span>
-            <span class="pulse-chip" id="chipAutoSyncStatus" style="cursor: pointer;" title="Click to trigger PBX extension sync">Auto-Sync: Active (5m)</span>
-            <button class="btn btn-sm btn-light" id="btnOpenEndpointsModal" type="button" title="View Public Client & Provisioning URLs" aria-label="View public client and provisioning URLs">Client Endpoints</button>
+          <div class="noc-hero-strip">
+            <span class="pulse-chip noc-hero-chip" id="chipPbxHealth" style="cursor: pointer;" title="Click to probe active PBX Core latency">PBX: not probed</span>
+            <span class="pulse-chip noc-hero-chip" id="chipAutoAdoptStatus" style="cursor: pointer;" title="Click to toggle Zero-Touch Auto-Adoption">Auto-Adopt: Disabled</span>
+            <span class="pulse-chip noc-hero-chip" id="chipAutoSyncStatus" style="cursor: pointer;" title="Click to trigger PBX extension sync">Auto-Sync: Active (5m)</span>
+            <span class="pulse-chip noc-hero-chip" id="chipApiV2Summary" style="cursor: pointer;" onclick="switchTab('settings', 'settings-security')" title="Manage API v2 Scoped Keys & Webhooks">API v2: Ready</span>
           </div>
         </div>
 
@@ -172,56 +201,56 @@
         </div>
 
         <!-- Primary Fleet Metrics -->
-        <div class="metrics-grid">
-          <div class="metric-card" onclick="switchTab('extensions')" style="cursor: pointer;" title="Click to manage PBX extensions and softphone credentials">
+        <div class="metrics-grid mt-5">
+          <div class="metric-card metric-accent-blue" onclick="switchTab('extensions')" style="cursor: pointer;" title="Click to manage PBX extensions and softphone credentials">
             <div class="metric-header">
               <span class="metric-title">Active Extensions</span>
-              <div class="metric-icon-bubble">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+              <div class="metric-icon-bubble bubble-blue">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
               </div>
             </div>
             <div class="metric-val" id="statExt">0</div>
-            <div class="metric-sub">PBX Synchronized Accounts</div>
+            <div class="metric-sub" id="statExtSub">PBX Synchronized Accounts</div>
           </div>
 
-          <div class="metric-card" onclick="switchTab('handsets')" style="cursor: pointer;" title="Click to manage physical IP deskphones">
+          <div class="metric-card metric-accent-emerald" onclick="switchTab('handsets')" style="cursor: pointer;" title="Click to manage physical IP deskphones">
             <div class="metric-header">
               <span class="metric-title">Adopted Deskphones</span>
-              <div class="metric-icon-bubble">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+              <div class="metric-icon-bubble bubble-emerald">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
               </div>
             </div>
             <div class="metric-val" id="statHandsets">0</div>
             <div class="metric-sub">Managed Hardware Bindings</div>
           </div>
 
-          <div class="metric-card" onclick="switchTab('handsets')" style="cursor: pointer;" title="Click to review pending network deskphones">
+          <div class="metric-card metric-accent-amber" onclick="switchTab('handsets')" style="cursor: pointer;" title="Click to review pending network deskphones">
             <div class="metric-header">
               <span class="metric-title">Discovered (Pending)</span>
-              <div class="metric-icon-bubble" style="background: rgba(245, 158, 11, 0.1); color: #d97706;">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+              <div class="metric-icon-bubble bubble-amber">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
               </div>
             </div>
             <div class="metric-val" id="statDiscovered">0</div>
             <div class="metric-sub">Unadopted Devices on LAN</div>
           </div>
 
-          <div class="metric-card" onclick="switchTab('routers')" style="cursor: pointer;" title="Click to manage site gateways and routers">
+          <div class="metric-card metric-accent-indigo" onclick="switchTab('routers')" style="cursor: pointer;" title="Click to manage site gateways and routers">
             <div class="metric-header">
               <span class="metric-title">Site Gateways</span>
-              <div class="metric-icon-bubble">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"></rect><rect x="2" y="14" width="20" height="8" rx="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+              <div class="metric-icon-bubble bubble-indigo">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"></rect><rect x="2" y="14" width="20" height="8" rx="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
               </div>
             </div>
             <div class="metric-val" id="statRouters">0</div>
             <div class="metric-sub">Voice VLAN & QoS Routers</div>
           </div>
 
-          <div class="metric-card" onclick="switchTab('firmware')" style="cursor: pointer;" title="Click to view firmware binary cache">
+          <div class="metric-card metric-accent-violet" onclick="switchTab('firmware')" style="cursor: pointer;" title="Click to view firmware binary cache">
             <div class="metric-header">
               <span class="metric-title">Firmware Repository</span>
-              <div class="metric-icon-bubble">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              <div class="metric-icon-bubble bubble-violet">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
               </div>
             </div>
             <div class="metric-val" id="statFirmware">0</div>
@@ -229,129 +258,78 @@
           </div>
         </div>
 
-        <!-- Autonomous Engines Grid (The Core Automation Control Center) -->
-        <div class="card mt-6">
-          <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
-            <div>
-              <h3>Autonomous Infrastructure Daemons</h3>
-              <p class="muted">Background workers ensuring zero manual intervention across sync, discovery, and firmware</p>
-            </div>
-            <span class="badge badge-primary" id="enginesSummaryBadge">4 Daemons Active</span>
-          </div>
-          <div class="automation-engine-grid">
-            <!-- Engine 1: PBX Auto-Sync -->
-            <div class="engine-box">
-              <div class="engine-box-top">
-                <span class="engine-icon-status active"></span>
-                <span>PBX Synchronization Engine</span>
-              </div>
-              <p class="engine-desc">Continuously discovers extensions and updates credentials from Asterisk / Yeastar.</p>
-              <div class="engine-status-row">
-                <span class="muted">Status:</span>
-                <span class="badge badge-success" id="enginePbxSyncBadge">Automated (5m)</span>
-              </div>
-              <div class="engine-status-row">
-                <span class="muted">Last Sync:</span>
-                <span id="enginePbxLastSync" class="font-mono text-xs">Just now</span>
-              </div>
-              <div class="engine-actions">
-                <button type="button" class="btn btn-xs btn-primary" id="btnTriggerQuickSync" aria-label="Force PBX synchronization">Force Sync Now</button>
-                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('settings', 'settings-pbx')" aria-label="Configure PBX synchronization">Configure</button>
-              </div>
-            </div>
-
-            <!-- Engine 2: Zero-Touch Auto-Adoption -->
-            <div class="engine-box">
-              <div class="engine-box-top">
-                <span class="engine-icon-status active"></span>
-                <span>Zero-Touch Auto-Adoption</span>
-              </div>
-              <p class="engine-desc">Auto-binds newly discovered deskphones to available extensions on first boot.</p>
-              <div class="engine-status-row">
-                <span class="muted">Policy:</span>
-                <span class="badge" id="engineAutoAdoptBadge">Approval Required</span>
-              </div>
-              <div class="engine-status-row">
-                <span class="muted">Listener:</span>
-                <span class="font-mono text-xs">Port 80/443 Option 66</span>
-              </div>
-              <div class="engine-actions">
-                <button type="button" class="btn btn-xs btn-primary" id="btnToggleAutoAdoptEngine" aria-label="Toggle auto-adoption policy">Toggle Auto-Adopt</button>
-                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('handsets')" aria-label="View deskphone fleet">View Fleet</button>
-              </div>
-            </div>
-
-            <!-- Engine 3: Firmware Vault -->
-            <div class="engine-box">
-              <div class="engine-box-top">
-                <span class="engine-icon-status active"></span>
-                <span>Firmware Repository Daemon</span>
-              </div>
-              <p class="engine-desc">Caches firmware that has a direct file. Snom and Grandstream can download. Yealink, Poly, and Cisco stay upload-only.</p>
-              <div class="engine-status-row">
-                <span class="muted">Baseline:</span>
-                <span class="badge badge-primary">Recommended Stable</span>
-              </div>
-              <div class="engine-status-row">
-                <span class="muted">Delivery:</span>
-                <span class="font-mono text-xs">Direct Option 66 HTTP</span>
-              </div>
-              <div class="engine-actions">
-                <button type="button" class="btn btn-xs btn-primary" id="btnSyncAllFwQuick" aria-label="Synchronize vendor firmware binaries">Sync Binaries</button>
-                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('firmware')" aria-label="View firmware repository">Repository</button>
-              </div>
-            </div>
-
-            <!-- Engine 4: GDPR Compliance -->
-            <div class="engine-box">
-              <div class="engine-box-top">
-                <span class="engine-icon-status active"></span>
-                <span>GDPR Retention Daemon</span>
-              </div>
-              <p class="engine-desc">Automatically executes cryptographic scrubbing of expired chat and media records.</p>
-              <div class="engine-status-row">
-                <span class="muted">Schedule:</span>
-                <span class="badge badge-success">Daily (03:00 UTC)</span>
-              </div>
-              <div class="engine-status-row">
-                <span class="muted">Threshold:</span>
-                <span class="font-mono text-xs">Chat 90d · Media 90d</span>
-              </div>
-              <div class="engine-actions">
-                <button type="button" class="btn btn-xs btn-primary" id="btnRunRetentionQuick" aria-label="Run GDPR scrub now">Run Scrub Now</button>
-                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('settings', 'settings-gdpr')" aria-label="View GDPR retention policy">Retention Policy</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Live Daemon Telemetry & Activity Stream -->
-        <div class="grid-2col mt-6">
-          <!-- Real-Time Activity & Inform Stream -->
-          <div class="card audit-stream-card">
+        <!-- NEW: Real-Time Fleet Intelligence & PBX Telemetry Row -->
+        <div class="grid-2col mt-5">
+          <!-- Fleet Intelligence & Licensing Visual Breakdown -->
+          <div class="card fleet-analytics-card">
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
               <div>
-                <h3>Real-Time Device Inform & Audit Stream</h3>
-                <p class="muted">Live feed of device handshakes, provisioning requests, and adoptions</p>
+                <h3>Fleet Health &amp; Licensing Intelligence</h3>
+                <p class="muted">Live breakdown of SIP registrations, per-user licenses, and AES-256-GCM credential readiness</p>
               </div>
-              <div style="display: flex; gap: 8px;">
-                <button type="button" class="btn btn-sm btn-secondary" id="btnExportAuditCsv" title="Export Audit Log to CSV" aria-label="Export audit log to CSV">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                  <span>Export CSV</span>
-                </button>
-                <button type="button" class="btn btn-sm btn-secondary" id="btnRefreshLogs" aria-label="Refresh audit logs">Refresh</button>
+              <button type="button" class="btn btn-sm btn-secondary" onclick="switchTab('extensions')">Manage Fleet</button>
+            </div>
+            <div class="fleet-analytics-body">
+              <div class="fleet-donut-wrap">
+                <svg class="fleet-donut-svg" viewBox="0 0 120 120" width="124" height="124" aria-label="Extension registration ratio">
+                  <circle class="donut-track" cx="60" cy="60" r="46" fill="none" stroke-width="11"></circle>
+                  <circle id="fleetDonutLicensed" class="donut-arc-licensed" cx="60" cy="60" r="46" fill="none" stroke-width="11" stroke-dasharray="0 289.03" stroke-linecap="round" transform="rotate(-90 60 60)"></circle>
+                  <circle id="fleetDonutOnline" class="donut-arc-online" cx="60" cy="60" r="46" fill="none" stroke-width="11" stroke-dasharray="0 289.03" stroke-linecap="round" transform="rotate(-90 60 60)"></circle>
+                </svg>
+                <div class="fleet-donut-center">
+                  <div class="fleet-donut-pct" id="fleetOnlinePct">0%</div>
+                  <div class="fleet-donut-label">Registered</div>
+                </div>
+              </div>
+              <div class="fleet-bars-col">
+                <div class="fleet-bar-row">
+                  <div class="fleet-bar-meta">
+                    <span>SIP Registered Online</span>
+                    <strong id="fleetBarOnlineText">0 / 0</strong>
+                  </div>
+                  <div class="fleet-progress-track"><div class="fleet-progress-fill fill-emerald" id="fleetBarOnlineFill" style="width: 0%;"></div></div>
+                </div>
+                <div class="fleet-bar-row">
+                  <div class="fleet-bar-meta">
+                    <span>Active Per-User Licenses</span>
+                    <strong id="fleetBarLicensedText">0 / 0</strong>
+                  </div>
+                  <div class="fleet-progress-track"><div class="fleet-progress-fill fill-blue" id="fleetBarLicensedFill" style="width: 0%;"></div></div>
+                </div>
+                <div class="fleet-bar-row">
+                  <div class="fleet-bar-meta">
+                    <span>Encrypted SIP Secrets Ready</span>
+                    <strong id="fleetBarSecretsText">0 / 0</strong>
+                  </div>
+                  <div class="fleet-progress-track"><div class="fleet-progress-fill fill-violet" id="fleetBarSecretsFill" style="width: 0%;"></div></div>
+                </div>
               </div>
             </div>
-            <div class="log-stream" id="auditLogStream">
-              <div class="muted">Loading recent activity events...</div>
+            <div class="fleet-mini-stats">
+              <div class="fleet-mini-stat" onclick="switchTab('extensions')">
+                <span class="mini-stat-label">Registered Now</span>
+                <span class="mini-stat-val text-emerald" id="miniStatOnline">0</span>
+              </div>
+              <div class="fleet-mini-stat" onclick="switchTab('extensions')">
+                <span class="mini-stat-label">Unavailable</span>
+                <span class="mini-stat-val" id="miniStatOffline">0</span>
+              </div>
+              <div class="fleet-mini-stat" onclick="switchTab('settings', 'settings-security')">
+                <span class="mini-stat-label">API v2 Keys</span>
+                <span class="mini-stat-val text-blue" id="miniStatApiKeys">0</span>
+              </div>
+              <div class="fleet-mini-stat" onclick="switchTab('settings', 'settings-security')">
+                <span class="mini-stat-label">Webhooks</span>
+                <span class="mini-stat-val text-violet" id="miniStatWebhooks">0</span>
+              </div>
             </div>
           </div>
 
-          <!-- PBX SIP Ping & Latency Matrix -->
+          <!-- PBX SIP Ping & Live Latency Sparkline -->
           <div class="card pbx-diag-card">
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
               <div>
-                <h3>PBX Core Socket & Protocol Telemetry</h3>
+                <h3>PBX Core Socket &amp; Protocol Telemetry</h3>
                 <p class="muted">Automated socket heartbeats and round-trip SIP OPTIONS probes</p>
               </div>
               <div style="display: flex; gap: 8px;">
@@ -361,6 +339,13 @@
             </div>
             <div class="pbx-pill-strip" id="pbxPillStrip">
               <!-- Dynamically rendered PBX Core Selector Pills -->
+            </div>
+            <div class="pbx-sparkline-box">
+              <div class="pbx-sparkline-header">
+                <span class="diag-label">LIVE RTT TREND (SIP OPTIONS)</span>
+                <span class="font-mono text-xs" id="pbxSparklineMeta">Sampling...</span>
+              </div>
+              <svg id="pbxLatencySparkline" class="pbx-sparkline-svg" viewBox="0 0 360 54" preserveAspectRatio="none" aria-label="PBX latency sparkline"></svg>
             </div>
             <div class="pbx-diag-matrix">
               <div class="diag-metric-box">
@@ -377,24 +362,143 @@
               </div>
               <div class="diag-metric-box">
                 <span class="diag-label">Last Round-Trip RTT</span>
-                <span class="diag-val font-mono" id="pingLatencyVal">&lt; 1 ms</span>
+                <span class="diag-val font-mono" id="pingLatencyVal">&mdash;</span>
               </div>
             </div>
-            <div class="ping-telemetry-console" id="pingDetails">Automated background socket probe active. Sub-millisecond latency to PBX core.</div>
+            <div class="ping-telemetry-console" id="pingDetails">Synchronizing live PBX socket telemetry...</div>
           </div>
         </div>
 
-        <!-- Service Infrastructure & Daemon Health Matrix -->
-        <div class="card mt-6">
+        <!-- Autonomous Engines Grid (Compact Executive Control Strip) -->
+        <div class="card mt-5">
           <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
             <div>
-              <h3>Underlying Host Services & Database Health</h3>
-              <p class="muted">Real-time status, process latency, and socket connections across core services</p>
+              <h3>Autonomous Infrastructure Daemons</h3>
+              <p class="muted">Background workers automating PBX sync, zero-touch adoption, firmware caching, and GDPR retention</p>
             </div>
-            <span class="badge badge-primary" id="componentsSummaryBadge">Loading status...</span>
+            <span class="badge badge-primary" id="enginesSummaryBadge">4 Daemons Active</span>
           </div>
-          <div class="component-grid" id="componentsGrid">
-            <!-- Dynamically populated from /api/admin/overview -->
+          <div class="automation-engine-grid">
+            <!-- Engine 1: PBX Auto-Sync -->
+            <div class="engine-box">
+              <div class="engine-box-top">
+                <span class="engine-icon-status active"></span>
+                <span>PBX Synchronization</span>
+              </div>
+              <p class="engine-desc">Read-only discovery of extensions and registration states from Yeastar / Asterisk.</p>
+              <div class="engine-status-row">
+                <span class="muted">Status:</span>
+                <span class="badge badge-success" id="enginePbxSyncBadge">Automated (5m)</span>
+              </div>
+              <div class="engine-status-row">
+                <span class="muted">Last Sync:</span>
+                <span id="enginePbxLastSync" class="font-mono text-xs">Just now</span>
+              </div>
+              <div class="engine-actions">
+                <button type="button" class="btn btn-xs btn-primary" id="btnTriggerQuickSync" aria-label="Force PBX synchronization">Force Sync</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('settings', 'settings-pbx')" aria-label="Configure PBX synchronization">Configure</button>
+              </div>
+            </div>
+
+            <!-- Engine 2: Zero-Touch Auto-Adoption -->
+            <div class="engine-box">
+              <div class="engine-box-top">
+                <span class="engine-icon-status active"></span>
+                <span>Zero-Touch Adoption</span>
+              </div>
+              <p class="engine-desc">Auto-binds newly discovered deskphones to available extensions on first boot.</p>
+              <div class="engine-status-row">
+                <span class="muted">Policy:</span>
+                <span class="badge" id="engineAutoAdoptBadge">Approval Required</span>
+              </div>
+              <div class="engine-status-row">
+                <span class="muted">Listener:</span>
+                <span class="font-mono text-xs">Option 66 HTTP/S</span>
+              </div>
+              <div class="engine-actions">
+                <button type="button" class="btn btn-xs btn-primary" id="btnToggleAutoAdoptEngine" aria-label="Toggle auto-adoption policy">Toggle Policy</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('handsets')" aria-label="View deskphone fleet">View Fleet</button>
+              </div>
+            </div>
+
+            <!-- Engine 3: Firmware Vault -->
+            <div class="engine-box">
+              <div class="engine-box-top">
+                <span class="engine-icon-status active"></span>
+                <span>Firmware Auto-Vault</span>
+              </div>
+              <p class="engine-desc">Caches Snom &amp; Grandstream images automatically; Yealink, Poly &amp; Cisco via upload.</p>
+              <div class="engine-status-row">
+                <span class="muted">Baseline:</span>
+                <span class="badge badge-primary">Recommended Stable</span>
+              </div>
+              <div class="engine-status-row">
+                <span class="muted">Delivery:</span>
+                <span class="font-mono text-xs">Direct Option 66</span>
+              </div>
+              <div class="engine-actions">
+                <button type="button" class="btn btn-xs btn-primary" id="btnSyncAllFwQuick" aria-label="Synchronize vendor firmware binaries">Sync Binaries</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('firmware')" aria-label="View firmware repository">Repository</button>
+              </div>
+            </div>
+
+            <!-- Engine 4: GDPR Compliance -->
+            <div class="engine-box">
+              <div class="engine-box-top">
+                <span class="engine-icon-status active"></span>
+                <span>GDPR Retention</span>
+              </div>
+              <p class="engine-desc">Automated cryptographic scrubbing of expired chat messages and media attachments.</p>
+              <div class="engine-status-row">
+                <span class="muted">Schedule:</span>
+                <span class="badge badge-success">Daily (03:00 UTC)</span>
+              </div>
+              <div class="engine-status-row">
+                <span class="muted">Threshold:</span>
+                <span class="font-mono text-xs">Chat 90d · Media 90d</span>
+              </div>
+              <div class="engine-actions">
+                <button type="button" class="btn btn-xs btn-primary" id="btnRunRetentionQuick" aria-label="Run GDPR scrub now">Run Scrub</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="switchTab('settings', 'settings-gdpr')" aria-label="View GDPR retention policy">Policy</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Row: Real-Time Activity Stream + Underlying Host Services -->
+        <div class="grid-2col mt-5">
+          <!-- Real-Time Activity & Inform Stream -->
+          <div class="card audit-stream-card">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <h3>Real-Time Device Inform &amp; Audit Stream</h3>
+                <p class="muted">Live feed of device handshakes, provisioning requests, and PBX syncs</p>
+              </div>
+              <div style="display: flex; gap: 8px;">
+                <button type="button" class="btn btn-sm btn-secondary" id="btnExportAuditCsv" title="Export Audit Log to CSV" aria-label="Export audit log to CSV">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span>Export CSV</span>
+                </button>
+                <button type="button" class="btn btn-sm btn-secondary" id="btnRefreshLogs" aria-label="Refresh audit logs">Refresh</button>
+              </div>
+            </div>
+            <div class="log-stream" id="auditLogStream">
+              <div class="muted">Loading recent activity events...</div>
+            </div>
+          </div>
+
+          <!-- Service Infrastructure & Daemon Health Matrix -->
+          <div class="card">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <h3>Underlying Host Services &amp; Database Health</h3>
+                <p class="muted">Real-time status, process latency, and socket connections across core services</p>
+              </div>
+              <span class="badge badge-primary" id="componentsSummaryBadge">Loading status...</span>
+            </div>
+            <div class="component-grid component-grid-compact" id="componentsGrid">
+              <!-- Dynamically populated from /api/admin/overview -->
+            </div>
           </div>
         </div>
       </section>
@@ -2829,6 +2933,6 @@
     </div>
   </div>
 
-  <script src="/admin/app.js?v=2.3.0"></script>
+  <script src="/admin/app.js?v=2.4.0"></script>
 </body>
 </html>

@@ -6826,3 +6826,466 @@ select.form-select-sm {
   word-break: break-all;
   color: #166534;
 }
+
+/* ============================================================================
+   MSuite Handler v2.4.0 — Executive NOC Overview Redesign & Midnight Dark Mode
+   ============================================================================ */
+
+/* Executive Dark-Obsidian NOC Hero Banner */
+.noc-hero-banner {
+  background: linear-gradient(135deg, #0b1120 0%, #162447 52%, #1e293b 100%) !important;
+  border: 1px solid rgba(96, 165, 250, 0.22) !important;
+  border-radius: 14px !important;
+  padding: 20px 24px 16px !important;
+  color: #f8fafc !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 14px;
+  box-shadow: 0 10px 28px -8px rgba(15, 23, 42, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  position: relative;
+  overflow: hidden;
+}
+
+.noc-hero-banner::after {
+  content: '';
+  position: absolute;
+  top: -60px;
+  right: -60px;
+  width: 240px;
+  height: 240px;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.22) 0%, rgba(59, 130, 246, 0) 70%);
+  pointer-events: none;
+}
+
+.noc-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  position: relative;
+  z-index: 1;
+}
+
+.noc-hero-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #60a5fa;
+  margin-bottom: 3px;
+}
+
+.noc-hero-banner .pulse-title {
+  color: #ffffff !important;
+  font-size: 19px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.02em;
+}
+
+.noc-hero-banner .pulse-subtitle {
+  color: #cbd5e1 !important;
+  font-size: 12.5px !important;
+  margin-top: 2px;
+}
+
+.noc-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.noc-hero-btn {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  color: #f1f5f9 !important;
+  backdrop-filter: blur(8px);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.noc-hero-btn:hover {
+  background: rgba(255, 255, 255, 0.16) !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  color: #ffffff !important;
+}
+
+.noc-hero-btn-primary {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%) !important;
+  border: 1px solid #60a5fa !important;
+  color: #ffffff !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.4);
+}
+
+.noc-hero-btn-primary:hover {
+  background: linear-gradient(180deg, #60a5fa 0%, #2563eb 100%) !important;
+}
+
+.noc-hero-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  position: relative;
+  z-index: 1;
+}
+
+.noc-hero-chip {
+  background: rgba(15, 23, 42, 0.55) !important;
+  border: 1px solid rgba(148, 163, 184, 0.26) !important;
+  color: #e2e8f0 !important;
+  font-size: 11.5px !important;
+  padding: 4px 11px !important;
+}
+
+.noc-hero-chip:hover {
+  background: rgba(30, 41, 59, 0.9) !important;
+  border-color: rgba(96, 165, 250, 0.5) !important;
+  color: #ffffff !important;
+}
+
+/* Color-Accented KPI Cards */
+.metric-card {
+  position: relative;
+  overflow: hidden;
+  border-top-width: 3px !important;
+}
+
+.metric-accent-blue { border-top-color: #2563eb !important; }
+.metric-accent-emerald { border-top-color: #10b981 !important; }
+.metric-accent-amber { border-top-color: #f59e0b !important; }
+.metric-accent-indigo { border-top-color: #6366f1 !important; }
+.metric-accent-violet { border-top-color: #8b5cf6 !important; }
+
+.bubble-blue { background: rgba(37, 99, 235, 0.1) !important; color: #2563eb !important; }
+.bubble-emerald { background: rgba(16, 185, 129, 0.12) !important; color: #059669 !important; }
+.bubble-amber { background: rgba(245, 158, 11, 0.12) !important; color: #d97706 !important; }
+.bubble-indigo { background: rgba(99, 102, 241, 0.12) !important; color: #4f46e5 !important; }
+.bubble-violet { background: rgba(139, 92, 246, 0.12) !important; color: #7c3aed !important; }
+
+/* Fleet Analytics Card (Donut + Segmented Progress Bars + Mini Stats) */
+.fleet-analytics-body {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 18px 0 16px;
+  flex-wrap: wrap;
+}
+
+.fleet-donut-wrap {
+  position: relative;
+  width: 124px;
+  height: 124px;
+  flex-shrink: 0;
+}
+
+.donut-track {
+  stroke: #e2e8f0;
+}
+
+.donut-arc-licensed {
+  stroke: #93c5fd;
+  transition: stroke-dasharray 0.6s ease;
+}
+
+.donut-arc-online {
+  stroke: #10b981;
+  transition: stroke-dasharray 0.6s ease;
+}
+
+.fleet-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.fleet-donut-pct {
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-main);
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleet-donut-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.fleet-bars-col {
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fleet-bar-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 5px;
+}
+
+.fleet-bar-meta strong {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-main);
+}
+
+.fleet-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.fleet-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.55s ease;
+}
+
+.fill-emerald { background: linear-gradient(90deg, #10b981, #059669); }
+.fill-blue { background: linear-gradient(90deg, #3b82f6, #2563eb); }
+.fill-violet { background: linear-gradient(90deg, #8b5cf6, #6d28d9); }
+
+.fleet-mini-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-light);
+}
+
+.fleet-mini-stat {
+  background: #f8fafc;
+  border: 1px solid var(--border-light);
+  border-radius: 9px;
+  padding: 9px 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.fleet-mini-stat:hover {
+  border-color: #94a3b8;
+  background: #ffffff;
+}
+
+.mini-stat-label {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mini-stat-val {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.text-emerald { color: #059669 !important; }
+.text-blue { color: #2563eb !important; }
+.text-violet { color: #7c3aed !important; }
+
+/* Live PBX Latency Sparkline Box */
+.pbx-sparkline-box {
+  background: #f8fafc;
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  padding: 10px 12px 6px;
+  margin-bottom: 12px;
+}
+
+.pbx-sparkline-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.pbx-sparkline-svg {
+  width: 100%;
+  height: 54px;
+  display: block;
+}
+
+/* Compact Host Services Grid when paired side-by-side */
+.component-grid-compact {
+  display: grid;
+  grid-template-columns: 1fr !important;
+  gap: 8px !important;
+  max-height: 370px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.mt-5 {
+  margin-top: 20px;
+}
+
+/* ============================================================================
+   Midnight NOC Dark Mode ([data-theme="dark"])
+   ============================================================================ */
+[data-theme="dark"] {
+  --bg-canvas: #070b14;
+  --bg-card: #0f172a;
+  --bg-subtle: #111c33;
+  --bg-hover: #1e293b;
+  --border-light: #1e293b;
+  --border-medium: #334155;
+  --text-main: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-card-hover: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="dark"] html,
+[data-theme="dark"] body,
+[data-theme="dark"] .main-content {
+  background-color: #070b14 !important;
+  color: #f1f5f9 !important;
+}
+
+[data-theme="dark"] .topbar {
+  background: rgba(15, 23, 42, 0.88) !important;
+  border-bottom-color: #1e293b !important;
+}
+
+[data-theme="dark"] .topbar-breadcrumb .breadcrumb-current,
+[data-theme="dark"] h1, [data-theme="dark"] h2, [data-theme="dark"] h3, [data-theme="dark"] h4,
+[data-theme="dark"] .metric-card .metric-val,
+[data-theme="dark"] .card-header h3 {
+  color: #f8fafc !important;
+}
+
+[data-theme="dark"] .card,
+[data-theme="dark"] .table-card,
+[data-theme="dark"] .metric-card,
+[data-theme="dark"] .daemon-card,
+[data-theme="dark"] .modal-card,
+[data-theme="dark"] .command-palette-card {
+  background: #0f172a !important;
+  border-color: #1e293b !important;
+  color: #e2e8f0 !important;
+}
+
+[data-theme="dark"] .engine-box,
+[data-theme="dark"] .diag-metric-box,
+[data-theme="dark"] .health-row-item,
+[data-theme="dark"] .fleet-mini-stat,
+[data-theme="dark"] .pbx-sparkline-box,
+[data-theme="dark"] .topbar-search-pill,
+[data-theme="dark"] .status-chip,
+[data-theme="dark"] .user-menu-pill {
+  background: #131f38 !important;
+  border-color: #24324d !important;
+  color: #e2e8f0 !important;
+}
+
+[data-theme="dark"] .settings-segmented-nav {
+  background: #0f172a !important;
+  border-color: #1e293b !important;
+}
+
+[data-theme="dark"] .settings-nav-btn {
+  color: #94a3b8 !important;
+}
+
+[data-theme="dark"] .settings-nav-btn.active {
+  background: #1e293b !important;
+  color: #ffffff !important;
+}
+
+[data-theme="dark"] .data-table thead th {
+  background: #131f38 !important;
+  color: #94a3b8 !important;
+  border-bottom-color: #1e293b !important;
+}
+
+[data-theme="dark"] .data-table tbody td {
+  color: #e2e8f0 !important;
+  border-bottom-color: #1a263e !important;
+}
+
+[data-theme="dark"] .data-table tbody tr:hover td {
+  background-color: #16223b !important;
+}
+
+[data-theme="dark"] .btn-secondary,
+[data-theme="dark"] .btn-light,
+[data-theme="dark"] .health-log-btn {
+  background: #1e293b !important;
+  border-color: #334155 !important;
+  color: #e2e8f0 !important;
+}
+
+[data-theme="dark"] .btn-secondary:hover,
+[data-theme="dark"] .btn-light:hover {
+  background: #293852 !important;
+  border-color: #475569 !important;
+  color: #ffffff !important;
+}
+
+[data-theme="dark"] input[type="text"],
+[data-theme="dark"] input[type="number"],
+[data-theme="dark"] input[type="password"],
+[data-theme="dark"] input[type="email"],
+[data-theme="dark"] input[type="url"],
+[data-theme="dark"] select,
+[data-theme="dark"] textarea,
+[data-theme="dark"] .search-input,
+[data-theme="dark"] .form-select {
+  background-color: #131f38 !important;
+  border-color: #2c3e5e !important;
+  color: #f1f5f9 !important;
+}
+
+[data-theme="dark"] .donut-track,
+[data-theme="dark"] .fleet-progress-track {
+  stroke: #1e293b;
+  background: #1e293b;
+}
+
+[data-theme="dark"] .ext-badge {
+  background: rgba(37, 99, 235, 0.2) !important;
+  border-color: rgba(96, 165, 250, 0.35) !important;
+  color: #93c5fd !important;
+}
+
+[data-theme="dark"] .fw-vendor-badge {
+  background: rgba(37, 99, 235, 0.22) !important;
+  border-color: rgba(96, 165, 250, 0.35) !important;
+  color: #93c5fd !important;
+}

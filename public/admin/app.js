@@ -1034,12 +1034,37 @@
       renderPbxInstancesTable(cachedPbxInstances);
       updatePbxSelectDropdowns(cachedPbxInstances);
       const primaryPbx = cachedPbxInstances.find(p => p.is_default) || cachedPbxInstances[0];
-      if (primaryPbx && primaryPbx.last_ping_status === 'CONNECTED' && primaryPbx.last_ping_rtt) {
-        const footerText = document.getElementById('sidebarHealthText');
-        const footerDot = document.getElementById('sidebarHealthDot');
-        if (footerText) footerText.textContent = `PBX: ${primaryPbx.last_ping_rtt} ms`;
-        if (footerDot) footerDot.className = 'status-dot green';
+      if (primaryPbx) {
+        if (primaryPbx.last_ping_status === 'CONNECTED' && primaryPbx.last_ping_rtt) {
+          const footerText = document.getElementById('sidebarHealthText');
+          const footerDot = document.getElementById('sidebarHealthDot');
+          if (footerText) footerText.textContent = `PBX: ${primaryPbx.last_ping_rtt} ms`;
+          if (footerDot) footerDot.className = 'status-dot green';
+        }
+        const activeInst = cachedPbxInstances.find(p => p.id === selectedPbxId) || primaryPbx;
+        if (activeInst) {
+          const latEl = document.getElementById('pingLatencyVal');
+          const pillEl = document.getElementById('pingStatusPill');
+          const detailsEl = document.getElementById('pingDetails');
+          const rttNum = Number(activeInst.last_ping_rtt);
+          if (latEl) {
+            latEl.textContent = Number.isFinite(rttNum) && rttNum > 0 ? `${rttNum} ms` : (activeInst.last_ping_status === 'CONNECTED' ? '< 1 ms' : '—');
+          }
+          if (pillEl) {
+            pillEl.className = `status-pill ${activeInst.last_ping_status === 'FAILED' ? 'degraded' : 'operational'}`;
+            pillEl.textContent = activeInst.last_ping_status === 'FAILED' ? 'Unreachable' : 'Connected';
+          }
+          if (detailsEl) {
+            detailsEl.textContent = `[${activeInst.name}] SIP RFC 3261 · ${activeInst.host}:${activeInst.sip_port} (${activeInst.sip_transport}) · ${activeInst.extension_count || 0} extensions · Last probe: ${Number.isFinite(rttNum) && rttNum > 0 ? rttNum + ' ms' : 'healthy'}`;
+          }
+          if (Number.isFinite(rttNum) && rttNum > 0 && typeof window.recordPbxLatencySample === 'function') {
+            window.recordPbxLatencySample(rttNum);
+          }
+        }
       }
+    }
+    if (typeof window.refreshOverviewIntelligence === 'function') {
+      window.refreshOverviewIntelligence();
     }
 
     document.getElementById('licenseBadge').textContent = `License: ${s.licenseKey || 'Active'}`;
@@ -10613,6 +10638,146 @@
     loadScopedApiKeys();
     loadWebhooksList();
   });
+
+  // ============================================================================
+  // v2.4.0: Midnight NOC Theme Toggle + Live Fleet Analytics & RTT Sparkline
+  // ============================================================================
+  function syncThemeToggleIcon() {
+    const iconWrap = document.getElementById('themeToggleIcon');
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    if (!iconWrap) return;
+    iconWrap.innerHTML = isDark
+      ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>'
+      : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>';
+  }
+  syncThemeToggleIcon();
+
+  document.getElementById('btnThemeToggle')?.addEventListener('click', () => {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    if (isDark) {
+      document.documentElement.removeAttribute('data-theme');
+      try { localStorage.setItem('msuite_theme', 'light'); } catch (_) {}
+    } else {
+      document.documentElement.setAttribute('data-theme', 'dark');
+      try { localStorage.setItem('msuite_theme', 'dark'); } catch (_) {}
+    }
+    syncThemeToggleIcon();
+  });
+
+  // Real-time PBX RTT Sparkline
+  const pbxLatencyHistory = [];
+  window.recordPbxLatencySample = function(msVal) {
+    const v = Number(msVal);
+    if (!Number.isFinite(v) || v < 0) return;
+    pbxLatencyHistory.push(v);
+    if (pbxLatencyHistory.length > 20) pbxLatencyHistory.shift();
+    renderPbxLatencySparkline();
+  };
+
+  function renderPbxLatencySparkline() {
+    const svg = document.getElementById('pbxLatencySparkline');
+    const meta = document.getElementById('pbxSparklineMeta');
+    if (!svg) return;
+    const samples = pbxLatencyHistory.length >= 2
+      ? pbxLatencyHistory
+      : (pbxLatencyHistory.length === 1 ? [pbxLatencyHistory[0], pbxLatencyHistory[0]] : []);
+    if (!samples.length) return;
+
+    const min = Math.min(...samples);
+    const max = Math.max(...samples);
+    const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
+    const latest = samples[samples.length - 1];
+    if (meta) {
+      meta.textContent = `Latest: ${latest.toFixed(1)} ms · Avg: ${avg.toFixed(1)} ms · Peak: ${max.toFixed(1)} ms`;
+    }
+
+    const W = 360, H = 54, padY = 8;
+    const range = Math.max(max - min, 1);
+    const pts = samples.map((val, idx) => {
+      const x = (idx / Math.max(samples.length - 1, 1)) * (W - 8) + 4;
+      const norm = (val - min) / range;
+      const y = H - padY - norm * (H - padY * 2);
+      return [x, y];
+    });
+    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+    const areaPath = `${linePath} L${pts[pts.length - 1][0].toFixed(1)},${H} L${pts[0][0].toFixed(1)},${H} Z`;
+    const lastPt = pts[pts.length - 1];
+
+    svg.innerHTML = `
+      <defs>
+        <linearGradient id="sparkGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.32"></stop>
+          <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.0"></stop>
+        </linearGradient>
+      </defs>
+      <path d="${areaPath}" fill="url(#sparkGrad)"></path>
+      <path d="${linePath}" fill="none" stroke="#3b82f6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path>
+      <circle cx="${lastPt[0].toFixed(1)}" cy="${lastPt[1].toFixed(1)}" r="3.6" fill="#2563eb" stroke="#ffffff" stroke-width="1.5"></circle>
+    `;
+  }
+
+  // Real-time Fleet Health & API v2 Intelligence Widget
+  window.refreshOverviewIntelligence = async function() {
+    try {
+      const [extRes, keysRes, hooksRes] = await Promise.all([
+        fetchJson('/api/admin/extensions'),
+        fetchJson('/api/admin/api-keys'),
+        fetchJson('/api/admin/webhooks')
+      ]);
+
+      const exts = (extRes && extRes.ok && Array.isArray(extRes.extensions)) ? extRes.extensions : [];
+      const total = exts.length;
+      const online = exts.filter(e => {
+        const s = String(e.pbx_status || '').trim().toLowerCase();
+        return s === 'registered' || s === 'idle';
+      }).length;
+      const offline = Math.max(total - online, 0);
+      const licensed = exts.filter(e => e.license_key && e.license_status === 'active').length;
+      const secretsReady = exts.filter(e => e.sip_password && !e.has_web_hash && !e.password_missing).length;
+
+      const pctOnline = total > 0 ? Math.round((online / total) * 100) : 0;
+      const pctLicensed = total > 0 ? Math.round((licensed / total) * 100) : 0;
+      const pctSecrets = total > 0 ? Math.round((secretsReady / total) * 100) : 0;
+
+      const C = 289.03; // 2 * pi * 46
+      const arcOnline = document.getElementById('fleetDonutOnline');
+      const arcLicensed = document.getElementById('fleetDonutLicensed');
+      if (arcOnline) arcOnline.setAttribute('stroke-dasharray', `${((pctOnline / 100) * C).toFixed(1)} ${C}`);
+      if (arcLicensed) arcLicensed.setAttribute('stroke-dasharray', `${((pctLicensed / 100) * C).toFixed(1)} ${C}`);
+
+      const elPct = document.getElementById('fleetOnlinePct');
+      if (elPct) elPct.textContent = `${pctOnline}%`;
+
+      const setBar = (textId, fillId, num, pct) => {
+        const t = document.getElementById(textId);
+        const f = document.getElementById(fillId);
+        if (t) t.textContent = `${num} / ${total}`;
+        if (f) f.style.width = `${pct}%`;
+      };
+      setBar('fleetBarOnlineText', 'fleetBarOnlineFill', online, pctOnline);
+      setBar('fleetBarLicensedText', 'fleetBarLicensedFill', licensed, pctLicensed);
+      setBar('fleetBarSecretsText', 'fleetBarSecretsFill', secretsReady, pctSecrets);
+
+      const extSub = document.getElementById('statExtSub');
+      if (extSub && total > 0) extSub.textContent = `${online} Registered · ${licensed} Licensed`;
+
+      const miniOnline = document.getElementById('miniStatOnline');
+      const miniOffline = document.getElementById('miniStatOffline');
+      if (miniOnline) miniOnline.textContent = String(online);
+      if (miniOffline) miniOffline.textContent = String(offline);
+
+      const keyCount = (keysRes && keysRes.ok && Array.isArray(keysRes.keys)) ? keysRes.keys.length : 0;
+      const hookCount = (hooksRes && hooksRes.ok && Array.isArray(hooksRes.webhooks)) ? hooksRes.webhooks.length : 0;
+      const miniKeys = document.getElementById('miniStatApiKeys');
+      const miniHooks = document.getElementById('miniStatWebhooks');
+      const apiChip = document.getElementById('chipApiV2Summary');
+      if (miniKeys) miniKeys.textContent = String(keyCount);
+      if (miniHooks) miniHooks.textContent = String(hookCount);
+      if (apiChip) apiChip.textContent = `API v2: ${keyCount} Key${keyCount === 1 ? '' : 's'} · ${hookCount} Webhook${hookCount === 1 ? '' : 's'}`;
+    } catch (_) {
+      // Non-fatal overview enrichment
+    }
+  };
 
   // Close topmost open modal on Escape key
   document.addEventListener('keydown', (e) => {
