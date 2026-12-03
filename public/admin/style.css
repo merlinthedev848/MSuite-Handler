@@ -7289,3 +7289,189 @@ select.form-select-sm {
   border-color: rgba(96, 165, 250, 0.35) !important;
   color: #93c5fd !important;
 }
+
+/* ============================================================================
+   v2.4.1 — Pixel-Aligned Uniform 34px Topbar Chrome (Zero Height Mismatch / Clipping)
+   ============================================================================ */
+.topbar {
+  height: 58px !important;
+  min-height: 58px !important;
+  max-height: 58px !important;
+  padding: 0 24px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+}
+
+.topbar-right,
+.topbar-status-group,
+.topbar-actions-group {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex-wrap: nowrap !important;
+}
+
+.topbar-divider {
+  height: 20px !important;
+  width: 1px !important;
+  background: var(--border-light) !important;
+  margin: 0 2px !important;
+  flex-shrink: 0;
+}
+
+/* Uniform 34px height across EVERY topbar control */
+.topbar-search-pill,
+.topbar .status-chip,
+.topbar #btnToggleShellDrawer,
+.topbar #btnThemeToggle,
+.topbar #btnRefresh,
+.topbar .user-menu-pill {
+  height: 34px !important;
+  min-height: 34px !important;
+  max-height: 34px !important;
+  line-height: 1 !important;
+  border-radius: 8px !important;
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  vertical-align: middle !important;
+  margin: 0 !important;
+}
+
+.topbar-search-pill {
+  padding: 0 10px 0 11px !important;
+  min-width: 195px !important;
+  max-width: 240px !important;
+  gap: 8px !important;
+}
+
+.topbar .status-chip,
+.topbar .status-chip-secondary {
+  max-width: none !important;
+  padding: 0 11px !important;
+  gap: 7px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+.topbar #btnToggleShellDrawer,
+.topbar #btnRefresh {
+  padding: 0 11px !important;
+  gap: 6px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+.topbar #btnToggleShellDrawer svg,
+.topbar #btnRefresh svg {
+  margin: 0 !important;
+  display: block;
+}
+
+.topbar #btnThemeToggle {
+  width: 34px !important;
+  min-width: 34px !important;
+  padding: 0 !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+.topbar #btnThemeToggle .btn-icon-symbol,
+.topbar #btnRefresh .btn-icon-symbol {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  line-height: 1 !important;
+}
+
+.topbar .user-menu-pill {
+  padding: 0 4px 0 6px !important;
+  gap: 3px !important;
+  max-width: none !important;
+  flex-shrink: 0 !important;
+}
+
+.topbar .user-pill-btn {
+  height: 28px !important;
+  max-width: none !important;
+  padding: 0 6px 0 2px !important;
+  gap: 7px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  background: transparent !important;
+  border: none !important;
+  overflow: visible !important;
+}
+
+.topbar #userRoleBadge,
+.topbar .user-role-text {
+  max-width: none !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  white-space: nowrap !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+}
+
+.topbar .btn-user-action {
+  width: 26px !important;
+  height: 26px !important;
+  min-width: 26px !important;
+  padding: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  border-radius: 6px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  color: var(--text-muted) !important;
+  transition: background-color 0.14s ease, color 0.14s ease !important;
+}
+
+.topbar .btn-user-action:hover {
+  background: rgba(148, 163, 184, 0.16) !important;
+  color: var(--text-main) !important;
+}
+
+.topbar .btn-user-action.logout:hover {
+  background: rgba(239, 68, 68, 0.12) !important;
+  color: #dc2626 !important;
+}
+
+@media (max-width: 1480px) {
+  .topbar .status-chip-secondary {
+    max-width: 190px !important;
+  }
+  .topbar .status-chip-secondary span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar #userRoleBadge,
+  .topbar .user-role-text {
+    max-width: 150px !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+  }
+}
+
+@media (max-width: 1280px) {
+  .topbar-breadcrumb .breadcrumb-root,
+  .topbar-breadcrumb .breadcrumb-sep,
+  .topbar .status-chip-secondary,
+  .topbar #btnToggleShellDrawer span,
+  .topbar #btnRefresh .btn-label {
+    display: none !important;
+  }
+  .topbar #btnToggleShellDrawer,
+  .topbar #btnRefresh {
+    width: 34px !important;
+    padding: 0 !important;
+    justify-content: center !important;
+  }
+}
