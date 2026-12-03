@@ -7,6 +7,20 @@ import { syncExtensionsFromAsterisk, AmiConfig } from '../services/pbxSyncServic
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { sendEmail, SmtpConfig } from '../services/emailService';
 import { encryptSecret, decryptSecret } from '../services/credentialCrypto';
+import { assignUserLicense, authorizeExtensionLicense, getLicenseForExtension } from '../services/licenseService';
+
+function escapeHtml(value: string): string {
+  return String(value || '').replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      case "'": return '&#39;';
+      default: return ch;
+    }
+  });
+}
 
 const router = Router();
 
@@ -104,8 +118,12 @@ async function dispatchPinResetEmail(
     };
 
     const brandName = serverCfg.brand_name || 'MerlinSIP';
-    const primaryColor = serverCfg.primary_color || '#2563EB';
+    const primaryColor = /^#[0-9a-fA-F]{3,8}$/.test(serverCfg.primary_color || '') ? serverCfg.primary_color! : '#2563EB';
     const supportEmail = serverCfg.support_email || 'support@merlinsip.com';
+    const safeBrand = escapeHtml(brandName);
+    const safeDisplay = escapeHtml(displayName);
+    const safeExt = escapeHtml(extension);
+    const safeSupport = escapeHtml(supportEmail);
 
     const expiryFormatted = new Date(expiresAt).toUTCString();
 
@@ -118,17 +136,17 @@ async function dispatchPinResetEmail(
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #1e293b;">
   <div style="max-width: 540px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
     <div style="background: ${primaryColor}; padding: 24px; text-align: center;">
-      <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: 700;">${brandName} Softphone</h1>
+      <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: 700;">${safeBrand} Softphone</h1>
       <p style="color: rgba(255, 255, 255, 0.9); margin: 6px 0 0; font-size: 13.5px;">Customer Portal PIN Reset</p>
     </div>
     <div style="padding: 28px 24px;">
-      <p style="margin-top: 0; font-size: 15px; line-height: 1.5;">Hello <strong>${displayName}</strong>,</p>
+      <p style="margin-top: 0; font-size: 15px; line-height: 1.5;">Hello <strong>${safeDisplay}</strong>,</p>
       <p style="font-size: 14px; line-height: 1.5; color: #475569;">A request to reset your softphone provisioning PIN was received from your customer billing portal. Use the 8-digit PIN code below to connect your device:</p>
       
       <div style="background: #f1f5f9; border: 2px dashed ${primaryColor}; border-radius: 10px; padding: 18px; text-align: center; margin: 24px 0;">
         <span style="display: block; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #64748b; font-weight: 600; margin-bottom: 6px;">Your 8-Digit Setup PIN</span>
         <span style="font-size: 32px; font-weight: 800; letter-spacing: 5px; color: ${primaryColor}; font-family: ui-monospace, monospace;">${pin}</span>
-        <span style="display: block; font-size: 12px; color: #64748b; margin-top: 6px;">Assigned Extension: <strong>${extension}</strong></span>
+        <span style="display: block; font-size: 12px; color: #64748b; margin-top: 6px;">Assigned Extension: <strong>${safeExt}</strong></span>
       </div>
 
       <div style="text-align: center; margin: 20px 0;">
@@ -141,7 +159,7 @@ async function dispatchPinResetEmail(
       </div>
     </div>
     <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 14px; text-align: center; font-size: 11.5px; color: #94a3b8;">
-      © ${new Date().getFullYear()} ${brandName} · Need help? Contact <a href="mailto:${supportEmail}" style="color: ${primaryColor};">${supportEmail}</a>
+      © ${new Date().getFullYear()} ${safeBrand} · Need help? Contact <a href="mailto:${safeSupport}" style="color: ${primaryColor};">${safeSupport}</a>
     </div>
   </div>
 </body>
@@ -261,8 +279,20 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
   }
 
   const cleanExt = extRecord.extension;
+  if (!getLicenseForExtension(cleanExt) && req.body?.issueLicense !== false && autoCreate) {
+    assignUserLicense({ extension: cleanExt, assignedBy: 'billing-api' });
+  }
+  const licenseAuth = authorizeExtensionLicense(cleanExt);
+  if (!licenseAuth.authorized) {
+    return res.status(403).json({
+      ok: false,
+      code: licenseAuth.code,
+      error: licenseAuth.message
+    });
+  }
+
   const hours = parseInt(String(expiryHours || 72), 10);
-  const pin = Math.floor(10000000 + Math.random() * 90000000).toString();
+  const pin = crypto.randomInt(10000000, 100000000).toString();
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
 
   // Invalidate any existing unclaimed PINs for this extension
@@ -357,11 +387,24 @@ router.post('/api/v1/billing/customer/pins', apiKeyAuth, async (req: Request, re
   const results = [];
 
   for (const ext of extensions) {
+    const licenseAuth = authorizeExtensionLicense(ext.extension);
+    if (!licenseAuth.authorized) {
+      results.push({
+        extension: ext.extension,
+        displayName: ext.display_name,
+        isActive: ext.is_active === 1,
+        licensed: false,
+        licenseCode: licenseAuth.code,
+        licenseError: licenseAuth.message
+      });
+      continue;
+    }
+
     let pin = ext.active_pin;
     let expiresAt = ext.pin_expires_at;
 
     if (shouldReset || !pin) {
-      pin = Math.floor(10000000 + Math.random() * 90000000).toString();
+      pin = crypto.randomInt(10000000, 100000000).toString();
       expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
 
       systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(ext.extension);
@@ -378,6 +421,7 @@ router.post('/api/v1/billing/customer/pins', apiKeyAuth, async (req: Request, re
       extension: ext.extension,
       displayName: ext.display_name,
       isActive: ext.is_active === 1,
+      licensed: true,
       code: pin,
       pin,
       expiresAt,
@@ -490,8 +534,11 @@ router.post('/api/v1/billing/extension/:ext/status', apiKeyAuth, (req: Request, 
   systemDb.prepare('UPDATE extensions SET is_active = ? WHERE extension = ?').run(activeInt, cleanExt);
 
   if (!shouldBeActive) {
-    // Invalidate any unclaimed PINs when suspended
+    // Invalidate any unclaimed PINs and suspend active user license when billing suspends extension
     systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
+    systemDb.prepare("UPDATE user_licenses SET status = 'suspended', updated_at = CURRENT_TIMESTAMP WHERE extension = ? AND status = 'active'").run(cleanExt);
+  } else {
+    systemDb.prepare("UPDATE user_licenses SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE extension = ? AND status = 'suspended'").run(cleanExt);
   }
 
   logActivity('BILLING_STATUS_CHANGE', `Extension ${cleanExt} service status set to ${shouldBeActive ? 'ACTIVE' : 'SUSPENDED'} via Billing API`, req.ip);
@@ -810,7 +857,21 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
     `).run(extRecord.display_name, extRecord.sip_password, cleanExt);
   }
 
-  const pin = Math.floor(10000000 + Math.random() * 90000000).toString();
+  // Ensure extension has an active per-user license (auto-issue if missing unless explicitly disabled)
+  let userLicense = getLicenseForExtension(cleanExt);
+  if (!userLicense && req.body?.issueLicense !== false) {
+    userLicense = assignUserLicense({ extension: cleanExt, assignedBy: 'integration-api' });
+  }
+  const licenseAuth = authorizeExtensionLicense(cleanExt);
+  if (!licenseAuth.authorized) {
+    return res.status(403).json({
+      ok: false,
+      code: licenseAuth.code,
+      error: licenseAuth.message
+    });
+  }
+
+  const pin = crypto.randomInt(10000000, 100000000).toString();
   const hours = parseInt(expiryHours || '72', 10);
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
 
@@ -836,6 +897,7 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
     displayName: extRecord.display_name,
     code: pin,
     expiresAt,
+    license: licenseAuth.license,
     handlerUrl: baseHandlerUrl,
     pbxServer: serverCfg.pbx_server,
     deepLink,
@@ -851,6 +913,15 @@ router.get('/api/v1/integrations/extension/:ext/code', apiKeyAuth, (req: Request
     return res.status(404).json({ ok: false, error: `Extension ${cleanExt} not found.` });
   }
 
+  const licenseAuth = authorizeExtensionLicense(cleanExt);
+  if (!licenseAuth.authorized) {
+    return res.status(403).json({
+      ok: false,
+      code: licenseAuth.code,
+      error: licenseAuth.message
+    });
+  }
+
   const serverCfg = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
   const baseHandlerUrl = (serverCfg.data_handler_url || `https://${req.get('host') || 'localhost'}`).trim().replace(/\/$/, '');
 
@@ -864,7 +935,7 @@ router.get('/api/v1/integrations/extension/:ext/code', apiKeyAuth, (req: Request
   let expiresAt = pinRecord?.expires_at;
 
   if (!pin) {
-    pin = Math.floor(10000000 + Math.random() * 90000000).toString();
+    pin = crypto.randomInt(10000000, 100000000).toString();
     expiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
 
     systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);

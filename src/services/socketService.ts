@@ -1,53 +1,51 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { Server as HttpServer } from 'http';
 import crypto from 'crypto';
-import { APP_SECRET_KEY } from '../config';
+import { APP_SECRET_KEY, ALLOWED_ORIGINS } from '../config';
 import systemDb from '../database/systemDb';
 import { VaultStore } from '../database/vaultDb';
 import { broadcastDeviceLog } from './telemetryStream';
+import { decryptSecret } from './credentialCrypto';
 
-let activeIo: SocketIOServer | null = null;
-
-function timingSafeMatch(a: string, b: string): boolean {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+export interface ActiveSoftphoneClient {
+  socketId: string;
+  extension: string;
+  displayName: string;
+  appVersion: string;
+  platform: string;
+  ip: string;
+  transport: string;
+  connectedAt: string;
+  lastSeenAt: string;
 }
 
-function isAuthorizedSocketToken(tokenRaw: unknown): boolean {
-  const token = typeof tokenRaw === 'string' ? tokenRaw.trim() : '';
-  if (!token) return false;
-  if (timingSafeMatch(token, APP_SECRET_KEY)) return true;
+let activeIo: SocketIOServer | null = null;
+const connectedSoftphones = new Map<string, ActiveSoftphoneClient>();
 
-  try {
-    const cfg = systemDb.prepare('SELECT api_key FROM server_config WHERE id = 1').get() as { api_key?: string | null } | undefined;
-    if (cfg?.api_key && timingSafeMatch(token, cfg.api_key)) return true;
-
-    const session = systemDb.prepare(`
-      SELECT s.token FROM admin_sessions s
-      JOIN admin_users u ON s.user_id = u.id
-      WHERE s.token = ? AND datetime(s.expires_at) > datetime('now') AND u.is_active = 1
-      LIMIT 1
-    `).get(token);
-    if (session) return true;
-  } catch {
-    return false;
-  }
-  return false;
+function safeTokenEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const ab = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
 }
 
 export function getSocketStats() {
   return {
     connectedClients: activeIo ? activeIo.engine.clientsCount : 0,
+    activeSoftphones: connectedSoftphones.size,
     isOpen: activeIo !== null
   };
+}
+
+export function getActiveSoftphones(): ActiveSoftphoneClient[] {
+  return Array.from(connectedSoftphones.values()).sort((a, b) => a.extension.localeCompare(b.extension, undefined, { numeric: true }));
 }
 
 export function initializeSocketService(httpServer: HttpServer): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
     cors: {
-      origin: '*',
+      origin: ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : '*',
       methods: ['GET', 'POST']
     },
     transports: ['websocket', 'polling'],
@@ -57,25 +55,88 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
 
   activeIo = io;
 
-  // Authentication Middleware (fail closed)
+  // Strict Authentication Middleware (rejects unauthenticated WebSocket connections)
   io.use((socket: Socket, next) => {
-    const headerAuth = typeof socket.handshake.headers.authorization === 'string'
-      ? socket.handshake.headers.authorization.replace(/^Bearer\s+/i, '').trim()
-      : '';
-    const token = socket.handshake.auth?.token || socket.handshake.query?.token || socket.handshake.headers['x-api-key'] || headerAuth;
-    if (isAuthorizedSocketToken(token)) {
+    const token = String(socket.handshake.auth?.token || socket.handshake.query?.token || '').trim();
+    const ext = String(socket.handshake.auth?.extension || socket.handshake.query?.extension || '').trim();
+    const sipPass = String(socket.handshake.auth?.password || '').trim();
+    const clientIp = socket.handshake.address || '127.0.0.1';
+
+    // 1. Shared App Secret Key (MSuite SIP desktop/mobile clients)
+    if (token && safeTokenEqual(token, APP_SECRET_KEY)) {
       return next();
     }
-    return next(new Error('Unauthorized: Valid API token or session required'));
+
+    // 2. Valid Admin Session Token or Integration API Key
+    if (token) {
+      try {
+        const sess = systemDb.prepare("SELECT token FROM admin_sessions WHERE token = ? AND datetime(expires_at) > datetime('now')").get(token);
+        if (sess) return next();
+        const cfg = systemDb.prepare('SELECT api_key FROM server_config WHERE id = 1').get() as { api_key?: string } | undefined;
+        if (cfg?.api_key && safeTokenEqual(token, cfg.api_key)) return next();
+      } catch {}
+    }
+
+    // 3. Valid Extension + SIP Password credentials
+    if (ext && sipPass) {
+      try {
+        const row = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ? AND is_active = 1').get(ext) as { sip_password?: string } | undefined;
+        if (row && safeTokenEqual(sipPass, decryptSecret(row.sip_password || ''))) {
+          socket.data.authenticatedExtension = ext;
+          return next();
+        }
+      } catch {}
+    }
+
+    broadcastDeviceLog('SECURITY', 'WARN', `[Socket.IO] Rejected unauthenticated WebSocket connection from ${clientIp}`, {
+      deviceIdentifier: ext || socket.id,
+      ipAddress: clientIp
+    });
+    return next(new Error('Authentication required'));
   });
 
   io.on('connection', (socket: Socket) => {
-    const clientIp = socket.handshake.address || '127.0.0.1';
-    console.log(`[Socket.IO] Client connected: ${socket.id}`);
-    broadcastDeviceLog('SOCKET', 'INFO', `Softphone client WebSocket connected (ID: ${socket.id}, transport: ${socket.conn.transport.name})`, {
-      deviceIdentifier: socket.id,
+    const clientIp = String(socket.handshake.headers['x-forwarded-for'] || socket.handshake.address || '127.0.0.1').split(',')[0].trim();
+    const initExt = String(socket.handshake.auth?.extension || socket.handshake.query?.extension || '').trim();
+    const initVer = String(socket.handshake.auth?.appVersion || socket.handshake.query?.appVersion || 'Unknown').trim();
+    const initPlat = String(socket.handshake.auth?.platform || socket.handshake.headers['user-agent'] || 'MSuite Client').substring(0, 64);
+    const nowIso = new Date().toISOString();
+
+    connectedSoftphones.set(socket.id, {
+      socketId: socket.id,
+      extension: initExt || 'Unbound',
+      displayName: String(socket.handshake.auth?.displayName || '').trim(),
+      appVersion: initVer,
+      platform: initPlat,
+      ip: clientIp,
+      transport: socket.conn.transport.name,
+      connectedAt: nowIso,
+      lastSeenAt: nowIso
+    });
+
+    console.log(`[Socket.IO] Authenticated client connected: ${socket.id}${initExt ? ` (Ext ${initExt})` : ''}`);
+    broadcastDeviceLog('SOCKET', 'INFO', `Softphone client WebSocket connected (ID: ${socket.id}${initExt ? `, Ext ${initExt}` : ''}, transport: ${socket.conn.transport.name})`, {
+      deviceIdentifier: initExt ? `Ext ${initExt}` : socket.id,
       ipAddress: clientIp,
       userAgent: socket.handshake.headers['user-agent'] as string
+    });
+
+    // Softphone fleet telemetry registration & heartbeat
+    socket.on('register_client', (info: { extension?: string; displayName?: string; appVersion?: string; platform?: string }) => {
+      if (!info || typeof info !== 'object') return;
+      const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
+      const existing = connectedSoftphones.get(socket.id);
+      if (existing) {
+        if (boundExt) {
+          existing.extension = boundExt;
+        } else if (info.extension) {
+          existing.extension = String(info.extension).trim();
+        }
+        if (info.displayName) existing.displayName = String(info.displayName).trim();
+        if (info.appVersion) existing.appVersion = String(info.appVersion).trim();
+        if (info.platform) existing.platform = String(info.platform).trim().substring(0, 64);
+        existing.lastSeenAt = new Date().toISOString();
+      }
     });
 
     // Join room for a 1-to-1 or group conversation
@@ -128,8 +189,10 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
         }
 
         const { conversationId, senderId, messageType, content, fileName, fileSize, fileId } = payload;
+        const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
+        const effectiveSenderId = boundExt || String(senderId || '').trim();
 
-        if (!conversationId || !senderId || !content) {
+        if (!conversationId || !effectiveSenderId || !content) {
           if (ackCallback) ackCallback({ success: false, error: 'Missing required message fields.' });
           return;
         }
@@ -137,7 +200,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
         // Synchronous SQLite statement execution with AES-256-GCM encryption at rest
         const newRow = VaultStore.insertMessage(
           conversationId,
-          senderId,
+          effectiveSenderId,
           messageType || 'text',
           content,
           fileId ? String(fileId) : undefined,
@@ -199,6 +262,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
     });
 
     socket.on('disconnect', () => {
+      connectedSoftphones.delete(socket.id);
       console.log(`[Socket.IO] Client disconnected: ${socket.id}`);
       broadcastDeviceLog('SOCKET', 'INFO', `Softphone client WebSocket disconnected (ID: ${socket.id})`, {
         deviceIdentifier: socket.id,
