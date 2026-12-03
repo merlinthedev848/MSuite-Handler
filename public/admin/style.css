@@ -7475,3 +7475,175 @@ select.form-select-sm {
     justify-content: center !important;
   }
 }
+
+/* ============================================================================
+   v2.5.0 — Unified Executive NOC Page Heroes, Compact KPI Strips & Full Dark Mode
+   ============================================================================ */
+.section-header-panel.page-noc-hero {
+  background: linear-gradient(135deg, #0b1120 0%, #162447 52%, #1e293b 100%) !important;
+  border: 1px solid rgba(96, 165, 250, 0.22) !important;
+  border-radius: 14px !important;
+  padding: 20px 24px !important;
+  margin-bottom: 18px !important;
+  color: #f8fafc !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+  flex-wrap: wrap !important;
+  box-shadow: 0 10px 28px -8px rgba(15, 23, 42, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  position: relative;
+  overflow: hidden;
+}
+
+.section-header-panel.page-noc-hero::after {
+  content: '';
+  position: absolute;
+  top: -55px;
+  right: -55px;
+  width: 220px;
+  height: 220px;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.22) 0%, rgba(59, 130, 246, 0) 70%);
+  pointer-events: none;
+}
+
+.section-header-panel.page-noc-hero .section-header-info {
+  position: relative;
+  z-index: 1;
+}
+
+.section-header-panel.page-noc-hero h2 {
+  color: #ffffff !important;
+  font-size: 20px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.02em;
+  margin: 0 !important;
+}
+
+.section-header-panel.page-noc-hero .section-subtitle {
+  color: #cbd5e1 !important;
+  font-size: 12.5px !important;
+  margin-top: 4px !important;
+}
+
+.section-header-panel.page-noc-hero .section-header-actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.section-header-panel.page-noc-hero .btn-secondary {
+  background: rgba(255, 255, 255, 0.09) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  color: #f1f5f9 !important;
+  backdrop-filter: blur(8px);
+}
+
+.section-header-panel.page-noc-hero .btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.17) !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  color: #ffffff !important;
+}
+
+.section-header-panel.page-noc-hero .btn-primary {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%) !important;
+  border: 1px solid #60a5fa !important;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.4) !important;
+}
+
+.section-header-panel.page-noc-hero .auto-adopt-toggle-wrap {
+  background: rgba(15, 23, 42, 0.55) !important;
+  border: 1px solid rgba(148, 163, 184, 0.25) !important;
+  color: #e2e8f0 !important;
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+
+.section-header-panel.page-noc-hero .auto-adopt-toggle-wrap .toggle-label {
+  color: #e2e8f0 !important;
+}
+
+/* Compact KPI Strip for Secondary Operational Tabs */
+.metrics-grid-compact {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px;
+}
+
+.metric-card-sm {
+  padding: 14px 18px !important;
+}
+
+.metric-card-sm .metric-val {
+  font-size: 24px !important;
+  margin: 4px 0 2px !important;
+}
+
+.mb-4 {
+  margin-bottom: 18px;
+}
+
+/* Polished Filter Bar Card Wrapper on Extensions Tab */
+#pane-extensions .table-filter-bar {
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow-card);
+}
+
+/* Full Midnight NOC Dark Mode Coverage across Secondary Tabs & Settings */
+[data-theme="dark"] #pane-extensions .table-filter-bar,
+[data-theme="dark"] #formCreateScopedApiKey,
+[data-theme="dark"] #formCreateWebhook,
+[data-theme="dark"] #addressBookDetailCard .section-header-panel {
+  background: #131f38 !important;
+  border-color: #24324d !important;
+}
+
+[data-theme="dark"] .scope-check-pill {
+  background: #0f172a !important;
+  border-color: #334155 !important;
+  color: #cbd5e1 !important;
+}
+
+[data-theme="dark"] .scope-check-pill:hover {
+  border-color: #60a5fa !important;
+  color: #ffffff !important;
+}
+
+[data-theme="dark"] .badge-secondary,
+[data-theme="dark"] .tag,
+[data-theme="dark"] .subnet-badge {
+  background: #1e293b !important;
+  border-color: #334155 !important;
+  color: #cbd5e1 !important;
+}
+
+[data-theme="dark"] .ext-email-trigger:hover {
+  background: #1e293b !important;
+}
+
+[data-theme="dark"] .ext-email-text {
+  color: #38bdf8 !important;
+}
+
+[data-theme="dark"] .pin-pill {
+  background: rgba(56, 189, 248, 0.14) !important;
+  border-color: rgba(56, 189, 248, 0.35) !important;
+  color: #7dd3fc !important;
+}
+
+[data-theme="dark"] code {
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .table-pagination-footer {
+  background: #0f172a !important;
+  border-top-color: #1e293b !important;
+  color: #94a3b8 !important;
+}

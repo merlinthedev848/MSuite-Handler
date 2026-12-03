@@ -998,6 +998,7 @@
     if (document.getElementById('statExt')) document.getElementById('statExt').textContent = s.extensions ?? 0;
 
     if (document.getElementById('statHandsets')) document.getElementById('statHandsets').textContent = s.handsets ?? 0;
+    if (document.getElementById('handsetKpiAdopted')) document.getElementById('handsetKpiAdopted').textContent = s.handsets ?? 0;
 
     if (document.getElementById('statPins')) document.getElementById('statPins').textContent = s.unclaimedPins ?? 0;
 
@@ -1006,6 +1007,7 @@
     if (document.getElementById('statFirmware')) document.getElementById('statFirmware').textContent = s.firmwareCount ?? 0;
 
     if (document.getElementById('statDiscovered')) document.getElementById('statDiscovered').textContent = s.discoveredDevices ?? 0;
+    if (document.getElementById('handsetKpiPending')) document.getElementById('handsetKpiPending').textContent = s.discoveredDevices ?? 0;
 
     if (document.getElementById('statMessages')) document.getElementById('statMessages').textContent = s.messages ?? 0;
 
@@ -1653,6 +1655,22 @@
     }).join('');
 
     renderPagination('ext', total, extCurrentPage, extPageSize, 'window.gotoExtPage');
+
+    // Sync Extensions page top KPI strip
+    const allExts = cachedExtensions || [];
+    const elTotal = document.getElementById('extKpiTotal');
+    const elOnline = document.getElementById('extKpiOnline');
+    const elLic = document.getElementById('extKpiLicensed');
+    const elSec = document.getElementById('extKpiSecrets');
+    if (elTotal) elTotal.textContent = String(allExts.length);
+    if (elOnline) {
+      elOnline.textContent = String(allExts.filter(e => {
+        const st = String(e.pbx_status || '').trim().toLowerCase();
+        return st === 'registered' || st === 'idle';
+      }).length);
+    }
+    if (elLic) elLic.textContent = String(allExts.filter(e => e.license_key && e.license_status === 'active').length);
+    if (elSec) elSec.textContent = String(allExts.filter(e => e.sip_password && !e.has_web_hash && !e.password_missing).length);
   }
 
   window.toggleExtSecretReveal = function(extNum) {
@@ -8936,6 +8954,15 @@
     }
 
     cachedFirmwareList = list;
+
+    // Sync Firmware page top KPI strip
+    const fwTotalEl = document.getElementById('fwKpiTotal');
+    const fwCachedEl = document.getElementById('fwKpiCached');
+    const fwRemoteEl = document.getElementById('fwKpiRemote');
+    const cachedCnt = list.filter(f => f.isDownloaded).length;
+    if (fwTotalEl) fwTotalEl.textContent = String(list.length);
+    if (fwCachedEl) fwCachedEl.textContent = String(cachedCnt);
+    if (fwRemoteEl) fwRemoteEl.textContent = String(Math.max(list.length - cachedCnt, 0));
 
     // Populate manufacturer filter options dynamically
     const vendorSel = document.getElementById('filterFwVendor');

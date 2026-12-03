@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/admin/style.css?v=2.4.1">
+  <link rel="stylesheet" href="/admin/style.css?v=2.5.0">
   <script>
     // Apply saved theme immediately before paint to avoid flash
     (function() {
@@ -85,7 +85,7 @@
           <span class="status-dot" id="sidebarHealthDot"></span>
           <span id="sidebarHealthText">PBX: not probed</span>
         </div>
-        <span class="muted" style="font-size: 11px;">v2.4.0</span>
+        <span class="muted" style="font-size: 11px;">v2.5.0</span>
       </div>
     </aside>
 
@@ -505,24 +505,40 @@
 
       <!-- TAB 2: EXTENSIONS & SOFTPHONES -->
       <section class="tab-pane" id="pane-extensions">
-        <div class="section-header-panel">
+        <div class="section-header-panel page-noc-hero">
           <div class="section-header-info">
-            <h2>SIP Extensions & Softphone PIN Codes</h2>
-            <p class="section-subtitle">Manage PBX extensions, active credentials, and issue 8-digit auto-provisioning codes.</p>
+            <div class="noc-hero-eyebrow">FLEET &amp; OPERATIONS · SIP PROVISIONING</div>
+            <h2>SIP Extensions &amp; Softphone PIN Codes</h2>
+            <p class="section-subtitle">Manage PBX extensions, AES-256-GCM credentials, per-user licenses, and 8-digit softphone provisioning PINs.</p>
           </div>
           <div class="section-header-actions">
-            <button class="btn btn-secondary" id="btnSyncPbx">
-              Sync from PBX
-            </button>
-            <button class="btn btn-secondary" id="btnOpenQuickProvModal">
-              Quick Pull & Provision
-            </button>
-            <button class="btn btn-secondary" id="btnOpenImportExtCsv" title="Import extension passwords safely from a Yeastar CSV export (read-only to PBX, AES-256-GCM encrypted in system.db)">
-              Import CSV
-            </button>
-            <button class="btn btn-primary" id="btnOpenAddExtModal">
-              + New Extension
-            </button>
+            <button class="btn btn-secondary" id="btnSyncPbx">Sync from PBX</button>
+            <button class="btn btn-secondary" id="btnOpenQuickProvModal">Quick Pull &amp; Provision</button>
+            <button class="btn btn-secondary" id="btnOpenImportExtCsv" title="Import extension passwords safely from a Yeastar CSV export (read-only to PBX, AES-256-GCM encrypted in system.db)">Import CSV</button>
+            <button class="btn btn-primary" id="btnOpenAddExtModal">+ New Extension</button>
+          </div>
+        </div>
+
+        <div class="metrics-grid metrics-grid-compact mt-4 mb-4">
+          <div class="metric-card metric-card-sm metric-accent-blue">
+            <div class="metric-header"><span class="metric-title">Total Extensions</span></div>
+            <div class="metric-val" id="extKpiTotal">0</div>
+            <div class="metric-sub">Synced PBX Directory</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-emerald">
+            <div class="metric-header"><span class="metric-title">Registered Online</span></div>
+            <div class="metric-val text-emerald" id="extKpiOnline">0</div>
+            <div class="metric-sub">Active SIP Registrations</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-indigo">
+            <div class="metric-header"><span class="metric-title">Licensed Active</span></div>
+            <div class="metric-val text-blue" id="extKpiLicensed">0</div>
+            <div class="metric-sub">Per-User Softphone Licenses</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-violet">
+            <div class="metric-header"><span class="metric-title">Secrets Ready</span></div>
+            <div class="metric-val text-violet" id="extKpiSecrets">0</div>
+            <div class="metric-sub">AES-256-GCM Encrypted</div>
           </div>
         </div>
 
@@ -590,10 +606,11 @@
 
       <!-- TAB 3: PHYSICAL HANDSETS -->
       <section class="tab-pane" id="pane-handsets">
-        <div class="section-header-panel">
+        <div class="section-header-panel page-noc-hero">
           <div class="section-header-info">
-            <h2>IP Deskphone Fleet & Zero-Touch Adoption</h2>
-            <p class="section-subtitle">Manage deployed hardware handsets, adopt newly discovered network devices, and configure provisioning profiles.</p>
+            <div class="noc-hero-eyebrow">FLEET &amp; OPERATIONS · HARDWARE PROVISIONING</div>
+            <h2>IP Deskphone Fleet &amp; Zero-Touch Adoption</h2>
+            <p class="section-subtitle">Manage deployed hardware handsets, adopt newly discovered Option 66 devices, and push provisioning profiles.</p>
           </div>
           <div class="section-header-actions" style="display: flex; gap: 12px; align-items: center;">
             <label class="auto-adopt-toggle-wrap" title="When enabled, any unadopted deskphone booting on LAN is automatically bound to the next free extension.">
@@ -601,9 +618,25 @@
               <span class="toggle-slider"></span>
               <span class="toggle-label">Zero-Touch Auto-Adoption</span>
             </label>
-            <button class="btn btn-primary" id="btnOpenAddHandsetModal">
-              + Register Handset
-            </button>
+            <button class="btn btn-primary" id="btnOpenAddHandsetModal">+ Register Handset</button>
+          </div>
+        </div>
+
+        <div class="metrics-grid metrics-grid-compact mt-4 mb-4">
+          <div class="metric-card metric-card-sm metric-accent-emerald">
+            <div class="metric-header"><span class="metric-title">Adopted Handsets</span></div>
+            <div class="metric-val" id="handsetKpiAdopted">0</div>
+            <div class="metric-sub">MAC-Bound Hardware Fleet</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-amber">
+            <div class="metric-header"><span class="metric-title">Pending Discovery</span></div>
+            <div class="metric-val" id="handsetKpiPending">0</div>
+            <div class="metric-sub">Awaiting LAN Adoption</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-blue">
+            <div class="metric-header"><span class="metric-title">Provisioning Protocol</span></div>
+            <div class="metric-val" style="font-size: 20px;">Option 66</div>
+            <div class="metric-sub">HTTP / HTTPS Zero-Touch</div>
           </div>
         </div>
 
@@ -687,15 +720,14 @@
 
       <!-- TAB 4: ROUTERS & GATEWAYS -->
       <section class="tab-pane" id="pane-routers">
-        <div class="section-header-panel">
+        <div class="section-header-panel page-noc-hero">
           <div class="section-header-info">
-            <h2>VoIP Network Routers & Gateways</h2>
-            <p class="section-subtitle">Generate automated DHCP Option 66 provisioning, Voice VLAN, and QoS scripts for site routers.</p>
+            <div class="noc-hero-eyebrow">FLEET &amp; OPERATIONS · EDGE NETWORKING</div>
+            <h2>VoIP Network Routers &amp; Gateways</h2>
+            <p class="section-subtitle">Generate automated DHCP Option 66 provisioning, Voice VLAN, SIP ALG killer, and QoS scripts for site routers.</p>
           </div>
           <div class="section-header-actions">
-            <button class="btn btn-primary" id="btnOpenAddRouterModal">
-              + New Router Profile
-            </button>
+            <button class="btn btn-primary" id="btnOpenAddRouterModal">+ New Router Profile</button>
           </div>
         </div>
 
@@ -750,15 +782,32 @@
 
       <!-- TAB: FIRMWARE REPOSITORY (GenieACS / Omada Central Firmware Vault) -->
       <section class="tab-pane" id="pane-firmware">
-        <div class="section-header-panel">
+        <div class="section-header-panel page-noc-hero">
           <div class="section-header-info">
-            <h2>Firmware Image Repository & Auto-Vault</h2>
-            <p class="section-subtitle">Manage official manufacturer firmware binaries for Option 66 automated delivery. Grandstream, Snom & MikroTik auto-download with 1 click; Yealink, Poly & Cisco can be uploaded directly with the Upload button.</p>
+            <div class="noc-hero-eyebrow">SERVICES &amp; TELEMETRY · BINARY VAULT</div>
+            <h2>Firmware Image Repository &amp; Auto-Vault</h2>
+            <p class="section-subtitle">Manage official manufacturer firmware binaries for Option 66 automated delivery across Snom, Grandstream, Yealink, Poly, Cisco, and MikroTik.</p>
           </div>
           <div class="section-header-actions">
-            <button class="btn btn-primary" id="btnSyncAllFwRepository">
-              Auto-Cache All Recommended Binaries
-            </button>
+            <button class="btn btn-primary" id="btnSyncAllFwRepository">Auto-Cache All Recommended Binaries</button>
+          </div>
+        </div>
+
+        <div class="metrics-grid metrics-grid-compact mt-4 mb-4">
+          <div class="metric-card metric-card-sm metric-accent-blue">
+            <div class="metric-header"><span class="metric-title">Cataloged Models</span></div>
+            <div class="metric-val" id="fwKpiTotal">0</div>
+            <div class="metric-sub">Supported Handsets &amp; Routers</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-emerald">
+            <div class="metric-header"><span class="metric-title">Cached Locally</span></div>
+            <div class="metric-val text-emerald" id="fwKpiCached">0</div>
+            <div class="metric-sub">Option 66 Ready on Server</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-violet">
+            <div class="metric-header"><span class="metric-title">Vendor Cloud / Portal</span></div>
+            <div class="metric-val text-violet" id="fwKpiRemote">0</div>
+            <div class="metric-sub">Available to Cache or Upload</div>
           </div>
         </div>
 
@@ -803,10 +852,15 @@
 
       <!-- TAB: GLOBAL SYSTEM & ADMIN SETTINGS (Single Master Governance Center) -->
       <section class="tab-pane" id="pane-settings">
-        <div class="section-header-panel">
+        <div class="section-header-panel page-noc-hero">
           <div class="section-header-info">
-            <h2>Global System & Administration Settings</h2>
-            <p class="section-subtitle">Single authoritative source of truth for PBX networking, dynamic template variables, automation daemons, branding, and security.</p>
+            <div class="noc-hero-eyebrow">ADMINISTRATION &amp; GOVERNANCE · MASTER CONTROL</div>
+            <h2>Global System &amp; Administration Settings</h2>
+            <p class="section-subtitle">Single authoritative source of truth for PBX cores, automation daemons, branding, RBAC, API v2 keys, webhooks, and GDPR vault retention.</p>
+          </div>
+          <div class="section-header-actions">
+            <a href="/api/v2/docs" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="text-decoration: none;">API v2 Docs</a>
+            <a href="/api/v2/openapi.json" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="text-decoration: none;">OpenAPI Spec</a>
           </div>
         </div>
 
@@ -1487,10 +1541,11 @@
 
       <!-- TAB 8: LIVE DEVICE CONNECTIVITY SHELL -->
       <section class="tab-pane" id="pane-shell">
-        <div class="section-header-panel">
+        <div class="section-header-panel page-noc-hero">
           <div class="section-header-info">
+            <div class="noc-hero-eyebrow">SERVICES &amp; TELEMETRY · REAL-TIME STREAM</div>
             <h2>Live Device Connectivity Shell</h2>
-            <p class="section-subtitle">Real-time streaming telemetry across SIP, Option 66 deskphones, softphone sockets, PBX syncs, and API webhooks.</p>
+            <p class="section-subtitle">Real-time streaming telemetry across SIP, Option 66 deskphones, softphone sockets, PBX syncs, and signed API webhooks.</p>
           </div>
         </div>
         <div class="shell-container">
@@ -1533,18 +1588,15 @@
       </section>
       <!-- TAB 9: GLOBAL SHARED ADDRESS BOOKS (GDPR ISOLATED) -->
       <section class="tab-pane" id="pane-addressbooks">
-        <div class="section-header-panel">
+        <div class="section-header-panel page-noc-hero">
           <div class="section-header-info">
+            <div class="noc-hero-eyebrow">FLEET &amp; OPERATIONS · MULTI-TENANT DIRECTORIES</div>
             <h2>Global Shared Address Books</h2>
-            <p class="section-subtitle">Create GDPR-isolated company address books, assign applicable extensions, and upload/import customer contacts via CSV.</p>
+            <p class="section-subtitle">Create GDPR-isolated company address books, assign extensions, and publish scoped XML / JSON directory feeds.</p>
           </div>
           <div class="section-header-actions">
-            <button type="button" class="btn btn-secondary" id="btnDownloadSampleAbCsv" title="Download sample CSV file format for customer contact uploads">
-              Download CSV Template
-            </button>
-            <button type="button" class="btn btn-primary" id="btnOpenAddAddressBookModal">
-              + New Address Book
-            </button>
+            <button type="button" class="btn btn-secondary" id="btnDownloadSampleAbCsv" title="Download sample CSV file format for customer contact uploads">Download CSV Template</button>
+            <button type="button" class="btn btn-primary" id="btnOpenAddAddressBookModal">+ New Address Book</button>
           </div>
         </div>
 
@@ -2933,6 +2985,6 @@
     </div>
   </div>
 
-  <script src="/admin/app.js?v=2.4.0"></script>
+  <script src="/admin/app.js?v=2.5.0"></script>
 </body>
 </html>
