@@ -7648,3 +7648,148 @@ select.form-select-sm {
   border-top-color: #1e293b !important;
   color: #94a3b8 !important;
 }
+
+/* ============================================================================
+   v2.5.2 — Executive Obsidian L-Frame Topbar (Eliminates Flat Wireframe Header)
+   ============================================================================ */
+.topbar {
+  background: linear-gradient(90deg, #0b1120 0%, #0f172a 55%, #111c33 100%) !important;
+  border-bottom: 1px solid rgba(96, 165, 250, 0.18) !important;
+  box-shadow: 0 4px 18px rgba(7, 11, 20, 0.22) !important;
+  color: #e2e8f0 !important;
+}
+
+.topbar-sidebar-toggle {
+  color: #cbd5e1 !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+
+.topbar-breadcrumb .breadcrumb-root {
+  color: #94a3b8 !important;
+  font-weight: 500 !important;
+}
+
+.topbar-breadcrumb .breadcrumb-sep {
+  color: #475569 !important;
+}
+
+.topbar-breadcrumb .breadcrumb-current {
+  color: #f8fafc !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.015em;
+}
+
+.topbar-divider {
+  background: rgba(148, 163, 184, 0.2) !important;
+}
+
+/* Frosted Obsidian Search Pill */
+.topbar .topbar-search-pill {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  color: #cbd5e1 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04) !important;
+}
+
+.topbar .topbar-search-pill:hover {
+  background: rgba(255, 255, 255, 0.11) !important;
+  border-color: rgba(96, 165, 250, 0.45) !important;
+  color: #ffffff !important;
+}
+
+.topbar .topbar-search-pill svg {
+  color: #94a3b8 !important;
+}
+
+.topbar .search-pill-kbd {
+  background: rgba(15, 23, 42, 0.75) !important;
+  border: 1px solid rgba(148, 163, 184, 0.28) !important;
+  color: #cbd5e1 !important;
+  font-size: 10.5px !important;
+  padding: 2px 6px !important;
+  border-radius: 5px !important;
+}
+
+/* Semantic Tinted Live Status Chips */
+.topbar #pbxStatusChip {
+  background: rgba(16, 185, 129, 0.12) !important;
+  border: 1px solid rgba(16, 185, 129, 0.3) !important;
+  color: #d1fae5 !important;
+}
+
+.topbar #pbxStatusChip:hover {
+  background: rgba(16, 185, 129, 0.2) !important;
+  border-color: rgba(52, 211, 153, 0.5) !important;
+  color: #ffffff !important;
+}
+
+.topbar #licenseStatusChip {
+  background: rgba(59, 130, 246, 0.13) !important;
+  border: 1px solid rgba(96, 165, 250, 0.3) !important;
+  color: #dbeafe !important;
+}
+
+.topbar #licenseStatusChip:hover {
+  background: rgba(59, 130, 246, 0.22) !important;
+  border-color: rgba(96, 165, 250, 0.55) !important;
+  color: #ffffff !important;
+}
+
+/* Sleek Translucent Utility Buttons */
+.topbar #btnToggleShellDrawer,
+.topbar #btnThemeToggle,
+.topbar #btnRefresh {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  color: #e2e8f0 !important;
+  box-shadow: none !important;
+}
+
+.topbar #btnToggleShellDrawer:hover,
+.topbar #btnThemeToggle:hover,
+.topbar #btnRefresh:hover {
+  background: rgba(255, 255, 255, 0.13) !important;
+  border-color: rgba(96, 165, 250, 0.42) !important;
+  color: #ffffff !important;
+}
+
+/* Executive User Account Pill */
+.topbar .user-menu-pill {
+  background: rgba(255, 255, 255, 0.07) !important;
+  border: 1px solid rgba(148, 163, 184, 0.22) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+}
+
+.topbar .user-avatar-badge {
+  width: 24px !important;
+  height: 24px !important;
+  border-radius: 6px !important;
+  background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%) !important;
+  color: #ffffff !important;
+  font-size: 10.5px !important;
+  font-weight: 700 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.45) !important;
+}
+
+.topbar #userRoleBadge,
+.topbar .user-role-text {
+  color: #f1f5f9 !important;
+}
+
+.topbar .btn-user-action {
+  color: #94a3b8 !important;
+}
+
+.topbar .btn-user-action:hover {
+  background: rgba(255, 255, 255, 0.12) !important;
+  color: #ffffff !important;
+}
+
+.topbar .btn-user-action.logout:hover {
+  background: rgba(239, 68, 68, 0.2) !important;
+  color: #fca5a5 !important;
+}
