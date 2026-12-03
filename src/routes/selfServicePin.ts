@@ -6,6 +6,20 @@ import { sendEmail, SmtpConfig } from '../services/emailService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { ServerConfigRow } from '../types/models';
 import { decryptSecret } from '../services/credentialCrypto';
+import { authorizeExtensionLicense } from '../services/licenseService';
+
+function escapeHtml(value: string): string {
+  return String(value || '').replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      case "'": return '&#39;';
+      default: return ch;
+    }
+  });
+}
 
 const router = Router();
 
@@ -169,6 +183,20 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
     registeredEmail = (primary.email || rawEmailInput).trim();
   }
 
+  // Enforce per-user license before issuing a self-service provisioning PIN
+  const licenseAuth = authorizeExtensionLicense(targetExt);
+  if (!licenseAuth.authorized) {
+    broadcastDeviceLog('SECURITY', 'WARN', `[Self-Service PIN Blocked] Ext ${targetExt}: ${licenseAuth.code}`, {
+      deviceIdentifier: `Ext ${targetExt}`,
+      ipAddress: ip
+    });
+    return res.status(403).json({
+      ok: false,
+      code: licenseAuth.code,
+      error: licenseAuth.message
+    });
+  }
+
   // Invalidate previous unclaimed PINs for this extension
   systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(targetExt);
 
@@ -193,8 +221,12 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
 
   const brandName = config.brand_name || 'MerlinSIP';
   const dataHandlerUrl = config.data_handler_url || `https://${req.get('host') || 'localhost'}`;
-  const primaryColor = config.primary_color || '#2563EB';
+  const primaryColor = /^#[0-9a-fA-F]{3,8}$/.test(config.primary_color || '') ? config.primary_color! : '#2563EB';
   const supportEmail = config.support_email || 'support@merlinsip.com';
+  const safeBrand = escapeHtml(brandName);
+  const safeDisplay = escapeHtml(displayName);
+  const safeExt = escapeHtml(targetExt);
+  const safeSupport = escapeHtml(supportEmail);
 
   const smtpConfig: SmtpConfig = {
     host: config.smtp_host || '',
@@ -213,19 +245,19 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
 <html>
 <head>
   <meta charset="utf-8">
-  <title>${brandName} Softphone Provisioning Code</title>
+  <title>${safeBrand} Softphone Provisioning Code</title>
 </head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 30px 15px; color: #1e293b;">
   <div style="max-width: 540px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
     <div style="background-color: ${primaryColor}; padding: 24px 30px; text-align: center;">
-      <h1 style="color: #ffffff; margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.5px;">${brandName} Communications</h1>
+      <h1 style="color: #ffffff; margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.5px;">${safeBrand} Communications</h1>
       <p style="color: rgba(255,255,255,0.85); margin: 6px 0 0 0; font-size: 13px;">Softphone Self-Service Provisioning</p>
     </div>
     
     <div style="padding: 30px;">
-      <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.5;">Hello <strong>${displayName}</strong>,</p>
+      <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.5;">Hello <strong>${safeDisplay}</strong>,</p>
       <p style="margin: 0 0 24px 0; font-size: 14px; line-height: 1.5; color: #475569;">
-        A new setup PIN code was requested for your telephone extension <strong>${targetExt}</strong>. Use this one-time code to connect your MerlinSIP softphone.
+        A new setup PIN code was requested for your telephone extension <strong>${safeExt}</strong>. Use this one-time code to connect your MerlinSIP softphone.
       </p>
 
       <div style="background: #f1f5f9; border: 2px dashed #cbd5e1; border-radius: 8px; padding: 20px; text-align: center; margin-bottom: 24px;">
@@ -236,9 +268,9 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
 
       <h3 style="font-size: 14px; margin: 0 0 10px 0; color: #0f172a;">How to activate:</h3>
       <ol style="margin: 0 0 24px 0; padding-left: 20px; font-size: 13.5px; line-height: 1.6; color: #334155;">
-        <li>Open your <strong>${brandName}</strong> softphone application.</li>
+        <li>Open your <strong>${safeBrand}</strong> softphone application.</li>
         <li>Select <strong>Quick Provision with PIN</strong>.</li>
-        <li>Enter Extension <strong>${targetExt}</strong> and the 8-digit PIN above.</li>
+        <li>Enter Extension <strong>${safeExt}</strong> and the 8-digit PIN above.</li>
       </ol>
 
       <div style="text-align: center; margin: 25px 0;">
@@ -248,7 +280,7 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
       </div>
 
       <div style="border-top: 1px solid #e2e8f0; padding-top: 18px; margin-top: 25px; font-size: 12px; color: #94a3b8; line-height: 1.5;">
-        <p style="margin: 0 0 6px 0;"><strong>Security Notice:</strong> If you did not request this PIN, no action is needed. Your existing configuration remains active. You can report unauthorized requests to <a href="mailto:${supportEmail}" style="color: #64748b;">${supportEmail}</a>.</p>
+        <p style="margin: 0 0 6px 0;"><strong>Security Notice:</strong> If you did not request this PIN, no action is needed. Your existing configuration remains active. You can report unauthorized requests to <a href="mailto:${safeSupport}" style="color: #64748b;">${safeSupport}</a>.</p>
       </div>
     </div>
   </div>

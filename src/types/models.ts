@@ -103,6 +103,24 @@ export interface SoftphonePinRow {
   created_at?: string;
 }
 
+export type UserLicenseStatus = 'active' | 'suspended' | 'revoked' | 'expired';
+
+export interface UserLicenseRow {
+  id: number;
+  license_key: string;
+  extension: string;
+  status: UserLicenseStatus | string;
+  plan: string;
+  max_devices: number;
+  active_devices: number;
+  expires_at: string | null;
+  assigned_by: string | null;
+  notes: string | null;
+  last_verified_at: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface PhysicalHandsetRow {
   mac_address: string;
   brand: string;

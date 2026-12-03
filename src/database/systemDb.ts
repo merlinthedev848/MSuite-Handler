@@ -226,7 +226,26 @@ systemDb.exec(`
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS user_licenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    license_key TEXT UNIQUE NOT NULL,
+    extension TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    plan TEXT NOT NULL DEFAULT 'standard',
+    max_devices INTEGER NOT NULL DEFAULT 3,
+    active_devices INTEGER NOT NULL DEFAULT 0,
+    expires_at DATETIME,
+    assigned_by TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    last_verified_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (extension) REFERENCES extensions (extension) ON DELETE CASCADE
+  );
+
   CREATE INDEX IF NOT EXISTS idx_pins_extension ON softphone_pins (extension);
+  CREATE INDEX IF NOT EXISTS idx_user_licenses_extension ON user_licenses (extension);
+  CREATE INDEX IF NOT EXISTS idx_user_licenses_key ON user_licenses (license_key);
   CREATE INDEX IF NOT EXISTS idx_handsets_extension ON physical_handsets (extension);
   CREATE INDEX IF NOT EXISTS idx_routers_mac ON routers (mac_address);
   CREATE INDEX IF NOT EXISTS idx_admin_users_username ON admin_users (username);
@@ -302,6 +321,9 @@ addColumnIfNotExists('server_config', 'smtp_secure', "INTEGER DEFAULT 0");
 addColumnIfNotExists('server_config', 'smtp_user', "TEXT DEFAULT ''");
 addColumnIfNotExists('server_config', 'smtp_pass', "TEXT DEFAULT ''");
 addColumnIfNotExists('server_config', 'smtp_from', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'alert_offline_enabled', 'INTEGER DEFAULT 0');
+addColumnIfNotExists('server_config', 'alert_webhook_url', "TEXT DEFAULT ''");
+addColumnIfNotExists('server_config', 'alert_email', "TEXT DEFAULT ''");
 
 // Physical Handsets & Routers Migrations
 addColumnIfNotExists('physical_handsets', 'custom_config', "TEXT DEFAULT ''");
@@ -329,6 +351,9 @@ addColumnIfNotExists('extensions', 'mobile', "TEXT DEFAULT ''");
 addColumnIfNotExists('extensions', 'pbx_status', "TEXT DEFAULT ''");
 addColumnIfNotExists('extensions', 'max_registrations', 'INTEGER DEFAULT 1');
 addColumnIfNotExists('extensions', 'has_voicemail', 'INTEGER DEFAULT 0');
+addColumnIfNotExists('extensions', 'customer_name', "TEXT DEFAULT ''");
+addColumnIfNotExists('physical_handsets', 'customer_name', "TEXT DEFAULT ''");
+addColumnIfNotExists('routers', 'customer_name', "TEXT DEFAULT ''");
 
 try {
   systemDb.exec(`
@@ -339,6 +364,7 @@ try {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       description TEXT DEFAULT '',
+      customer_name TEXT DEFAULT '',
       include_assigned_extensions INTEGER DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -486,6 +512,16 @@ try {
           rawSmtp ? encryptSecret(rawSmtp) : ''
         );
       }
+    }
+    // Self-heal server_config <-> default pbx_instance API credentials if one is populated and the other is blank
+    const scRow = systemDb.prepare('SELECT pbx_type, api_host, api_port, api_protocol, api_path, api_user, api_secret, verify_ssl FROM server_config WHERE id = 1').get() as Record<string, any> | undefined;
+    const defInst = systemDb.prepare("SELECT id, pbx_type, api_host, api_port, api_protocol, api_path, api_user, api_secret, verify_ssl FROM pbx_instances WHERE id = 'default'").get() as Record<string, any> | undefined;
+    if (scRow && defInst && scRow.api_user && scRow.api_secret && (!defInst.api_user || !defInst.api_secret)) {
+      systemDb.prepare(`
+        UPDATE pbx_instances
+        SET pbx_type = ?, api_host = ?, api_port = ?, api_protocol = ?, api_path = ?, api_user = ?, api_secret = ?, verify_ssl = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = 'default'
+      `).run(scRow.pbx_type, scRow.api_host, scRow.api_port, scRow.api_protocol, scRow.api_path, scRow.api_user, scRow.api_secret, scRow.verify_ssl);
     }
   })();
 

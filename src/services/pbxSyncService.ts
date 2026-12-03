@@ -6,6 +6,7 @@ import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, PbxInstanceRow } from '../types/models';
 import { broadcastDeviceLog } from './telemetryStream';
 import { encryptSecret, decryptSecret, isWebSha256Hash } from './credentialCrypto';
+import { evaluateOfflineTransitions } from './alertService';
 
 export interface PbxSyncConfig {
   pbxId?: string;
@@ -67,7 +68,8 @@ function pbxHttpRequest(
   method: string,
   payload?: unknown,
   token?: string,
-  verifySsl: boolean = false
+  verifySsl: boolean = false,
+  timeoutMs: number = 6000
 ): Promise<Record<string, any>> {
   return new Promise((resolve, reject) => {
     const isHttps = protocol === 'https';
@@ -91,7 +93,7 @@ function pbxHttpRequest(
         ...(token ? { 'token': token, 'Authorization': `Bearer ${token}` } : {}),
         ...(bodyStr ? { 'Content-Length': Buffer.byteLength(bodyStr) } : {})
       },
-      timeout: 15000,
+      timeout: timeoutMs,
       rejectUnauthorized: verifySsl,
       ...(isHttps ? {
         ciphers: 'DEFAULT:@SECLEVEL=1:ALL',
@@ -118,7 +120,7 @@ function pbxHttpRequest(
 
     req.on('timeout', () => {
       req.destroy();
-      reject(new Error(`Connection to PBX at ${host}:${port} timed out after 15 seconds.`));
+      reject(new Error(`Connection to PBX at ${host}:${port} timed out after ${Math.round(timeoutMs / 1000)}s.`));
     });
 
     if (bodyStr) {
@@ -134,9 +136,10 @@ function pbxHttpRequest(
 export async function syncExtensionsFromYeastarApi(
   config: PbxSyncConfig
 ): Promise<{ success: boolean; count: number; message: string }> {
+  const syncStartedAt = Date.now();
   const host = config.host.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
   const protocol = config.protocol || (config.port === 8088 ? 'http' : 'https');
-  const port = config.port || 8260;
+  const port = config.port || 8088;
   const rawPath = config.apiPath ? config.apiPath.trim() : 'api/v2.0.0';
   const basePath = '/' + rawPath.replace(/^\/+|\/+$/g, '');
   const verifySsl = Boolean(config.verifySsl);
@@ -149,7 +152,7 @@ export async function syncExtensionsFromYeastarApi(
     pw = pw.toLowerCase();
   }
 
-  // 1. Authenticate with Yeastar API with smart port & protocol auto-detection
+  // 1. Authenticate with Yeastar API with fast 4s probe timeout (eliminates 15-30s fallback stalls)
   let loginRes: Record<string, any> | undefined;
   let activeProto = protocol;
   let activePort = port;
@@ -166,7 +169,7 @@ export async function syncExtensionsFromYeastarApi(
         username: config.username,
         password: pw,
         version: '2.0.0'
-      }, undefined, verifySsl);
+      }, undefined, verifySsl, 4000);
       activePort = p;
       lastErr = null;
       break;
@@ -178,7 +181,7 @@ export async function syncExtensionsFromYeastarApi(
             username: config.username,
             password: pw,
             version: '2.0.0'
-          }, undefined, verifySsl);
+          }, undefined, verifySsl, 4000);
           activeProto = 'http';
           activePort = p;
           lastErr = null;
@@ -300,7 +303,23 @@ export async function syncExtensionsFromYeastarApi(
     broadcastDeviceLog('PBX', 'INFO', `[PBX Sync Schema] Bulk sample keys: ${keySummary}`, { deviceIdentifier: host });
   }
 
-  let loggedSingleSample = false;
+  // Load existing encrypted secrets from system.db in one fast query so we never waste HTTP calls
+  // re-probing extensions that already have valid encrypted secrets stored locally.
+  const existingSecretsMap = new Map<string, string>();
+  const existingRows = systemDb.prepare('SELECT extension, sip_password FROM extensions').all() as { extension: string; sip_password: string }[];
+  for (const r of existingRows) {
+    const plain = decryptSecret(r.sip_password || '').trim();
+    if (plain && plain !== 'ExtPassword123!' && !isWebSha256Hash(plain)) {
+      existingSecretsMap.set(r.extension, plain);
+    }
+  }
+
+  // Probe per-extension plaintext endpoints AT MOST ONCE (prevents 171 sequential HTTP calls / 45s delay!)
+  let singleQueryChecked = false;
+  let singleQuerySupportsPlaintext = false;
+  let openApiGetPassChecked = false;
+  let openApiGetPassSupported = false;
+
   const extensions: SyncedExtension[] = [];
   for (const item of extlist) {
     const extNumber = String(item.number || item.extnumber || item.extid || item.extension || '').trim();
@@ -311,39 +330,38 @@ export async function syncExtensionsFromYeastarApi(
     // 1. Check direct SIP registration secret properties from bulk response
     let sipPassword = extractSipPassword(item);
 
-    // 2. If password is missing in bulk response, query the specific extension individually
-    if (!sipPassword) {
-      for (const payload of [{ extid: extNumber }, { number: extNumber }]) {
+    // 2. If bulk response didn't include plaintext password and we don't already have one stored,
+    //    probe single-extension endpoints ONCE to check if this firmware exposes plaintext passwords.
+    if (!sipPassword && !existingSecretsMap.has(extNumber)) {
+      if (!singleQueryChecked || singleQuerySupportsPlaintext) {
+        singleQueryChecked = true;
+        for (const payload of [{ number: extNumber }, { extid: extNumber }]) {
+          try {
+            const singleQuery = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/query`, 'POST', payload, token, verifySsl, 3500);
+            const singleInfo = (singleQuery?.extinfos && singleQuery.extinfos[0]) || (singleQuery?.data && singleQuery.data[0]) || singleQuery;
+            const cand = extractSipPassword(singleInfo);
+            if (cand) {
+              sipPassword = cand;
+              singleQuerySupportsPlaintext = true;
+              break;
+            }
+          } catch {}
+        }
+      }
+
+      if (!sipPassword && (!openApiGetPassChecked || openApiGetPassSupported)) {
+        openApiGetPassChecked = true;
         try {
-          const singleQuery = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/query`, 'POST', payload, token, verifySsl);
-          const singleInfo = (singleQuery?.extinfos && singleQuery.extinfos[0]) || (singleQuery?.data && singleQuery.data[0]) || singleQuery;
-          if (!loggedSingleSample && singleInfo && typeof singleInfo === 'object') {
-            loggedSingleSample = true;
-            const singleSummary = Object.entries(singleInfo).map(([k, v]) => {
-              const s = String(v ?? '');
-              const isHex64 = s.length === 64 && /^[a-f0-9]{64}$/i.test(s);
-              return `${k}(${isHex64 ? '64-hex' : `len=${s.length}`})`;
-            }).join(', ');
-            broadcastDeviceLog('PBX', 'INFO', `[PBX Sync Schema] Single query (${JSON.stringify(payload)}) keys: ${singleSummary}`, { deviceIdentifier: host });
-          }
-          const cand = extractSipPassword(singleInfo);
-          if (cand) {
-            sipPassword = cand;
-            break;
+          const pwRes = await pbxHttpRequest(activeProto, host, activePort, `/openapi/v1.0/extension/getpassword?id=${extNumber}&type=reg_password`, 'GET', undefined, token, verifySsl, 3500);
+          if (pwRes && pwRes.password) {
+            const cand = cleanAndDecode(String(pwRes.password));
+            if (cand) {
+              sipPassword = cand;
+              openApiGetPassSupported = true;
+            }
           }
         } catch {}
       }
-    }
-
-    // 3. Secondary P-Series OpenAPI getpassword endpoint check
-    if (!sipPassword) {
-      try {
-        const pwRes = await pbxHttpRequest(activeProto, host, activePort, `/openapi/v1.0/extension/getpassword?id=${extNumber}&type=reg_password`, 'GET', undefined, token, verifySsl);
-        if (pwRes && pwRes.password) {
-          const cand = cleanAndDecode(String(pwRes.password));
-          if (cand) sipPassword = cand;
-        }
-      } catch {}
     }
 
     const email = String(item.email || item.useremail || item.user_email || item.mail || item.mailbox || '').trim();
@@ -373,10 +391,10 @@ export async function syncExtensionsFromYeastarApi(
     return { success: true, count: 0, message: 'Connected to Yeastar PBX, but 0 valid extension numbers could be parsed.' };
   }
 
-  // 3. Insert or update in system.db with AES-256-GCM encrypted secrets (never overwrite valid secrets)
+  // 3. STRICT READ-ONLY SYNC: Never modify or rotate extension passwords on the live PBX during sync.
+  //    Insert or update extension metadata in system.db while preserving any existing encrypted secrets.
   const pbxId = config.pbxId || 'default';
   const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
-    const getExistingStmt = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?');
     const stmt = systemDb.prepare(`
       INSERT INTO extensions (
         extension, sip_username, sip_password, display_name, email, pbx_id,
@@ -397,16 +415,13 @@ export async function syncExtensionsFromYeastarApi(
         has_voicemail = excluded.has_voicemail
     `);
     for (const ext of exts) {
-      const existingRow = getExistingStmt.get(ext.extension) as { sip_password?: string } | undefined;
-      const existingPlain = decryptSecret(existingRow?.sip_password || '');
-      const hasValidExisting = Boolean(existingPlain && existingPlain !== 'ExtPassword123!' && !isWebSha256Hash(existingPlain));
-
+      const existingPlain = existingSecretsMap.get(ext.extension) || '';
       const incomingPlain = String(ext.password || '').trim();
       const hasValidIncoming = Boolean(incomingPlain && incomingPlain !== 'ExtPassword123!' && !isWebSha256Hash(incomingPlain));
 
       const finalStoredSecret = hasValidIncoming
         ? encryptSecret(incomingPlain)
-        : (hasValidExisting ? encryptSecret(existingPlain) : '');
+        : (existingPlain ? encryptSecret(existingPlain) : '');
 
       stmt.run(
         ext.extension,
@@ -427,10 +442,32 @@ export async function syncExtensionsFromYeastarApi(
 
   syncTx(extensions);
 
+  // Trigger non-blocking offline transition alerting for MSP monitoring
+  try {
+    const customerMap = new Map<string, string>();
+    const custRows = systemDb.prepare('SELECT extension, customer_name FROM extensions').all() as { extension: string; customer_name?: string }[];
+    for (const r of custRows) customerMap.set(r.extension, r.customer_name || '');
+    evaluateOfflineTransitions(extensions.map(e => ({
+      extension: e.extension,
+      displayName: e.displayName,
+      customerName: customerMap.get(e.extension) || '',
+      pbxStatus: e.status || ''
+    }))).catch(() => {});
+  } catch {}
+
+  const elapsedSec = ((Date.now() - syncStartedAt) / 1000).toFixed(2);
+  const totalWithSecrets = extensions.filter(ext => Boolean(ext.password || existingSecretsMap.has(ext.extension))).length;
+  const summaryMsg = `Read-only sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; PBX passwords untouched).`;
+
+  broadcastDeviceLog('PBX', 'SUCCESS', `[Fast Sync] ${summaryMsg}`, {
+    deviceIdentifier: host,
+    metadata: { count: extensions.length, totalWithSecrets, elapsedSec }
+  });
+
   return {
     success: true,
     count: extensions.length,
-    message: `Successfully synced ${extensions.length} extension(s) from Yeastar PBX (REST API).`
+    message: summaryMsg
   };
 }
 

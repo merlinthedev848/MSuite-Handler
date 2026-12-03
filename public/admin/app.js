@@ -101,15 +101,20 @@
     }
 
     const toast = document.createElement('div');
+
     toast.className = `toast toast-${type}`;
-    const icon = type === 'success' ? '' : type === 'error' ? '' : type === 'warning' ? '' : '';
-    const iconSpan = document.createElement('span');
-    iconSpan.textContent = icon;
-    const msgSpan = document.createElement('span');
-    msgSpan.textContent = String(message ?? '');
-    toast.appendChild(iconSpan);
-    toast.appendChild(document.createTextNode(' '));
-    toast.appendChild(msgSpan);
+
+    let icon = '';
+
+    if (type === 'success') icon = '';
+
+    else if (type === 'error') icon = '';
+
+    else if (type === 'warning') icon = '';
+
+
+
+    toast.innerHTML = `<span>${icon}</span> <span>${message}</span>`;
 
     container.appendChild(toast);
 
@@ -1028,6 +1033,13 @@
       renderPbxPills(cachedPbxInstances);
       renderPbxInstancesTable(cachedPbxInstances);
       updatePbxSelectDropdowns(cachedPbxInstances);
+      const primaryPbx = cachedPbxInstances.find(p => p.is_default) || cachedPbxInstances[0];
+      if (primaryPbx && primaryPbx.last_ping_status === 'CONNECTED' && primaryPbx.last_ping_rtt) {
+        const footerText = document.getElementById('sidebarHealthText');
+        const footerDot = document.getElementById('sidebarHealthDot');
+        if (footerText) footerText.textContent = `PBX: ${primaryPbx.last_ping_rtt} ms`;
+        if (footerDot) footerDot.className = 'status-dot green';
+      }
     }
 
     document.getElementById('licenseBadge').textContent = `License: ${s.licenseKey || 'Active'}`;
@@ -1439,10 +1451,71 @@
     renderExtensionsTable(extFilteredList.length ? extFilteredList : cachedExtensions);
   });
 
+  let extSortKey = 'extension';
+  let extSortDir = 'asc';
+
+  function updateExtSortIndicators() {
+    document.querySelectorAll('#extDataTable thead th.sortable-th').forEach(th => {
+      const key = th.getAttribute('data-sort');
+      const ind = th.querySelector('.sort-indicator');
+      th.classList.remove('sort-asc', 'sort-desc');
+      if (key === extSortKey) {
+        th.classList.add(extSortDir === 'asc' ? 'sort-asc' : 'sort-desc');
+        if (ind) ind.textContent = extSortDir === 'asc' ? '▲' : '▼';
+      } else {
+        if (ind) ind.textContent = '⇅';
+      }
+    });
+  }
+
+  function sortExtensionsArray(list) {
+    const dir = extSortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      if (extSortKey === 'extension') {
+        const na = parseInt(a.extension, 10);
+        const nb = parseInt(b.extension, 10);
+        cmp = (!isNaN(na) && !isNaN(nb)) ? (na - nb) : String(a.extension || '').localeCompare(String(b.extension || ''), undefined, { numeric: true });
+      } else if (extSortKey === 'bound_handsets') {
+        cmp = (Number(a.bound_handsets) || 0) - (Number(b.bound_handsets) || 0);
+      } else if (extSortKey === 'sip_password') {
+        const rank = (e) => e.has_web_hash ? 0 : ((e.password_missing || !e.sip_password) ? 1 : 2);
+        cmp = rank(a) - rank(b);
+      } else if (extSortKey === 'status') {
+        const sa = `${a.is_active ? '1' : '0'}:${String(a.pbx_status || '').toLowerCase()}`;
+        const sb = `${b.is_active ? '1' : '0'}:${String(b.pbx_status || '').toLowerCase()}`;
+        cmp = sa.localeCompare(sb);
+      } else {
+        const va = String(a[extSortKey] || '').trim().toLowerCase();
+        const vb = String(b[extSortKey] || '').trim().toLowerCase();
+        if (!va && vb) return 1;
+        if (va && !vb) return -1;
+        cmp = va.localeCompare(vb, undefined, { numeric: true });
+      }
+      if (cmp !== 0) return cmp * dir;
+      // Tie-breaker: numeric extension ascending
+      return (parseInt(a.extension, 10) || 0) - (parseInt(b.extension, 10) || 0);
+    });
+  }
+
+  window.sortExtensionsBy = function(key) {
+    if (extSortKey === key) {
+      extSortDir = extSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      extSortKey = key;
+      extSortDir = 'asc';
+    }
+    extCurrentPage = 1;
+    updateExtSortIndicators();
+    renderExtensionsTable(extFilteredList.length ? extFilteredList : cachedExtensions);
+  };
+
   function renderExtensionsTable(list) {
     const tbody = document.getElementById('extTableBody');
     const footer = document.getElementById('extPagination');
     if (!tbody) return;
+
+    updateExtSortIndicators();
 
     if (!list.length) {
       tbody.innerHTML = '<tr><td colspan="9" class="text-center">No extensions match your search.</td></tr>';
@@ -1450,7 +1523,8 @@
       return;
     }
 
-    const total = list.length;
+    const sortedList = sortExtensionsArray(list);
+    const total = sortedList.length;
     const numericSize = extPageSize === 'all' ? total : parseInt(extPageSize, 10);
     const totalPages = Math.ceil(total / numericSize);
     if (extCurrentPage > totalPages) extCurrentPage = totalPages;
@@ -1458,61 +1532,100 @@
 
     const startIdx = (extCurrentPage - 1) * numericSize;
     const endIdx = Math.min(startIdx + numericSize, total);
-    const pageItems = list.slice(startIdx, endIdx);
+    const pageItems = sortedList.slice(startIdx, endIdx);
 
     const canManage = hasPerm('manage_extensions');
-    tbody.innerHTML = pageItems.map(ext => `
+    tbody.innerHTML = pageItems.map(ext => {
+      const pbxStat = String(ext.pbx_status || '').trim();
+      const isOnline = pbxStat.toLowerCase() === 'registered' || pbxStat.toLowerCase() === 'idle';
+      const statusHtml = !ext.is_active
+        ? `<span class="ext-status-pill disabled"><span class="ext-status-dot"></span>Disabled</span>`
+        : isOnline
+          ? `<span class="ext-status-pill online" title="PBX Status: ${escapeHtml(pbxStat)}"><span class="ext-status-dot"></span>Registered</span>`
+          : `<span class="ext-status-pill offline" title="PBX Status: ${escapeHtml(pbxStat || 'Offline')}"><span class="ext-status-dot"></span>${escapeHtml(pbxStat || 'Offline')}</span>`;
+
+      const shortPbxName = (ext.pbx_name || 'Primary').replace(/^Primary Asterisk \/ FreePBX Core$/i, 'Primary').replace(/^Primary PBX Core$/i, 'Primary');
+      const showAltUser = ext.sip_username && String(ext.sip_username) !== String(ext.extension);
+
+      return `
       <tr>
-        <td><span class="ext-badge">${escapeHtml(ext.extension)}</span></td>
-        <td><span style="font-weight: 500; color: #0f172a;">${escapeHtml(ext.display_name)}</span></td>
-        <td><span class="badge badge-secondary" style="font-weight:500;" title="${escapeHtml(ext.pbx_host || '')}:${escapeHtml(ext.pbx_port || 5060)}">${escapeHtml(ext.pbx_name || 'Primary Core')}</span></td>
-        <td>
-          <div style="display: flex; align-items: center; gap: 6px;">
-            ${ext.email ? `<span style="font-weight: 500; color: #0369a1; font-size: 12.5px;">${escapeHtml(ext.email)}</span>` : '<span class="text-muted" style="font-size: 11.5px; font-style: italic;">&mdash;</span>'}
-            ${canManage ? `<button class="btn btn-sm btn-secondary" style="padding: 1px 6px; font-size: 11px; height: 22px; line-height: 20px;" onclick="window.editExtensionEmail('${jsAttr(ext.extension)}', '${jsAttr(ext.email || '')}')" title="Edit registered email">Edit</button>` : ''}
-          </div>
+        <td style="white-space: nowrap;">
+          <span class="ext-badge">${escapeHtml(ext.extension)}</span>
+          ${showAltUser ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">${escapeHtml(ext.sip_username)}</div>` : ''}
         </td>
         <td>
-          <span class="sip-username-badge">${escapeHtml(ext.sip_username)}</span>
+          <div style="font-weight: 500; color: #0f172a; white-space: nowrap; max-width: 210px; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(ext.display_name)}">${escapeHtml(ext.display_name)}</div>
+          ${canManage ? `
+            <div style="margin-top: 2px;">
+              <span onclick="window.editExtensionCustomer('${jsAttr(ext.extension)}', '${jsAttr(ext.customer_name || '')}')" style="font-size: 10px; color: ${ext.customer_name ? '#475569' : '#94a3b8'}; cursor: pointer;" title="Click to set customer / tenant tag">${ext.customer_name ? `🏢 ${escapeHtml(ext.customer_name)}` : '+ Tag customer'}</span>
+            </div>
+          ` : (ext.customer_name ? `<div style="font-size: 10px; color: #475569;">🏢 ${escapeHtml(ext.customer_name)}</div>` : '')}
+        </td>
+        <td><span class="badge badge-secondary" style="font-weight: 500; max-width: 105px;" title="${escapeHtml(ext.pbx_name || 'Primary Core')} (${escapeHtml(ext.pbx_host || '')}:${escapeHtml(ext.pbx_port || 5060)})">${escapeHtml(shortPbxName)}</span></td>
+        <td>
+          ${canManage ? `
+            <span class="ext-email-trigger" onclick="window.editExtensionEmail('${jsAttr(ext.extension)}', '${jsAttr(ext.email || '')}')" title="${ext.email ? escapeHtml(ext.email) + ' (Click to edit)' : 'Click to add email'}">
+              ${ext.email ? `<span class="ext-email-text" style="font-weight: 500; color: #0369a1; font-size: 12px;">${escapeHtml(ext.email)}</span>` : '<span class="text-muted" style="font-size: 11.5px;">&mdash;</span>'}
+              <svg class="ext-email-edit-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+            </span>
+          ` : (ext.email ? `<span style="font-weight: 500; color: #0369a1; font-size: 12px;">${escapeHtml(ext.email)}</span>` : '<span class="text-muted">&mdash;</span>')}
         </td>
         <td>
           ${ext.has_web_hash ? `
-            <span class="badge badge-danger" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Stored password is a Yeastar 64-char web SHA-256 hash! SIP Digest Auth will fail with 401. Click to set real SIP password.">⚠️ Web Hash</span>
+            <span class="badge badge-danger" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Invalid 64-char web hash. Click to set real SIP password.">⚠️ Web Hash</span>
           ` : (ext.password_missing || !ext.sip_password) ? `
-            <span class="badge badge-warning" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="No SIP registration password configured. Click to set or click Generate PIN to auto-provision on Yeastar.">⚠️ No Secret</span>
+            <span class="badge badge-warning" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="No SIP registration password stored. Click to set.">⚠️ No Secret</span>
           ` : `
-            <div class="ext-secret-cell" style="display:inline-flex; align-items:center; gap:5px;">
-              <code id="ext-secret-val-${escapeHtml(ext.extension)}" data-revealed="0" style="font-size:12px; color:#334155; background:#f1f5f9; padding:2px 6px; border-radius:4px; letter-spacing:1px;">••••••••••••</code>
-              <button type="button" class="btn btn-sm btn-secondary" style="padding:2px 6px; height:24px; display:inline-flex; align-items:center; justify-content:center;" onclick="window.toggleExtSecretReveal('${jsAttr(ext.extension)}')" title="Show / hide SIP password" aria-label="Show or hide SIP password">
-                <svg id="ext-secret-eye-${escapeHtml(ext.extension)}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            <div class="ext-secret-cell" style="display:inline-flex; align-items:center; gap:4px;">
+              <code id="ext-secret-val-${escapeHtml(ext.extension)}" data-revealed="0" title="${ext.secret_encrypted_at_rest ? 'AES-256-GCM encrypted at rest' : 'Stored SIP secret'}" style="font-size:11.5px; color:#334155; background:#f1f5f9; padding:2px 6px; border-radius:4px; letter-spacing:1px;">••••••••</code>
+              <button type="button" class="btn btn-sm btn-secondary ext-icon-btn" onclick="window.toggleExtSecretReveal('${jsAttr(ext.extension)}')" title="Show / hide SIP secret" aria-label="Show or hide SIP password">
+                <svg id="ext-secret-eye-${escapeHtml(ext.extension)}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </button>
-              <button type="button" class="btn btn-sm btn-secondary" style="padding:2px 6px; height:24px; font-size:10.5px;" onclick="window.copyExtSecret('${jsAttr(ext.extension)}')" title="Copy SIP password">Copy</button>
+              <button type="button" class="btn btn-sm btn-secondary ext-icon-btn" onclick="window.copyExtSecret('${jsAttr(ext.extension)}')" title="Copy SIP secret" aria-label="Copy SIP password">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+              </button>
             </div>
           `}
         </td>
-        <td>
+        <td style="white-space: nowrap;">
           ${ext.active_pin ? `
             <span class="pin-pill" onclick="window.copyToClipboard('${jsAttr(ext.active_pin)}', 'PIN code copied!')" title="Click to copy active PIN">
               ${escapeHtml(ext.active_pin)}
             </span>
           ` : '<span class="text-muted">&mdash;</span>'}
         </td>
-        <td>
-          ${ext.bound_handsets > 0 ? `<span class="badge badge-secondary">${ext.bound_handsets} Handset${ext.bound_handsets > 1 ? 's' : ''}</span>` : '<span class="text-muted">0</span>'}
+        <td style="text-align: center; white-space: nowrap;">
+          ${ext.bound_handsets > 0 ? `<span class="badge badge-secondary">${ext.bound_handsets}</span>` : '<span class="text-muted">0</span>'}
         </td>
-        <td><span class="badge ${ext.is_active ? 'badge-primary' : 'badge-secondary'}">${ext.is_active ? 'Active' : 'Disabled'}</span></td>
-        <td>
-          <div class="table-actions-group">
+        <td style="white-space: nowrap;">
+          ${statusHtml}
+          <div style="margin-top: 3px;">
+            ${ext.license_key
+              ? `<span class="badge ${ext.license_status === 'active' ? 'badge-success' : 'badge-danger'}" style="font-size: 10px; cursor: pointer;" onclick="window.manageExtensionLicense('${jsAttr(ext.extension)}')" title="License Key: ${escapeHtml(ext.license_key)} (${escapeHtml(ext.license_status || 'active')}) — Click to manage">${ext.license_status === 'active' ? '🔑 Licensed' : `🔑 ${escapeHtml(String(ext.license_status || 'inactive').toUpperCase())}`}</span>`
+              : `<span class="badge badge-warning" style="font-size: 10px; cursor: pointer;" onclick="window.manageExtensionLicense('${jsAttr(ext.extension)}')" title="No per-user license assigned — Click to issue">⚠️ Unlicensed</span>`}
+          </div>
+        </td>
+        <td style="text-align: right; white-space: nowrap;">
+          <div class="table-actions-group" style="justify-content: flex-end;">
+            ${canManage ? `
+              <button class="btn btn-sm btn-secondary" onclick="window.manageExtensionLicense('${jsAttr(ext.extension)}')" title="Manage per-user license">License</button>
+              <button class="btn btn-sm btn-secondary" onclick="generatePin('${jsAttr(ext.extension)}')" title="Generate 8-digit softphone provisioning PIN">PIN</button>
+              <button class="btn btn-sm btn-secondary ext-icon-btn" onclick="window.emailExtensionPin('${jsAttr(ext.extension)}')" title="Email 8-digit setup PIN to registered email" aria-label="Email setup PIN">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
+              </button>
+              <button class="btn btn-sm btn-secondary" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Edit stored SIP password">Edit</button>
+            ` : ''}
             <button class="btn btn-sm btn-secondary" onclick="window.viewDeviceLogs('Ext ${jsAttr(ext.extension)}', 'softphone', { ext: '${jsAttr(ext.extension)}', name: '${jsAttr(ext.display_name || '')}', sip: '${jsAttr(ext.sip_username)}', ip: '${jsAttr(ext.last_ip || '')}' })" title="View device telemetry & logs">Logs</button>
             ${canManage ? `
-              <button class="btn btn-sm btn-secondary" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Edit Extension SIP Registration Password / Secret">Password</button>
-              <button class="btn btn-sm btn-secondary" onclick="generatePin('${jsAttr(ext.extension)}')">Generate PIN</button>
-              <button class="btn btn-sm btn-ghost-danger" onclick="deleteExtension('${jsAttr(ext.extension)}')">Delete</button>
-            ` : '<span class="text-muted">Read Only</span>'}
+              <button class="btn btn-sm btn-ghost-danger ext-icon-btn" onclick="deleteExtension('${jsAttr(ext.extension)}')" title="Delete extension ${jsAttr(ext.extension)}" aria-label="Delete extension">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+              </button>
+            ` : ''}
           </div>
         </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
 
     renderPagination('ext', total, extCurrentPage, extPageSize, 'window.gotoExtPage');
   }
@@ -1524,7 +1637,7 @@
     if (!ext || !el) return;
     const isRevealed = el.getAttribute('data-revealed') === '1';
     if (isRevealed) {
-      el.textContent = '••••••••••••';
+      el.textContent = '••••••••';
       el.style.letterSpacing = '1px';
       el.setAttribute('data-revealed', '0');
       if (eye) eye.innerHTML = '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>';
@@ -1545,48 +1658,218 @@
     window.copyToClipboard(ext.sip_password, `SIP secret for Ext ${extNum} copied!`);
   };
 
-  document.getElementById('btnProvisionAllSecrets')?.addEventListener('click', async () => {
-    const missingCount = cachedExtensions.filter(e => e.password_missing || e.has_web_hash || !e.sip_password).length;
-    if (missingCount === 0) {
-      window.showToast('All extensions already have encrypted SIP secrets stored.', 'success');
+  window.editExtensionCustomer = async function(extNum, currentCustomer) {
+    const next = await window.openPromptModal({
+      title: `Customer Tag — Ext ${extNum}`,
+      label: 'Customer / Organization Name',
+      value: currentCustomer || '',
+      placeholder: 'Leave blank to clear tag',
+      confirmText: 'Save Tag'
+    });
+    if (next === null) return;
+    const res = await fetchJson(`/api/admin/extensions/${encodeURIComponent(extNum)}/customer`, {
+      method: 'PUT',
+      body: JSON.stringify({ customer_name: next.trim() })
+    });
+    if (res && res.ok) {
+      window.showToast(res.message || `Customer updated for Ext ${extNum}.`, 'success');
+      await loadExtensions();
+    } else {
+      window.showToast(res?.error || 'Failed to update customer tag.', 'error');
+    }
+  };
+
+  window.emailExtensionPin = async function(extNum) {
+    const ext = cachedExtensions.find(e => String(e.extension) === String(extNum));
+    const targetEmail = ext?.email || await window.openPromptModal({
+      title: `Email Setup PIN — Ext ${extNum}`,
+      label: 'Recipient Email Address',
+      type: 'email',
+      placeholder: 'user@company.com',
+      confirmText: 'Send PIN'
+    });
+    if (!targetEmail || !targetEmail.trim()) return;
+    const res = await fetchJson(`/api/admin/extensions/${encodeURIComponent(extNum)}/email-pin`, {
+      method: 'POST',
+      body: JSON.stringify({ email: targetEmail.trim() })
+    });
+    if (res && res.ok) {
+      window.showToast(res.message || `PIN emailed to ${targetEmail}.`, 'success');
+      await loadExtensions();
+    } else {
+      window.showToast(res?.error || 'Failed to email PIN.', 'error');
+    }
+  };
+
+  // Safe Read-Only Yeastar CSV / Pipe-Delimited Password Import Modal
+  document.getElementById('btnOpenImportExtCsv')?.addEventListener('click', () => {
+    const txt = document.getElementById('importExtCsvText');
+    const file = document.getElementById('importExtCsvFile');
+    if (txt) txt.value = '';
+    if (file) file.value = '';
+    openModal('modalImportExtCsv');
+  });
+
+  document.getElementById('importExtCsvFile')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const txt = document.getElementById('importExtCsvText');
+      if (txt) txt.value = String(reader.result || '');
+    };
+    reader.readAsText(file);
+  });
+
+  document.getElementById('formImportExtCsv')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const csvText = document.getElementById('importExtCsvText')?.value.trim() || '';
+    if (!csvText) {
+      window.showToast('Paste a CSV or extension password list first.', 'warning');
       return;
     }
-    if (!confirm(`Provision strong 16-character SIP secrets on your Yeastar PBX for ${missingCount} extension(s) currently missing a secret?\n\nAll secrets will be stored AES-256-GCM encrypted in CKM Handler.`)) {
-      return;
-    }
-    const btn = document.getElementById('btnProvisionAllSecrets');
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Provisioning Secrets...';
-    }
+    const btn = document.getElementById('btnSubmitImportExtCsv');
+    if (btn) { btn.disabled = true; btn.textContent = 'Importing & Encrypting...'; }
     try {
-      const pbxId = document.getElementById('filterExtPbx')?.value || 'default';
-      const res = await fetchJson('/api/admin/pbx/provision-secrets', {
+      const res = await fetchJson('/api/admin/extensions/import-csv', {
         method: 'POST',
-        body: JSON.stringify({ pbxId })
+        body: JSON.stringify({ csvText })
       });
       if (res && res.ok) {
-        window.showToast(res.message || `Provisioned ${res.provisioned} encrypted extension secret(s).`, 'success');
+        window.showToast(res.message || 'Extensions imported and encrypted.', 'success');
+        closeModal('modalImportExtCsv');
         await loadExtensions();
       } else {
-        window.showToast(res?.message || res?.error || 'Failed to provision missing secrets.', 'error');
+        window.showToast(res?.error || 'CSV import failed.', 'error');
       }
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'Provision Missing Secrets';
+      if (btn) { btn.disabled = false; btn.textContent = 'Import & Encrypt Locally'; }
+    }
+  });
+
+  function populateCustomerFilterDropdown() {
+    const sel = document.getElementById('filterExtCustomer');
+    if (!sel) return;
+    const prev = sel.value;
+    const customers = [...new Set(cachedExtensions.map(e => (e.customer_name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = '<option value="">All Customers</option>' + customers.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+    if (customers.includes(prev)) sel.value = prev;
+  }
+
+  document.getElementById('filterExtCustomer')?.addEventListener('change', () => {
+    filterAndRenderExtensions();
+  });
+
+  // Automated WAL-Safe Backups & Offline Alerting Settings
+  async function loadAlertConfig() {
+    const res = await fetchJson('/api/admin/alerts/config');
+    if (!res || !res.ok) return;
+    const en = document.getElementById('cfgAlertOfflineEnabled');
+    const wh = document.getElementById('cfgAlertWebhookUrl');
+    const em = document.getElementById('cfgAlertEmail');
+    if (en) en.checked = Boolean(res.alertOfflineEnabled);
+    if (wh) wh.value = res.alertWebhookUrl || '';
+    if (em) em.value = res.alertEmail || '';
+  }
+
+  document.getElementById('formAlertConfig')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const res = await fetchJson('/api/admin/alerts/config', {
+      method: 'POST',
+      body: JSON.stringify({
+        alertOfflineEnabled: Boolean(document.getElementById('cfgAlertOfflineEnabled')?.checked),
+        alertWebhookUrl: document.getElementById('cfgAlertWebhookUrl')?.value.trim() || '',
+        alertEmail: document.getElementById('cfgAlertEmail')?.value.trim() || ''
+      })
+    });
+    if (res && res.ok) window.showToast(res.message || 'Alerting policy saved.', 'success');
+    else window.showToast(res?.error || 'Failed to save alerting policy.', 'error');
+  });
+
+  async function loadBackups() {
+    const tbody = document.getElementById('backupsTableBody');
+    if (!tbody) return;
+    const res = await fetchJson('/api/admin/backups');
+    if (!res || !res.ok || !Array.isArray(res.backups)) {
+      tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">Unable to load backup snapshots.</td></tr>';
+      return;
+    }
+    if (res.backups.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">No snapshots yet. Click "Run Backup Now" to create one.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = res.backups.map(b => `
+      <tr>
+        <td><code>${escapeHtml(b.filename)}</code></td>
+        <td><span class="badge ${b.dbType === 'system' ? 'badge-primary' : 'badge-secondary'}">${b.dbType === 'system' ? 'Operational (system.db)' : 'GDPR Vault (comms_vault.db)'}</span></td>
+        <td>${(b.sizeBytes / 1024).toFixed(1)} KB</td>
+        <td>${escapeHtml(new Date(b.createdAt).toLocaleString())}</td>
+        <td style="text-align: right;"><button type="button" class="btn btn-sm btn-secondary" onclick="window.downloadDbBackup('${jsAttr(b.filename)}')">Download</button></td>
+      </tr>
+    `).join('');
+  }
+
+  window.downloadDbBackup = async function(filename) {
+    try {
+      const token = localStorage.getItem('ckm_admin_token') || '';
+      const resp = await fetch(`/api/admin/backups/${encodeURIComponent(filename)}/download`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!resp.ok) {
+        window.showToast('Failed to download backup snapshot.', 'error');
+        return;
       }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      window.showToast('Error downloading backup snapshot.', 'error');
+    }
+  };
+
+  document.getElementById('btnRunDbBackup')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btnRunDbBackup');
+    if (btn) { btn.disabled = true; btn.textContent = 'Backing up...'; }
+    try {
+      const res = await fetchJson('/api/admin/backups/run', { method: 'POST' });
+      if (res && res.ok) {
+        window.showToast(`Created backup snapshots: ${(res.files || []).join(', ')}`, 'success');
+        await loadBackups();
+      } else {
+        window.showToast(res?.error || 'Backup failed.', 'error');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Backup Now'; }
     }
   });
 
   // Instant Live Search for Extensions
   function filterAndRenderExtensions() {
+    populateCustomerFilterDropdown();
     const query = document.getElementById('searchExt')?.value.toLowerCase().trim() || '';
     const pbxFilter = document.getElementById('filterExtPbx')?.value || '';
+    const custFilter = document.getElementById('filterExtCustomer')?.value || '';
+    const licFilter = document.getElementById('filterExtLicense')?.value || '';
 
     let filtered = cachedExtensions;
     if (pbxFilter) {
       filtered = filtered.filter(ext => (ext.pbx_id || 'default') === pbxFilter);
+    }
+    if (custFilter) {
+      filtered = filtered.filter(ext => (ext.customer_name || '').trim() === custFilter);
+    }
+    if (licFilter === 'active') {
+      filtered = filtered.filter(ext => ext.license_key && ext.license_status === 'active');
+    } else if (licFilter === 'unlicensed') {
+      filtered = filtered.filter(ext => !ext.license_key);
+    } else if (licFilter === 'inactive') {
+      filtered = filtered.filter(ext => ext.license_key && ext.license_status !== 'active');
     }
     if (query) {
       filtered = filtered.filter(ext =>
@@ -1594,7 +1877,9 @@
         (ext.display_name && ext.display_name.toLowerCase().includes(query)) ||
         (ext.sip_username && ext.sip_username.toLowerCase().includes(query)) ||
         (ext.email && ext.email.toLowerCase().includes(query)) ||
-        (ext.pbx_name && ext.pbx_name.toLowerCase().includes(query))
+        (ext.customer_name && ext.customer_name.toLowerCase().includes(query)) ||
+        (ext.pbx_name && ext.pbx_name.toLowerCase().includes(query)) ||
+        (ext.license_key && ext.license_key.toLowerCase().includes(query))
       );
     }
     extFilteredList = filtered;
@@ -1604,6 +1889,7 @@
 
   document.getElementById('searchExt')?.addEventListener('input', filterAndRenderExtensions);
   document.getElementById('filterExtPbx')?.addEventListener('change', filterAndRenderExtensions);
+  document.getElementById('filterExtLicense')?.addEventListener('change', filterAndRenderExtensions);
 
 
 
@@ -1643,6 +1929,106 @@
 
 
 
+  window.manageExtensionLicense = (extNum) => {
+    const ext = cachedExtensions.find(e => String(e.extension) === String(extNum));
+    if (!ext) return;
+
+    const titleEl = document.getElementById('modalUserLicenseTitle');
+    const extInput = document.getElementById('licExtNum');
+    const idInput = document.getElementById('licRowId');
+    const keyGroup = document.getElementById('licKeyGroup');
+    const keyInput = document.getElementById('licKeyInput');
+    const statusSel = document.getElementById('licStatusSelect');
+    const planSel = document.getElementById('licPlanSelect');
+    const maxInput = document.getElementById('licMaxDevices');
+    const expInput = document.getElementById('licExpiresAt');
+    const usageRow = document.getElementById('licDeviceUsageRow');
+    const usageText = document.getElementById('licDeviceUsageText');
+    const resetChk = document.getElementById('licResetDevices');
+    const notesInput = document.getElementById('licNotesInput');
+    const delBtn = document.getElementById('btnDeleteUserLicense');
+    const saveBtn = document.getElementById('btnSaveUserLicense');
+
+    if (extInput) extInput.value = extNum;
+    if (idInput) idInput.value = ext.license_id ? String(ext.license_id) : '';
+    if (titleEl) titleEl.textContent = `Manage License — Ext ${extNum}`;
+    if (resetChk) resetChk.checked = false;
+
+    if (ext.license_key) {
+      if (keyGroup) keyGroup.classList.remove('hidden');
+      if (keyInput) keyInput.value = ext.license_key;
+      if (statusSel) statusSel.value = ext.license_status || 'active';
+      if (planSel) planSel.value = ext.license_plan || 'standard';
+      if (maxInput) maxInput.value = String(ext.license_max_devices || 3);
+      if (expInput) expInput.value = ext.license_expires_at ? String(ext.license_expires_at).slice(0, 10) : '';
+      if (usageRow) usageRow.style.display = 'flex';
+      if (usageText) usageText.textContent = `Active activations: ${ext.license_active_devices || 0} / ${ext.license_max_devices || 3}`;
+      if (delBtn) delBtn.classList.remove('hidden');
+      if (saveBtn) saveBtn.textContent = 'Save License';
+    } else {
+      if (keyGroup) keyGroup.classList.add('hidden');
+      if (keyInput) keyInput.value = '';
+      if (statusSel) statusSel.value = 'active';
+      if (planSel) planSel.value = 'standard';
+      if (maxInput) maxInput.value = '3';
+      if (expInput) expInput.value = '';
+      if (usageRow) usageRow.style.display = 'none';
+      if (delBtn) delBtn.classList.add('hidden');
+      if (saveBtn) saveBtn.textContent = 'Issue License';
+    }
+    if (notesInput) notesInput.value = ext.license_notes || '';
+    openModal('modalUserLicense');
+  };
+
+  document.getElementById('btnCopyLicKey')?.addEventListener('click', () => {
+    const k = document.getElementById('licKeyInput')?.value;
+    if (k) window.copyToClipboard(k, 'License key copied!');
+  });
+
+  document.getElementById('formUserLicense')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const extNum = document.getElementById('licExtNum')?.value;
+    const licId = document.getElementById('licRowId')?.value;
+    const payload = {
+      extension: extNum,
+      status: document.getElementById('licStatusSelect')?.value || 'active',
+      plan: document.getElementById('licPlanSelect')?.value || 'standard',
+      maxDevices: parseInt(document.getElementById('licMaxDevices')?.value || '3', 10) || 3,
+      expiresAt: document.getElementById('licExpiresAt')?.value || null,
+      notes: document.getElementById('licNotesInput')?.value || '',
+      resetDevices: Boolean(document.getElementById('licResetDevices')?.checked)
+    };
+    const url = licId ? `/api/admin/licenses/${encodeURIComponent(licId)}` : '/api/admin/licenses';
+    const method = licId ? 'PUT' : 'POST';
+    const res = await fetchJson(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (res && res.ok) {
+      window.showToast(res.message || `License saved for Ext ${extNum}`, 'success');
+      closeModal('modalUserLicense');
+      loadExtensions();
+    } else {
+      window.showToast(res?.error || 'Failed to save license', 'error');
+    }
+  });
+
+  document.getElementById('btnDeleteUserLicense')?.addEventListener('click', async () => {
+    const licId = document.getElementById('licRowId')?.value;
+    const extNum = document.getElementById('licExtNum')?.value;
+    if (!licId) return;
+    if (!confirm(`Revoke and delete the license for Extension ${extNum}? Provisioning will be blocked until a new license is issued.`)) return;
+    const res = await fetchJson(`/api/admin/licenses/${encodeURIComponent(licId)}`, { method: 'DELETE' });
+    if (res && res.ok) {
+      window.showToast(res.message || 'User license deleted', 'success');
+      closeModal('modalUserLicense');
+      loadExtensions();
+    } else {
+      window.showToast(res?.error || 'Failed to delete license', 'error');
+    }
+  });
+
   window.generatePin = async (ext) => {
 
     const res = await fetchJson('/api/admin/pins', {
@@ -1672,7 +2058,13 @@
 
 
   window.editExtensionPassword = async (ext) => {
-    const newPass = prompt(`Enter the actual PBX SIP Registration Password / Secret for Extension ${ext}:\n\n(Note: Enter the actual plaintext password configured on the Yeastar PBX, NOT a SHA-256 web hash)`, '');
+    const newPass = await window.openPromptModal({
+      title: `Edit SIP Secret — Ext ${ext}`,
+      label: 'PBX SIP Registration Password / Secret',
+      placeholder: 'Enter actual plaintext SIP password',
+      hint: 'Enter the actual plaintext password configured on the PBX (NOT a SHA-256 web hash).',
+      confirmText: 'Update Secret'
+    });
     if (newPass === null) return;
     const clean = newPass.trim();
     if (!clean) {
@@ -1698,7 +2090,15 @@
   };
 
   window.editExtensionEmail = async (ext, current) => {
-    const newEmail = prompt(`Enter registered email address for Extension ${ext}:`, current || '');
+    const newEmail = await window.openPromptModal({
+      title: `Edit Email — Ext ${ext}`,
+      label: 'Registered Email Address',
+      type: 'email',
+      value: current || '',
+      placeholder: 'user@company.com',
+      hint: 'Used for self-service PIN requests at /pin and notifications.',
+      confirmText: 'Save Email'
+    });
     if (newEmail === null) return;
     const clean = newEmail.trim();
     const res = await fetchJson(`/api/admin/extensions/${ext}/email`, {
@@ -1781,10 +2181,13 @@
       return;
     }
 
+    const issueLicense = document.getElementById('addExtIssueLicense')?.checked !== false;
+    const licensePlan = document.getElementById('addExtLicensePlan')?.value || 'standard';
+    const maxMap = { standard: 3, pro: 5, enterprise: 10 };
     const res = await fetchJson('/api/admin/extensions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ extension: ext, displayName: name, username: user, password: pass, email: email, pbx_id: pbxId })
+      body: JSON.stringify({ extension: ext, displayName: name, username: user, password: pass, email: email, pbx_id: pbxId, issueLicense, licensePlan, licenseMaxDevices: maxMap[licensePlan] || 3 })
     });
 
 
@@ -2093,6 +2496,12 @@
       document.getElementById('qpResultCode').textContent = res.code;
 
       document.getElementById('qpResultExt').textContent = `Extension ${res.extension} (${res.displayName})`;
+      const qpLicEl = document.getElementById('qpResultLicense');
+      if (qpLicEl) {
+        qpLicEl.textContent = res.license?.license_key
+          ? `License: ${res.license.license_key} (${String(res.license.status || 'active').toUpperCase()})`
+          : '';
+      }
 
       document.getElementById('qpResultDeepLink').value = res.deepLink;
 
@@ -5232,6 +5641,8 @@
 
   async function loadConfig() {
     loadPbxInstances();
+    loadAlertConfig();
+    loadBackups();
 
     const data = await fetchJson('/api/admin/config');
 
@@ -5381,7 +5792,13 @@
   // Test PBX Connection from Global Settings
 
   document.getElementById('btnTestSmtpConfig')?.addEventListener('click', async () => {
-    const targetEmail = prompt('Enter the destination email address to receive the test message:');
+    const targetEmail = await window.openPromptModal({
+      title: 'Send SMTP Test Email',
+      label: 'Destination Email Address',
+      type: 'email',
+      placeholder: 'admin@company.com',
+      confirmText: 'Send Test'
+    });
     if (!targetEmail || !targetEmail.trim()) return;
 
     const out = document.getElementById('cfgSmtpTestOutput');
@@ -8062,11 +8479,8 @@
 
 
     if (!extension) {
-
-      alert('Please select an extension.');
-
+      window.showToast('Please select an extension.', 'warning');
       return;
-
     }
 
 
@@ -8319,7 +8733,13 @@
 
   // Direct custom URL prompt for vendor binaries hosted on internal/mirror servers
   window.promptCustomFirmwareUrl = async function(brandId, modelId, brandName, modelName) {
-    const url = window.prompt(`Enter direct download URL for ${brandName} ${modelName} firmware binary (.rom / .bin):`);
+    const url = await window.openPromptModal({
+      title: `Custom Firmware URL — ${brandName} ${modelName}`,
+      label: 'Direct Download URL (.rom / .bin)',
+      type: 'url',
+      placeholder: 'https://downloads.vendor.com/firmware.rom',
+      confirmText: 'Download'
+    });
     if (!url || !url.trim()) return;
     window.showToast?.(`Downloading firmware from custom URL...`, 'info');
     try {
@@ -9839,18 +10259,40 @@
     }
   });
 
-  document.getElementById('btnExportAbCsv')?.addEventListener('click', () => {
+  document.getElementById('btnExportAbCsv')?.addEventListener('click', async () => {
     if (!activeAddressBookId) return;
-    const token = getAuthToken();
-    const url = `/api/admin/address-books/${encodeURIComponent(activeAddressBookId)}/export-csv${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-    window.open(url, '_blank');
+    try {
+      const token = getAuthToken();
+      const resp = await fetch(`/api/admin/address-books/${encodeURIComponent(activeAddressBookId)}/export-csv`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!resp.ok) {
+        window.showToast('Failed to export address book CSV.', 'error');
+        return;
+      }
+      const blob = await resp.blob();
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = `address-book-${activeAddressBookId}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(dlUrl);
+    } catch {
+      window.showToast('Failed to export address book CSV.', 'error');
+    }
   });
 
   // Danger Zone: System Configuration Purge Engine
   window.purgeSystemConfig = async () => {
-    const confirmation = prompt(
-      "DANGER: You are about to purge ALL extensions, PBX trunks, handsets, routers, address books, and softphone provisioning PINs from the operational database.\n\nType 'PURGE' in all capitals to confirm:"
-    );
+    const confirmation = await window.openPromptModal({
+      title: 'Confirm System Purge',
+      label: "Type 'PURGE' in all capitals to confirm",
+      placeholder: 'PURGE',
+      hint: 'DANGER: This purges ALL extensions, PBX trunks, handsets, routers, address books, and provisioning PINs from the operational database.',
+      confirmText: 'Purge System'
+    });
     if (confirmation !== 'PURGE') {
       window.showToast('System purge cancelled. No changes were made.', 'info');
       return;
@@ -9884,6 +10326,83 @@
   };
 
   document.getElementById('btnPurgeSystemConfig')?.addEventListener('click', window.purgeSystemConfig);
+
+  // Reusable Styled Prompt Modal (replaces native browser prompt())
+  window.openPromptModal = ({ title = 'Enter Value', label = 'Value', value = '', placeholder = '', type = 'text', hint = '', confirmText = 'Save' } = {}) => {
+    return new Promise((resolve) => {
+      const modal = document.getElementById('modalPromptInput');
+      const titleEl = document.getElementById('modalPromptTitle');
+      const labelEl = document.getElementById('modalPromptLabel');
+      const fieldEl = document.getElementById('modalPromptField');
+      const hintEl = document.getElementById('modalPromptHint');
+      const submitBtn = document.getElementById('btnSubmitPromptModal');
+      const formEl = document.getElementById('formPromptInput');
+      const cancelBtn = document.getElementById('btnCancelPromptModal');
+      const closeBtn = document.getElementById('btnClosePromptModal');
+
+      if (!modal || !fieldEl || !formEl) {
+        resolve(null);
+        return;
+      }
+
+      if (titleEl) titleEl.textContent = title;
+      if (labelEl) labelEl.textContent = label;
+      fieldEl.type = type;
+      fieldEl.value = value;
+      fieldEl.placeholder = placeholder;
+      if (hintEl) {
+        hintEl.textContent = hint;
+        hintEl.style.display = hint ? 'block' : 'none';
+      }
+      if (submitBtn) submitBtn.textContent = confirmText;
+
+      let settled = false;
+      const cleanup = (result) => {
+        if (settled) return;
+        settled = true;
+        formEl.removeEventListener('submit', onSubmit);
+        cancelBtn?.removeEventListener('click', onCancel);
+        closeBtn?.removeEventListener('click', onCancel);
+        modal.removeEventListener('click', onBackdrop);
+        closeModal('modalPromptInput');
+        resolve(result);
+      };
+
+      const onSubmit = (e) => {
+        e.preventDefault();
+        cleanup(fieldEl.value);
+      };
+      const onCancel = () => cleanup(null);
+      const onBackdrop = (e) => {
+        if (e.target === modal) cleanup(null);
+      };
+
+      formEl.addEventListener('submit', onSubmit);
+      cancelBtn?.addEventListener('click', onCancel);
+      closeBtn?.addEventListener('click', onCancel);
+      modal.addEventListener('click', onBackdrop);
+
+      openModal('modalPromptInput');
+      setTimeout(() => {
+        fieldEl.focus();
+        fieldEl.select();
+      }, 20);
+    });
+  };
+
+  // Close topmost open modal on Escape key
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const openModals = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)'));
+    const top = openModals[openModals.length - 1];
+    if (top && top.id) {
+      if (top.id === 'modalPromptInput') {
+        document.getElementById('btnCancelPromptModal')?.click();
+      } else {
+        closeModal(top.id);
+      }
+    }
+  });
 
 }
 
