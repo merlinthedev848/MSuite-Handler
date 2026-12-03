@@ -1037,7 +1037,7 @@
                 <div style="display: flex; align-items: center; gap: 12px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 14px;">
                   <div id="previewLogoBox" style="width: 40px; height: 40px; border-radius: 8px; background: #2563eb; display: flex; align-items: center; justify-content: center; overflow: hidden;">
                     <span id="previewLogoFallback" style="font-weight: 600; font-size: 18px;">M</span>
-                    <img id="previewLogoImg" src="" style="width: 100%; height: 100%; object-fit: contain; display: none;">
+                    <img id="previewLogoImg" src="" alt="Company logo preview" style="width: 100%; height: 100%; object-fit: contain; display: none;">
                   </div>
                   <div>
                     <div id="previewBrandTitle" style="font-weight: 600; font-size: 15px;">MerlinSIP</div>
@@ -1094,8 +1094,8 @@
                 <p class="muted">Connect WHMCS, Perfex CRM, Stripe billing portals, or custom client dashboards so customers can reset their 8-digit softphone PINs with one click.</p>
               </div>
               <div style="display: flex; gap: 8px;">
-                <a href="/api/v1/billing/whmcs-sample" class="btn btn-sm btn-primary" target="_blank">Download WHMCS Module</a>
-                <a href="/api/v1/billing/docs" class="btn btn-sm btn-secondary" target="_blank">API Documentation</a>
+                <a href="/api/v1/billing/whmcs-sample" class="btn btn-sm btn-primary" target="_blank" rel="noopener noreferrer">Download WHMCS Module</a>
+                <a href="/api/v1/billing/docs" class="btn btn-sm btn-secondary" target="_blank" rel="noopener noreferrer">API Documentation</a>
               </div>
             </div>
 
@@ -2009,7 +2009,7 @@
           <div style="display: flex; gap: 6px;">
             <button type="button" class="btn btn-sm btn-secondary" id="btnResetHandsetDefault">Revert to Template</button>
             <button type="button" class="btn btn-sm btn-secondary" id="btnCopyHandsetConfig">Copy</button>
-            <a class="btn btn-sm btn-primary" id="btnTestFetchHandset" href="#" target="_blank">Test Fetch URL</a>
+            <a class="btn btn-sm btn-primary" id="btnTestFetchHandset" href="#" target="_blank" rel="noopener noreferrer">Test Fetch URL</a>
           </div>
         </div>
 
@@ -2064,7 +2064,7 @@
             <button type="button" class="btn btn-sm btn-secondary" id="btnResetRouterDefault">Reset to Default</button>
             <button type="button" class="btn btn-sm btn-secondary" id="btnCopyRouterScript">Copy</button>
             <button type="button" class="btn btn-sm btn-secondary" id="btnDownloadRouterScriptModal">Download</button>
-            <a class="btn btn-sm btn-primary" id="btnTestFetchRouter" href="#" target="_blank">Direct Boot URL</a>
+            <a class="btn btn-sm btn-primary" id="btnTestFetchRouter" href="#" target="_blank" rel="noopener noreferrer">Direct Boot URL</a>
           </div>
         </div>
         <textarea id="routerScriptEditor" class="code-editor" spellcheck="false" placeholder="Loading router script..."></textarea>
@@ -2219,7 +2219,7 @@
               <code id="epPhonebook" class="endpoint-code">--</code>
               <div class="endpoint-actions">
                 <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epPhonebook')">Copy</button>
-                <a class="btn btn-xs btn-primary" id="linkPhonebook" href="/phonebook/yealink.xml" target="_blank">Open</a>
+                <a class="btn btn-xs btn-primary" id="linkPhonebook" href="/phonebook/yealink.xml" target="_blank" rel="noopener noreferrer">Open</a>
               </div>
             </div>
           </div>
@@ -2234,7 +2234,7 @@
               <code id="epPin" class="endpoint-code">--</code>
               <div class="endpoint-actions">
                 <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epPin')">Copy</button>
-                <a class="btn btn-xs btn-primary" id="linkPin" href="/pin" target="_blank">Open Portal</a>
+                <a class="btn btn-xs btn-primary" id="linkPin" href="/pin" target="_blank" rel="noopener noreferrer">Open Portal</a>
               </div>
             </div>
           </div>
@@ -2248,8 +2248,8 @@
               <code id="epBillingReset" class="endpoint-code">--</code>
               <div class="endpoint-actions">
                 <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epBillingReset')">Copy</button>
-                <a class="btn btn-xs btn-secondary" id="linkBillingDocs" href="/api/v1/billing/docs" target="_blank">Docs</a>
-                <a class="btn btn-xs btn-primary" id="linkBillingWhmcs" href="/api/v1/billing/whmcs-sample" target="_blank">WHMCS PHP</a>
+                <a class="btn btn-xs btn-secondary" id="linkBillingDocs" href="/api/v1/billing/docs" target="_blank" rel="noopener noreferrer">Docs</a>
+                <a class="btn btn-xs btn-primary" id="linkBillingWhmcs" href="/api/v1/billing/whmcs-sample" target="_blank" rel="noopener noreferrer">WHMCS PHP</a>
               </div>
             </div>
           </div>
@@ -2263,7 +2263,7 @@
               <code id="epSync" class="endpoint-code">--</code>
               <div class="endpoint-actions">
                 <button class="btn btn-xs btn-secondary" onclick="copyEndpointText('epSync')">Copy</button>
-                <a class="btn btn-xs btn-primary" id="linkSync" href="/api/v1/config/sync" target="_blank">Test</a>
+                <a class="btn btn-xs btn-primary" id="linkSync" href="/api/v1/config/sync" target="_blank" rel="noopener noreferrer">Test</a>
               </div>
             </div>
           </div>
@@ -2296,7 +2296,7 @@
             <span id="devTelemMetaExtra" class="muted" style="font-size: 12px;"></span>
           </div>
           <div style="display: flex; gap: 6px; align-items: center;">
-            <a id="btnDevTelemFetchDirect" class="btn btn-sm btn-secondary" href="#" target="_blank" title="Fetch live Option 66 provisioning output directly in browser">Fetch Config</a>
+            <a id="btnDevTelemFetchDirect" class="btn btn-sm btn-secondary" href="#" target="_blank" rel="noopener noreferrer" title="Fetch live Option 66 provisioning output directly in browser">Fetch Config</a>
             <button type="button" class="btn btn-sm btn-secondary" onclick="window.copyDeviceLogs()" title="Copy all logs to clipboard">Copy Logs</button>
             <button type="button" class="btn btn-sm btn-secondary" onclick="window.clearDeviceModalLogs()" title="Clear view">Clear</button>
           </div>
