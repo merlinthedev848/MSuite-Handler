@@ -4405,7 +4405,7 @@
               <button class="btn btn-sm btn-secondary" onclick="window.viewDeviceLogs('${jsAttr(cleanMac)}', 'handset', { mac: '${jsAttr(cleanMac.toUpperCase())}', brand: '${jsAttr(h.brand)}', model: '${jsAttr(h.model || '')}', ext: '${jsAttr(h.extension)}', ip: '${jsAttr(h.ip_address || '')}' })" title="Live Telemetry & Logs">Logs</button>
               <button class="btn btn-sm btn-secondary" onclick="window.editHandsetBlf('${cleanMac}')">BLF</button>
               <button class="btn btn-sm btn-secondary" onclick="editHandsetConfig('${cleanMac}')">Edit Config</button>
-              <a class="btn btn-sm btn-secondary" href="${provUrl}" target="_blank" title="Test Fetch Profile">Test</a>
+              <a class="btn btn-sm btn-secondary" href="${provUrl}" target="_blank" rel="noopener noreferrer" title="Test Fetch Profile">Test</a>
               ${canManage ? `
                 <button class="btn btn-sm btn-ghost-danger" onclick="deleteHandset('${cleanMac}')">Remove</button>
               ` : ''}
