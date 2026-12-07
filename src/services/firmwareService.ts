@@ -263,9 +263,14 @@ function fetchBinaryStream(
 
     return new Promise<{ size: number; sha256: string; contentType: string }>((resolve, reject) => {
       const req = client.get(parsedUrl, {
-        lookup: (_hostname, _options, callback) => {
-          const selected = addresses[0];
-          callback(null, selected.address, selected.family);
+        lookup: (_hostname, options, callback) => {
+          const opts = typeof options === 'object' && options !== null ? options : {};
+          if (opts.all) {
+            (callback as unknown as (err: null, addrs: Array<{ address: string; family: number }>) => void)(null, addresses);
+          } else {
+            const selected = addresses[0];
+            callback(null, selected.address, selected.family);
+          }
         },
         headers: {
           'User-Agent': 'MSuite-Handler-FirmwareDownloader/1.0',

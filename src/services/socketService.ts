@@ -93,6 +93,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
 
     // 1. Shared App Secret Key (MSuite SIP desktop/mobile clients)
     if (token && safeTokenEqual(token, APP_SECRET_KEY)) {
+      socket.data.trustedAppClient = true;
       if (ext) {
         try {
           const row = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ? AND is_active = 1').get(ext) as { extension: string } | undefined;
@@ -177,7 +178,22 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
     // Softphone fleet telemetry registration & heartbeat
     socket.on('register_client', (info: { extension?: string; displayName?: string; appVersion?: string; platform?: string }) => {
       if (!info || typeof info !== 'object') return;
-      const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
+      let boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
+      const requestedExt = String(info.extension || '').trim();
+      let newlyBound = false;
+
+      // Allow trusted APP_SECRET_KEY clients (e.g. MSuite-SIP connecting before SIP identity loads) to bind their active extension
+      if (!boundExt && socket.data?.trustedAppClient && requestedExt) {
+        try {
+          const row = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ? AND is_active = 1').get(requestedExt) as { extension: string } | undefined;
+          if (row) {
+            boundExt = row.extension;
+            socket.data.authenticatedExtension = boundExt;
+            newlyBound = true;
+          }
+        } catch {}
+      }
+
       const existing = connectedSoftphones.get(socket.id);
       if (existing) {
         if (boundExt) {
@@ -188,6 +204,22 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
         if (info.appVersion) existing.appVersion = String(info.appVersion).trim();
         if (info.platform) existing.platform = String(info.platform).trim().substring(0, 64);
         existing.lastSeenAt = new Date().toISOString();
+      }
+
+      if (newlyBound && boundExt) {
+        broadcastDeviceLog('SOCKET', 'INFO', `Softphone client bound to Ext ${boundExt} (${info.displayName || 'MSuite Client'}, v${info.appVersion || 'Unknown'})`, {
+          deviceIdentifier: `Ext ${boundExt}`,
+          ipAddress: clientIp
+        });
+        try {
+          const activePresences = listAllPresences(true);
+          socket.emit('presence_snapshot', { presences: activePresences });
+          for (const p of activePresences) {
+            if (p.extension !== boundExt) {
+              socket.emit('presence_changed', p);
+            }
+          }
+        } catch {}
       }
     });
 
