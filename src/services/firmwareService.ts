@@ -9,6 +9,9 @@ import systemDb, { logActivity } from '../database/systemDb';
 import { broadcastDeviceLog } from './telemetryStream';
 import { FirmwareBinaryRow } from '../types/models';
 import { HANDSET_CATALOG, ROUTER_CATALOG, DeviceModelMeta } from '../templates/catalog';
+import { assertSafeDownloadUrl, resolvePublicDownloadHost } from './urlSafety';
+
+const MAX_FIRMWARE_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
 
 export interface FirmwareRecord {
   id?: number;
@@ -251,21 +254,25 @@ function fetchBinaryStream(
   destPath: string, 
   redirectCount = 0
 ): Promise<{ size: number; sha256: string; contentType: string }> {
-  return new Promise((resolve, reject) => {
-    if (redirectCount > 6) {
-      return reject(new Error('Too many HTTP redirects following vendor download URL.'));
-    }
+  return (async () => {
+    if (redirectCount > 6) throw new Error('Too many HTTP redirects following vendor download URL.');
 
-    const parsedUrl = new URL(targetUrl);
+    const parsedUrl = assertSafeDownloadUrl(targetUrl);
+    const addresses = await resolvePublicDownloadHost(parsedUrl.hostname);
     const client = parsedUrl.protocol === 'https:' ? https : http;
 
-    const req = client.get(targetUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) CKM-Handler-FirmwareDownloader/1.0',
-        'Accept': '*/*'
-      },
-      timeout: 120000 // 2 minute timeout for large binary packages
-    }, (res) => {
+    return new Promise<{ size: number; sha256: string; contentType: string }>((resolve, reject) => {
+      const req = client.get(parsedUrl, {
+        lookup: (_hostname, _options, callback) => {
+          const selected = addresses[0];
+          callback(null, selected.address, selected.family);
+        },
+        headers: {
+          'User-Agent': 'MSuite-Handler-FirmwareDownloader/1.0',
+          'Accept': '*/*'
+        },
+        timeout: 120000 // 2 minute timeout for large binary packages
+      }, (res) => {
       // Follow Redirects
       if ([301, 302, 303, 307, 308].includes(res.statusCode || 0) && res.headers.location) {
         const nextUrl = new URL(res.headers.location, targetUrl).toString();
@@ -290,8 +297,15 @@ function fetchBinaryStream(
       const hash = crypto.createHash('sha256');
       let totalBytes = 0;
 
-      res.on('data', (chunk) => {
+      res.on('data', (chunk: Buffer) => {
         totalBytes += chunk.length;
+        if (totalBytes > MAX_FIRMWARE_DOWNLOAD_BYTES) {
+          req.destroy(new Error('Firmware download exceeds the 1 GiB safety limit.'));
+          res.destroy();
+          fileStream.destroy();
+          try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
+          return;
+        }
         hash.update(chunk);
       });
 
@@ -317,45 +331,22 @@ function fetchBinaryStream(
         try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
         reject(err);
       });
-    });
+      });
 
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Connection timed out downloading firmware.'));
-    });
+      req.on('timeout', () => {
+        req.destroy(new Error('Connection timed out downloading firmware.'));
+      });
 
-    req.on('error', (err) => {
-      reject(err);
+      req.on('error', (err) => {
+        try { if (fs.existsSync(`${destPath}.part`)) fs.unlinkSync(`${destPath}.part`); } catch {}
+        reject(err);
+      });
     });
-  });
+  })();
 }
 
 function validateExternalDownloadUrl(rawUrl: string): void {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error('Invalid firmware download URL.');
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Firmware download URL must use http:// or https://.');
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^(fc|fd|fe80)/i.test(host)
-  ) {
-    throw new Error('Firmware download URL cannot target loopback, private, or link-local addresses.');
-  }
+  assertSafeDownloadUrl(rawUrl);
 }
 
 // --------------------------------------------------------------------------

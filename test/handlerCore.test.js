@@ -30,6 +30,10 @@ const {
   verifyWebhookSignature
 } = require('../dist/services/webhookService');
 
+const { assertSafeDownloadUrl, isPublicIpAddress } = require('../dist/services/urlSafety');
+const { setPresence, getPresence } = require('../dist/services/presenceService');
+const systemDb = require('../dist/database/systemDb').default;
+
 test('credentialCrypto: AES-256-GCM at-rest round-trip & idempotency', () => {
   const secret = 'H~3oTGNGR-@WOT^-';
   const enc = encryptSecret(secret);
@@ -140,4 +144,181 @@ test('chatFiles: requires authentication and blocks active web content (.html/.s
   assert.equal(src.includes("router.get('/files/:fileId', chatFileAuth,"), true);
   assert.equal(src.includes("'.html'"), true);
   assert.equal(src.includes("'.svg'"), true);
+});
+
+test('urlSafety: rejects local, ambiguous, credential-bearing, and documentation IP destinations', () => {
+  for (const url of [
+    'http://127.0.0.1/firmware.bin',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://2130706433/firmware.bin',
+    'http://user:pass@example.com/firmware.bin'
+  ]) {
+    assert.throws(() => assertSafeDownloadUrl(url), `Expected unsafe URL to be rejected: ${url}`);
+  }
+  assert.equal(isPublicIpAddress('192.0.2.1'), false);
+  assert.equal(isPublicIpAddress('2001:db8::1'), false);
+  assert.equal(isPublicIpAddress('1.1.1.1'), true);
+});
+
+test('presenceService: validates extension, persists state, and deduplicates unchanged webhook state', () => {
+  const extension = String(1000000000 + Math.floor(Math.random() * 8999999999));
+  systemDb.prepare(`
+    INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active)
+    VALUES (?, ?, '', ?, 1)
+  `).run(extension, extension, `Presence Test ${extension}`);
+  try {
+    assert.equal(setPresence('not-an-extension', 'busy'), null);
+    assert.equal(setPresence(extension, 'unsupported'), null);
+    const first = setPresence(extension, 'busy', 'In a call');
+    assert.equal(first.status, 'busy');
+    assert.deepEqual(getPresence(extension), first);
+    const duplicate = setPresence(extension, 'busy', 'In a call');
+    assert.equal(duplicate.updatedAt, first.updatedAt);
+    const next = setPresence(extension, 'available');
+    assert.equal(next.status, 'available');
+    assert.equal(next.note, '');
+  } finally {
+    systemDb.prepare('DELETE FROM extension_presence WHERE extension = ?').run(extension);
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(extension);
+  }
+});
+
+test('apiV2: read:extensions uses server-side filters and never returns active provisioning PINs', async (t) => {
+  const express = require('express');
+  const { createServer } = require('node:http');
+  const apiV2Router = require('../dist/routes/apiV2').default;
+  const { createScopedApiKey, revokeScopedApiKey } = require('../dist/services/apiKeyService');
+  const extension = String(1000000000 + Math.floor(Math.random() * 8999999999));
+  const pin = String(10000000 + Math.floor(Math.random() * 89999999));
+  const key = createScopedApiKey(`API test ${extension}`, ['read:extensions']);
+  systemDb.prepare(`
+    INSERT INTO extensions (extension, sip_username, sip_password, display_name, customer_name, pbx_id, pbx_status, is_active)
+    VALUES (?, ?, '', ?, 'Review Test', 'default', 'Registered', 1)
+  `).run(extension, extension, `Review Test ${extension}`);
+  systemDb.prepare('INSERT INTO softphone_pins (code, extension, expires_at) VALUES (?, ?, ?)')
+    .run(pin, extension, new Date(Date.now() + 3600_000).toISOString());
+
+  const app = express();
+  app.use(apiV2Router);
+  const server = createServer(app);
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(extension);
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(extension);
+    revokeScopedApiKey(key.id);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const response = await fetch(`${baseUrl}/api/v2/extensions?customer=Review%20Test&status=registered&search=Review%20Test&limit=1`, {
+    headers: { 'X-API-Key': key.rawKey }
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.total, 1);
+  assert.equal(body.extensions.length, 1);
+  assert.equal(body.extensions[0].extension, extension);
+  assert.equal(Object.hasOwn(body.extensions[0], 'active_pin'), false);
+});
+
+test('presenceService: supports ringing/busy normalization and enforces DM room authorization', () => {
+  const {
+    normalizePresenceStatus,
+    isDirectConversationAuthorized,
+    getDirectConversationPeer
+  } = require('../dist/services/presenceService');
+
+  assert.equal(normalizePresenceStatus('Ringing'), 'ringing');
+  assert.equal(normalizePresenceStatus('In a call'), 'busy');
+  assert.equal(normalizePresenceStatus('Do Not Disturb'), 'dnd');
+  assert.equal(normalizePresenceStatus('Appear Away'), 'away');
+  assert.equal(normalizePresenceStatus('invalid_status'), null);
+
+  assert.equal(isDirectConversationAuthorized('dm_500_501', '500'), true);
+  assert.equal(isDirectConversationAuthorized('dm_500_501', '501'), true);
+  assert.equal(isDirectConversationAuthorized('dm_500_501', '502'), false);
+  assert.equal(isDirectConversationAuthorized('team_general', '502'), true);
+
+  assert.equal(getDirectConversationPeer('dm_500_501', '500'), '501');
+  assert.equal(getDirectConversationPeer('dm_500_501', '501'), '500');
+  assert.equal(getDirectConversationPeer('dm_500_501', '502'), null);
+});
+
+test('clientComms: /api/v1/telemetry, /api/v1/presence, and DM-scoped /api/v1/chat/history work end-to-end', async () => {
+  const http = require('http');
+  const express = require('express');
+  const systemDb = require('../dist/database/systemDb').default;
+  const { encryptSecret } = require('../dist/services/credentialCrypto');
+  const clientCommsRouter = require('../dist/routes/clientComms').default;
+  const { APP_SECRET_KEY } = require('../dist/config');
+
+  const extA = '9811';
+  const extB = '9812';
+  const extC = '9813';
+  const passA = 'TestSipPassA!98';
+  const passC = 'TestSipPassC!98';
+
+  const insertExt = systemDb.prepare(`
+    INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active)
+    VALUES (?, ?, ?, ?, 1)
+    ON CONFLICT(extension) DO UPDATE SET sip_password = excluded.sip_password, is_active = 1
+  `);
+  insertExt.run(extA, extA, encryptSecret(passA), 'Test Ext A');
+  insertExt.run(extB, extB, encryptSecret(passA), 'Test Ext B');
+  insertExt.run(extC, extC, encryptSecret(passC), 'Test Ext C');
+
+  const app = express();
+  app.use(express.json());
+  app.use(clientCommsRouter);
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const basicA = 'Basic ' + Buffer.from(`${extA}:${passA}`).toString('base64');
+  const basicC = 'Basic ' + Buffer.from(`${extC}:${passC}`).toString('base64');
+
+  try {
+    // 1. Telemetry ingest
+    const telRes = await fetch(`${baseUrl}/api/v1/telemetry`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${APP_SECRET_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category: 'SOFTPHONE', level: 'INFO', message: 'Live unit test telemetry ping', device: 'MSuite SIP 1.4.9' })
+    });
+    assert.equal(telRes.status, 202);
+    const telJson = await telRes.json();
+    assert.equal(telJson.ok, true);
+
+    // 2. Presence publish & read
+    const setRes = await fetch(`${baseUrl}/api/v1/presence`, {
+      method: 'POST',
+      headers: { Authorization: basicA, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'ringing', note: 'Incoming call' })
+    });
+    assert.equal(setRes.status, 200);
+    const setJson = await setRes.json();
+    assert.equal(setJson.presence.status, 'ringing');
+
+    const getRes = await fetch(`${baseUrl}/api/v1/presence?extension=${extA}`, {
+      headers: { Authorization: basicA }
+    });
+    assert.equal(getRes.status, 200);
+    const getJson = await getRes.json();
+    assert.equal(getJson.presence.status, 'ringing');
+
+    // 3. DM history authorization: Ext A allowed, Ext C forbidden (403)
+    const okHist = await fetch(`${baseUrl}/api/v1/chat/history/dm_${extA}_${extB}`, {
+      headers: { Authorization: basicA }
+    });
+    assert.equal(okHist.status, 200);
+
+    const deniedHist = await fetch(`${baseUrl}/api/v1/chat/history/dm_${extA}_${extB}`, {
+      headers: { Authorization: basicC }
+    });
+    assert.equal(deniedHist.status, 403);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    systemDb.prepare('DELETE FROM extension_presence WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
+    systemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
+  }
 });

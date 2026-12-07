@@ -1,4 +1,5 @@
 import net from 'net';
+import dns from 'dns/promises';
 import { URL } from 'url';
 
 const BLOCKED_HOSTNAMES = new Set([
@@ -22,7 +23,10 @@ export function isPublicIpAddress(ip: string): boolean {
     if (a === 169 && b === 254) return false; // Link-local / Cloud metadata
     if (a === 172 && b >= 16 && b <= 31) return false;
     if (a === 192 && b === 168) return false;
+    if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return false;
+    if (a === 192 && b === 88 && parts[2] === 99) return false;
     if (a === 198 && (b === 18 || b === 19)) return false; // Benchmarking
+    if ((a === 198 && b === 51 && parts[2] === 100) || (a === 203 && b === 0 && parts[2] === 113)) return false; // Documentation
     if (a >= 224) return false; // Multicast / Reserved
     return true;
   }
@@ -36,6 +40,9 @@ export function isPublicIpAddress(ip: string): boolean {
     }
     const firstWord = parseInt(bare.split(':')[0] || '0', 16);
     if (Number.isNaN(firstWord)) return false;
+    if (firstWord < 0x2000 || firstWord > 0x3fff) return false; // Only global-unicast 2000::/3
+    if (bare.startsWith('2001:db8:') || bare === '2001:db8') return false; // Documentation
+    if (bare.startsWith('2001:0000:') || bare.startsWith('2001:0:')) return false; // Teredo / deprecated transition
     if ((firstWord & 0xfe00) === 0xfc00) return false; // ULA fc00::/7
     if ((firstWord & 0xffc0) === 0xfe80) return false; // Link-local fe80::/10
     if ((firstWord & 0xff00) === 0xff00) return false; // Multicast ff00::/8
@@ -59,6 +66,7 @@ export function assertSafeDownloadUrl(rawUrl: string): URL {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Unsupported download protocol: ${parsed.protocol}`);
   }
+  if (parsed.username || parsed.password) throw new Error('Download URLs must not contain embedded credentials.');
 
   const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!hostname || BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
@@ -74,4 +82,24 @@ export function assertSafeDownloadUrl(rawUrl: string): URL {
   }
 
   return parsed;
+}
+
+/** Resolve a download host and reject the entire answer if any address is non-public. */
+export async function resolvePublicDownloadHost(hostname: string): Promise<Array<{ address: string; family: number }>> {
+  const clean = String(hostname || '').replace(/^\[|\]$/g, '');
+  if (net.isIP(clean)) {
+    if (!isPublicIpAddress(clean)) throw new Error(`Blocked non-public download IP address: ${clean}`);
+    return [{ address: clean, family: net.isIP(clean) }];
+  }
+
+  let addresses: Array<{ address: string; family: number }>;
+  try {
+    addresses = await dns.lookup(clean, { all: true, verbatim: true });
+  } catch {
+    throw new Error(`Could not resolve firmware download hostname: ${clean}`);
+  }
+  if (addresses.length === 0 || addresses.some((entry) => !isPublicIpAddress(entry.address))) {
+    throw new Error(`Blocked firmware hostname resolving to a non-public address: ${clean}`);
+  }
+  return addresses;
 }

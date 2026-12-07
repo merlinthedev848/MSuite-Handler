@@ -32,6 +32,7 @@ import { runDatabaseBackup, listBackups, resolveBackupPath } from '../services/b
 import { createScopedApiKey, listScopedApiKeys, revokeScopedApiKey, VALID_API_SCOPES } from '../services/apiKeyService';
 import { createWebhook, listWebhooks, deleteWebhook, listWebhookDeliveries, dispatchWebhookEvent } from '../services/webhookService';
 import { registerSseClient, getRecentDeviceLogs, getFilteredDeviceLogs, clearDeviceLogs, broadcastDeviceLog } from '../services/telemetryStream';
+import { getPresenceMap } from '../services/presenceService';
 import { 
   getFirmwareCatalogStatus, 
   downloadFirmwareForModel, 
@@ -109,6 +110,39 @@ export interface AuthenticatedAdmin {
   permissions: string[];
 }
 
+// Shared failed-attempt limiter for both the JSON login route and HTTP Basic Auth.
+const loginFailedAttempts = new Map<string, { count: number; resetAt: number }>();
+const ADMIN_LOGIN_WINDOW_MS = 5 * 60 * 1000;
+const ADMIN_LOGIN_MAX_FAILURES = 5;
+
+function getAdminFailureRecord(ip: string, now = Date.now()): { count: number; resetAt: number } {
+  let attempt = loginFailedAttempts.get(ip);
+  if (!attempt || now >= attempt.resetAt) {
+    attempt = { count: 0, resetAt: now + ADMIN_LOGIN_WINDOW_MS };
+    loginFailedAttempts.set(ip, attempt);
+  }
+  return attempt;
+}
+
+function adminLoginWaitSeconds(ip: string, now = Date.now()): number {
+  const attempt = loginFailedAttempts.get(ip);
+  return attempt && now < attempt.resetAt && attempt.count >= ADMIN_LOGIN_MAX_FAILURES
+    ? Math.ceil((attempt.resetAt - now) / 1000)
+    : 0;
+}
+
+function recordAdminLoginFailure(ip: string, now = Date.now()): void {
+  const attempt = getAdminFailureRecord(ip, now);
+  attempt.count++;
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, attempt] of loginFailedAttempts.entries()) {
+    if (now >= attempt.resetAt) loginFailedAttempts.delete(ip);
+  }
+}, 5 * 60 * 1000).unref();
+
 // Session-Backed & Basic Auth Admin Middleware
 export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
   // Allow query token only for EventSource SSE stream (which cannot set Authorization headers)
@@ -148,6 +182,12 @@ export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
   // 2. Check HTTP Basic Authentication
   const basicMatch = authHeader.match(/^Basic\s+(.*)$/i);
   if (basicMatch) {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const waitSec = adminLoginWaitSeconds(clientIp);
+    if (waitSec > 0) {
+      res.setHeader('Retry-After', String(waitSec));
+      return res.status(429).json({ ok: false, error: `Too many failed login attempts. Please wait ${waitSec} seconds before retrying.` });
+    }
     try {
       const credentials = Buffer.from(basicMatch[1], 'base64').toString('utf-8');
       const [user, pass] = credentials.split(':');
@@ -155,6 +195,7 @@ export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
         // Query database for admin user
         const uRow = systemDb.prepare('SELECT * FROM admin_users WHERE username = ? AND is_active = 1').get(user) as AdminUserRow | undefined;
         if (uRow && verifyPassword(pass, uRow.password_hash, uRow.salt)) {
+          loginFailedAttempts.delete(clientIp);
           let perms: string[] = [];
           try { perms = JSON.parse(uRow.permissions || '[]'); } catch {}
           (req as AdminRequest).adminUser = {
@@ -172,8 +213,9 @@ export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
         const adminUserBuf = Buffer.from(ADMIN_USER);
         const passBuf = Buffer.from(pass);
         const adminPassBuf = Buffer.from(ADMIN_PASS);
-        if (userBuf.length === adminUserBuf.length && passBuf.length === adminPassBuf.length &&
+        if (!uRow && userBuf.length === adminUserBuf.length && passBuf.length === adminPassBuf.length &&
             crypto.timingSafeEqual(userBuf, adminUserBuf) && crypto.timingSafeEqual(passBuf, adminPassBuf)) {
+          loginFailedAttempts.delete(clientIp);
           (req as AdminRequest).adminUser = {
             id: 0,
             username: ADMIN_USER,
@@ -185,6 +227,7 @@ export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
         }
       }
     } catch {}
+    recordAdminLoginFailure(clientIp);
   }
 
   return res.status(401).json({ ok: false, error: 'Invalid or expired credentials' });
@@ -204,25 +247,14 @@ export const requirePermission = (permission: string) => {
   };
 };
 
-// Brute-force rate limiter for admin login
-const loginFailedAttempts = new Map<string, { count: number; resetAt: number }>();
-setInterval(() => {
-  const now = Date.now();
-  for (const [ip, attempt] of loginFailedAttempts.entries()) {
-    if (now >= attempt.resetAt) loginFailedAttempts.delete(ip);
-  }
-}, 5 * 60 * 1000).unref();
-
 // ----------------------------------------------------------------------------
 // Authentication Endpoints (Login, Logout, Current User)
 // ----------------------------------------------------------------------------
 router.post('/api/admin/login', (req: Request, res: Response) => {
   const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
-  const attempt = loginFailedAttempts.get(clientIp);
-
-  if (attempt && now < attempt.resetAt && attempt.count >= 5) {
-    const waitSec = Math.ceil((attempt.resetAt - now) / 1000);
+  const waitSec = adminLoginWaitSeconds(clientIp, now);
+  if (waitSec > 0) {
     return res.status(429).json({
       ok: false,
       error: `Too many failed login attempts. Please wait ${waitSec} seconds before retrying.`
@@ -261,9 +293,7 @@ router.post('/api/admin/login', (req: Request, res: Response) => {
   }
 
   if (!isValid || !matchedUser) {
-    const cur = loginFailedAttempts.get(clientIp) || { count: 0, resetAt: now + 5 * 60 * 1000 };
-    cur.count++;
-    loginFailedAttempts.set(clientIp, cur);
+    recordAdminLoginFailure(clientIp, now);
     return res.status(401).json({ ok: false, error: 'Invalid username or password.' });
   }
 
@@ -1117,16 +1147,21 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
     ORDER BY e.extension ASC
   `).all() as Array<Record<string, any>>;
 
+  const presenceMap = getPresenceMap();
   const rows = rawRows.map(r => {
     const decryptedPass = decryptSecret(String(r.sip_password || '')).trim();
     const hasWebHash = isWebSha256Hash(decryptedPass) ? 1 : 0;
     const passwordMissing = (!decryptedPass || decryptedPass === 'ExtPassword123!' || hasWebHash === 1) ? 1 : 0;
+    const pState = presenceMap.get(String(r.extension));
     return {
       ...r,
       sip_password: canViewSecret && !passwordMissing ? decryptedPass : '',
       has_web_hash: hasWebHash,
       password_missing: passwordMissing,
-      secret_encrypted_at_rest: String(r.sip_password || '').startsWith('enc:v1:') ? 1 : 0
+      secret_encrypted_at_rest: String(r.sip_password || '').startsWith('enc:v1:') ? 1 : 0,
+      presence_status: pState ? pState.status : null,
+      presence_note: pState ? pState.note : '',
+      presence_updated_at: pState ? pState.updatedAt : null
     };
   });
 

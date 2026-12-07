@@ -1570,6 +1570,11 @@
         : isOnline
           ? `<span class="ext-status-pill online" title="PBX Status: ${escapeHtml(pbxStat)}"><span class="ext-status-dot"></span>Registered</span>`
           : `<span class="ext-status-pill offline" title="PBX Status: ${escapeHtml(pbxStat || 'Offline')}"><span class="ext-status-dot"></span>${escapeHtml(pbxStat || 'Offline')}</span>`;
+      const livePres = String(ext.presence_status || '').trim().toLowerCase();
+      const presenceLabels = { available: 'Available', busy: 'Busy', away: 'Away', dnd: 'DND', ringing: 'Ringing', offline: 'Offline' };
+      const presenceHtml = livePres && livePres !== 'offline' && presenceLabels[livePres]
+        ? `<span class="presence-pill presence-${escapeHtml(livePres)}" title="${ext.presence_note ? escapeHtml(ext.presence_note) : 'MSuite Live Presence'}"><span class="ext-status-dot"></span>${presenceLabels[livePres]}</span>`
+        : '';
 
       const shortPbxName = (ext.pbx_name || 'Primary').replace(/^Primary Asterisk \/ FreePBX Core$/i, 'Primary').replace(/^Primary PBX Core$/i, 'Primary');
       const showAltUser = ext.sip_username && String(ext.sip_username) !== String(ext.extension);
@@ -1625,7 +1630,7 @@
           ${ext.bound_handsets > 0 ? `<span class="badge badge-secondary">${ext.bound_handsets}</span>` : '<span class="text-muted">0</span>'}
         </td>
         <td style="white-space: nowrap;">
-          ${statusHtml}
+          <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">${statusHtml}${presenceHtml}</div>
           <div style="margin-top: 3px;">
             ${ext.license_key
               ? `<span class="badge ${ext.license_status === 'active' ? 'badge-success' : 'badge-danger'}" style="font-size: 10px; cursor: pointer;" onclick="window.manageExtensionLicense('${jsAttr(ext.extension)}')" title="License Key: ${escapeHtml(ext.license_key)} (${escapeHtml(ext.license_status || 'active')}) — Click to manage">${ext.license_status === 'active' ? '🔑 Licensed' : `🔑 ${escapeHtml(String(ext.license_status || 'inactive').toUpperCase())}`}</span>`

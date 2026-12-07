@@ -8,6 +8,7 @@ import { syncPbxInstance } from '../services/pbxSyncService';
 import { createWebhook, listWebhooks, deleteWebhook, listWebhookDeliveries, dispatchWebhookEvent } from '../services/webhookService';
 import { getSocketStats } from '../services/socketService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
+import { listAllPresences } from '../services/presenceService';
 import { ExtensionRow, PbxInstanceRow, ServerConfigRow } from '../types/models';
 
 const router = Router();
@@ -139,40 +140,62 @@ router.get('/api/v2/extensions', requireApiScope('read:extensions'), (req: Reque
   const limit = Math.min(Math.max(1, parseInt(String(req.query.limit || '100'), 10) || 100), 500);
   const offset = Math.max(0, parseInt(String(req.query.offset || '0'), 10) || 0);
 
-  let rows = systemDb.prepare(`
+  const clauses: string[] = [];
+  const params: Array<string> = [];
+  if (customer) {
+    clauses.push('LOWER(COALESCE(e.customer_name, \'\')) = LOWER(?)');
+    params.push(customer);
+  }
+  if (pbxId) {
+    clauses.push('e.pbx_id = ?');
+    params.push(pbxId);
+  }
+  if (status) {
+    clauses.push('LOWER(COALESCE(e.pbx_status, \'\')) = ?');
+    params.push(status);
+  }
+  if (search) {
+    const pattern = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
+    clauses.push(`(
+      LOWER(e.extension) LIKE LOWER(?) ESCAPE '\\' OR
+      LOWER(COALESCE(e.display_name, '')) LIKE LOWER(?) ESCAPE '\\' OR
+      LOWER(COALESCE(e.email, '')) LIKE LOWER(?) ESCAPE '\\' OR
+      LOWER(COALESCE(e.customer_name, '')) LIKE LOWER(?) ESCAPE '\\'
+    )`);
+    params.push(pattern, pattern, pattern, pattern);
+  }
+  const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const total = (systemDb.prepare(`SELECT COUNT(*) AS count FROM extensions e ${whereSql}`).get(...params) as { count: number }).count;
+
+  const rows = systemDb.prepare(`
     SELECT e.extension, e.sip_username, e.display_name, e.email, e.customer_name, e.pbx_id,
            e.caller_id, e.mobile, e.pbx_status, e.is_active, e.last_registered_at, e.created_at,
            CASE WHEN e.sip_password IS NOT NULL AND e.sip_password != '' THEN 1 ELSE 0 END as has_secret,
            COALESCE(p.name, 'Primary PBX Core') as pbx_name,
            COALESCE(p.host, 'pbx.chriskendall.media') as pbx_host,
            COALESCE(p.sip_port, 5060) as pbx_port,
-           COALESCE(p.sip_transport, 'UDP') as pbx_transport,
-           (SELECT p2.code FROM softphone_pins p2 WHERE p2.extension = e.extension AND p2.claimed = 0 LIMIT 1) as active_pin
+           COALESCE(p.sip_transport, 'UDP') as pbx_transport
     FROM extensions e
     LEFT JOIN pbx_instances p ON e.pbx_id = p.id
+    ${whereSql}
     ORDER BY CAST(e.extension AS INTEGER) ASC, e.extension ASC
-  `).all() as Array<Record<string, any>>;
+    LIMIT ? OFFSET ?
+  `).all(...params, limit, offset) as Array<Record<string, any>>;
 
-  if (customer) rows = rows.filter(r => String(r.customer_name || '').toLowerCase() === customer.toLowerCase());
-  if (pbxId) rows = rows.filter(r => String(r.pbx_id || 'default') === pbxId);
-  if (status) rows = rows.filter(r => String(r.pbx_status || '').toLowerCase() === status);
-  if (search) {
-    rows = rows.filter(r =>
-      String(r.extension).toLowerCase().includes(search) ||
-      String(r.display_name || '').toLowerCase().includes(search) ||
-      String(r.email || '').toLowerCase().includes(search) ||
-      String(r.customer_name || '').toLowerCase().includes(search)
-    );
-  }
-
-  const total = rows.length;
   return res.json({
     ok: true,
     total,
     limit,
     offset,
-    extensions: rows.slice(offset, offset + limit)
+    extensions: rows
   });
+});
+
+// Live Extension Presence Snapshot (API v2)
+router.get('/api/v2/presence', requireApiScope('read:extensions'), (req: Request, res: Response) => {
+  const onlyActive = String(req.query.active || '').toLowerCase() === 'true';
+  const presences = listAllPresences(onlyActive);
+  return res.json({ ok: true, count: presences.length, presences });
 });
 
 router.get('/api/v2/extensions/:ext', requireApiScope('read:extensions'), (req: Request, res: Response) => {

@@ -7793,3 +7793,20 @@ select.form-select-sm {
   background: rgba(239, 68, 68, 0.2) !important;
   color: #fca5a5 !important;
 }
+
+/* Live MSuite Softphone Presence Pills */
+.presence-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.presence-available { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+.presence-busy      { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+.presence-ringing   { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+.presence-away      { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+.presence-dnd       { background: #fdf2f8; color: #9d174d; border: 1px solid #fbcfe8; }

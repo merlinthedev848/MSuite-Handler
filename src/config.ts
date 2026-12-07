@@ -10,7 +10,7 @@ export const PORT = parseInt(process.env.PORT || '3000', 10);
 export const SERVER_DOMAIN = process.env.SERVER_DOMAIN || 'handler.chriskendall.media';
 const DEFAULT_APP_SECRET = 'UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE';
 export const APP_SECRET_KEY = process.env.APP_SECRET_KEY || DEFAULT_APP_SECRET;
-export const IS_DEFAULT_SECRET = !process.env.DATA_ENCRYPTION_KEY && APP_SECRET_KEY === DEFAULT_APP_SECRET;
+export const IS_DEFAULT_SECRET = APP_SECRET_KEY === DEFAULT_APP_SECRET;
 export const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
 
 // Dynamic Application Version from package.json
@@ -28,6 +28,16 @@ export const APP_VERSION = resolvedVersion;
 export const ADMIN_USER = process.env.ADMIN_USER || 'admin';
 export const ADMIN_PASS = process.env.ADMIN_PASS || 'MerlinAdmin2026!';
 export const IS_DEFAULT_ADMIN_PASS = ADMIN_PASS === 'MerlinAdmin2026!';
+
+if (process.env.NODE_ENV === 'production') {
+  const insecureDefaults: string[] = [];
+  if (IS_DEFAULT_SECRET) insecureDefaults.push('APP_SECRET_KEY');
+  if (IS_DEFAULT_ADMIN_PASS) insecureDefaults.push('ADMIN_PASS');
+  if (ALLOWED_ORIGINS.length === 0) insecureDefaults.push('ALLOWED_ORIGINS');
+  if (insecureDefaults.length > 0) {
+    console.warn(`[SECURITY WARNING] Production startup detected default/unset settings: ${insecureDefaults.join(', ')}. Configure them in .env.`);
+  }
+}
 
 // Base Data Directories (GDPR Segregation)
 // Strictly anchor to app root data directory regardless of PM2 working directory

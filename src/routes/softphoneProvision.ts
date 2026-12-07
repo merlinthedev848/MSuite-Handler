@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, SoftphonePinRow, ExtensionRow } from '../types/models';
-import { APP_SECRET_KEY } from '../config';
+import { APP_SECRET_KEY, APP_VERSION } from '../config';
 import { decryptSecret, encryptTransportEnvelope, isWebSha256Hash } from '../services/credentialCrypto';
 import { authorizeExtensionLicense, recordLicenseActivation } from '../services/licenseService';
 
@@ -284,7 +284,7 @@ router.get('/api/v1/config/sync', (req: Request, res: Response) => {
 
   return res.json({
     ok: true,
-    version: '1.4.1',
+    version: APP_VERSION,
     sip: {
       server: config.pbx_server,
       port: config.pbx_port,
@@ -292,11 +292,15 @@ router.get('/api/v1/config/sync', (req: Request, res: Response) => {
       domain: config.pbx_server
     },
     data_handler: {
-      socket_url: config.data_handler_url,
-      upload_endpoint: `${config.data_handler_url}/files/upload`
+      socket_url: baseHandlerUrl,
+      upload_endpoint: `${baseHandlerUrl}/files/upload`,
+      presence_endpoint: `${baseHandlerUrl}/api/v1/presence`,
+      telemetry_endpoint: `${baseHandlerUrl}/api/v1/telemetry`
     },
     features: {
       chat_enabled: true,
+      file_transfer_enabled: true,
+      presence_enabled: true,
       video_calls_enabled: true,
       remote_phonebook_enabled: true
     },

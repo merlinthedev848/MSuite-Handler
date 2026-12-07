@@ -4,6 +4,7 @@ import systemDb from '../database/systemDb';
 import { decryptSecret } from '../services/credentialCrypto';
 import { APP_SECRET_KEY } from '../config';
 import { broadcastDeviceLog } from '../services/telemetryStream';
+import { getPresenceMap } from '../services/presenceService';
 
 const router = Router();
 
@@ -106,6 +107,11 @@ export interface ScopedDirectoryContact {
   notes: string;
   addressBookId: number;
   addressBookName: string;
+  presence?: {
+    status: string;
+    note: string;
+    updatedAt: string;
+  } | null;
 }
 
 interface AddressBookRow {
@@ -176,6 +182,7 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
 
   const results: ScopedDirectoryContact[] = [];
   const seenNumbers = new Set<string>();
+  const presenceMap = getPresenceMap();
 
   const getBookContactsStmt = systemDb.prepare(`
     SELECT id, address_book_id, name, number, extension, mobile, email, company, department, notes
@@ -202,6 +209,7 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
         if (seenNumbers.has(numKey)) continue;
         seenNumbers.add(numKey);
 
+        const livePresence = presenceMap.get(e.extension) || null;
         results.push({
           id: `ab_${book.id}_ext_${e.extension}`,
           name: e.display_name || `Ext ${e.extension}`,
@@ -213,7 +221,8 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
           department: '',
           notes: '',
           addressBookId: book.id,
-          addressBookName: book.name
+          addressBookName: book.name,
+          presence: livePresence ? { status: livePresence.status, note: livePresence.note, updatedAt: livePresence.updatedAt } : null
         });
       }
     }

@@ -323,3 +323,17 @@ pm2 logs ckm-handler --lines 100
 sqlite3 /var/www/ckm-handler/data/system.db ".backup '/var/backups/system_$(date +%F).db'"
 sqlite3 /var/www/ckm-handler/data/vault/comms_vault.db ".backup '/var/backups/vault_$(date +%F).db'"
 ```
+
+## 11. Softphone Presence Integrations
+
+MSuite SIP can publish a user's presence over the authenticated Socket.IO connection. Connect with the user's `extension` and either valid SIP `password` credentials or the configured shared app `token`, then emit:
+
+```js
+socket.emit('presence_update', { status: 'busy', note: 'On a call' }, (result) => {
+  console.log(result); // { success: true }
+});
+```
+
+Supported states are `available`, `busy`, `away`, `dnd`, and `offline`. The server stores the latest state in `extension_presence` and broadcasts `presence_changed` to connected Socket.IO clients. When the last authenticated SIP connection for an extension disconnects, the server publishes `offline`.
+
+To notify other applications, create an outbound webhook subscription for the `presence.changed` event in the admin portal. Each signed webhook contains the extension, status, optional note, and update time in its `data` object. Subscribers can match the extension against the users they list. Presence events are sent only when the state or note changes.
