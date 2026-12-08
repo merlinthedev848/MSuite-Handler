@@ -175,7 +175,7 @@ function sendViaSmtpSocket(config: SmtpConfig, options: EmailOptions): Promise<{
           socket.write('DATA\r\n');
           break;
 
-        case 9: // Ready for data (354)
+        case 9: { // Ready for data (354)
           step = 10;
           const msg = [
             `From: ${config.from}`,
@@ -189,6 +189,7 @@ function sendViaSmtpSocket(config: SmtpConfig, options: EmailOptions): Promise<{
           ].join('\r\n');
           socket.write(msg);
           break;
+        }
 
         case 10: // Data accepted (250)
           step = 99;

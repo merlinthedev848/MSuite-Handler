@@ -334,3 +334,37 @@ test('apiV2: enforces per-user license gate on /api/v2/extensions/:ext/pin', () 
   const src = fs.readFileSync(path.resolve(__dirname, '../src/routes/apiV2.ts'), 'utf8');
   assert.equal(src.includes('authorizeExtensionLicense(cleanExt)'), true);
 });
+
+test('backupService: verifyBackupIntegrity rejects invalid/traversal filenames', () => {
+  const { verifyBackupIntegrity } = require('../dist/services/backupService');
+  const res = verifyBackupIntegrity('../../etc/passwd');
+  assert.equal(res.ok, false);
+  assert.equal(res.integrity, 'not_found');
+});
+
+test('licenseService: bulkIssueLicensesForUnlicensed issues licenses for unlicensed extensions only', () => {
+  const systemDb = require('../dist/database/systemDb').default;
+  const { bulkIssueLicensesForUnlicensed, assignUserLicense } = require('../dist/services/licenseService');
+  const ext1 = '999901';
+  const ext2 = '999902';
+  systemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?)').run(ext1, ext2);
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name) VALUES (?, ?, ?, ?)').run(ext1, ext1, 'secret1', 'Bulk One');
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name) VALUES (?, ?, ?, ?)').run(ext2, ext2, 'secret2', 'Bulk Two');
+  try {
+    assignUserLicense({ extension: ext1, plan: 'pro', maxDevices: 5 });
+    const res = bulkIssueLicensesForUnlicensed({ plan: 'standard', maxDevices: 3 });
+    assert.equal(res.extensions.includes(ext2), true);
+    assert.equal(res.extensions.includes(ext1), false);
+  } finally {
+    systemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?)').run(ext1, ext2);
+  }
+});
+
+test('server & hardwareProvision: graceful shutdown and optional provisioning IP/secret gate', () => {
+  const serverSrc = fs.readFileSync(path.resolve(__dirname, '../src/server.ts'), 'utf8');
+  assert.equal(serverSrc.includes("process.on('SIGTERM'"), true);
+  assert.equal(serverSrc.includes('stopPbxSyncDaemon()'), true);
+
+  const hwSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/hardwareProvision.ts'), 'utf8');
+  assert.equal(hwSrc.includes('checkHardwareProvisionAccess'), true);
+});

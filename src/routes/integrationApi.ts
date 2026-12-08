@@ -858,9 +858,8 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
   }
 
   // Ensure extension has an active per-user license (auto-issue if missing unless explicitly disabled)
-  let userLicense = getLicenseForExtension(cleanExt);
-  if (!userLicense && req.body?.issueLicense !== false) {
-    userLicense = assignUserLicense({ extension: cleanExt, assignedBy: 'integration-api' });
+  if (!getLicenseForExtension(cleanExt) && req.body?.issueLicense !== false) {
+    assignUserLicense({ extension: cleanExt, assignedBy: 'integration-api' });
   }
   const licenseAuth = authorizeExtensionLicense(cleanExt);
   if (!licenseAuth.authorized) {

@@ -1,4 +1,5 @@
 import fs from 'fs';
+import systemDb from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
 import { broadcastDeviceLog } from './telemetryStream';
 import { GdprRetentionPolicyRow } from '../types/models';
@@ -53,6 +54,19 @@ export function runRetentionPruning(force: boolean = false): RetentionPruningRes
     }
 
     vaultDb.prepare('DELETE FROM media_vault_files WHERE created_at < ?').run(mediaCutoff);
+
+    // 3. Prune expired operational records in system.db (sessions, claimed/expired pins, old audit/webhook logs)
+    try {
+      systemDb.prepare("DELETE FROM admin_sessions WHERE datetime(expires_at) <= datetime('now')").run();
+      const pinCutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+      systemDb.prepare("DELETE FROM softphone_pins WHERE (claimed = 1 AND created_at < ?) OR (expires_at IS NOT NULL AND datetime(expires_at) <= datetime('now'))").run(pinCutoff);
+      const auditCutoff = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString();
+      systemDb.prepare('DELETE FROM audit_activity_logs WHERE created_at < ?').run(auditCutoff);
+      const webhookCutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+      systemDb.prepare('DELETE FROM webhook_deliveries WHERE created_at < ?').run(webhookCutoff);
+    } catch (sysErr: unknown) {
+      console.warn('[Operational Pruner] Notice:', sysErr instanceof Error ? sysErr.message : String(sysErr));
+    }
 
     // Update last pruned timestamp
     vaultDb.prepare('UPDATE gdpr_retention_policy SET last_pruned_at = CURRENT_TIMESTAMP WHERE id = 1').run();

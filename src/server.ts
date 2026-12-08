@@ -5,9 +5,11 @@ import express from 'express';
 import cors from 'cors';
 import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS } from './config';
 import { initializeSocketService } from './services/socketService';
-import { startRetentionScheduler } from './services/retentionService';
-import { licenseGateMiddleware, startLicenseGuardDaemon } from './services/licenseGuard';
-import { startBackupScheduler } from './services/backupService';
+import { startRetentionScheduler, stopRetentionScheduler } from './services/retentionService';
+import { licenseGateMiddleware, startLicenseGuardDaemon, stopLicenseGuardDaemon } from './services/licenseGuard';
+import { startBackupScheduler, stopBackupScheduler } from './services/backupService';
+import systemDb from './database/systemDb';
+import vaultDb from './database/vaultDb';
 
 import softphoneProvisionRouter from './routes/softphoneProvision';
 import hardwareProvisionRouter from './routes/hardwareProvision';
@@ -24,7 +26,7 @@ import cwmpRouter from './routes/cwmpRoute';
 import selfServicePinRouter from './routes/selfServicePin';
 import licenseRouter from './routes/licenseRoute';
 import { reconcileFirmwareStorage } from './services/firmwareService';
-import { startPbxSyncDaemon } from './services/pbxSyncService';
+import { startPbxSyncDaemon, stopPbxSyncDaemon } from './services/pbxSyncService';
 
 const app = express();
 const server = http.createServer(app);
@@ -146,7 +148,7 @@ app.use((err: Error & { status?: number }, req: express.Request, res: express.Re
 });
 
 // 6. Initialize Real-Time Socket.IO Server
-initializeSocketService(server);
+const io = initializeSocketService(server);
 
 // 7. Start Automated GDPR Retention Scheduler, Daily WAL Backups & 24h License Guard Daemon
 startRetentionScheduler();
@@ -180,3 +182,34 @@ server.listen(PORT, () => {
   console.log(`  - GDPR Isolated Storage & Automated Retention Pruner`);
   console.log(`==============================================================================`);
 });
+
+// 9. Graceful Shutdown (SIGTERM / SIGINT)
+let shuttingDown = false;
+function gracefulShutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[CKM Handler] Received ${signal}. Closing background daemons, sockets, and SQLite databases...`);
+
+  stopRetentionScheduler();
+  stopBackupScheduler();
+  stopLicenseGuardDaemon();
+  stopPbxSyncDaemon();
+
+  const forceExitTimer = setTimeout(() => {
+    console.warn('[CKM Handler] Graceful shutdown timed out after 8s; forcing exit.');
+    process.exit(1);
+  }, 8000);
+  forceExitTimer.unref();
+
+  try { io.close(); } catch {}
+  server.close(() => {
+    try { systemDb.close(); } catch {}
+    try { vaultDb.close(); } catch {}
+    clearTimeout(forceExitTimer);
+    console.log('[CKM Handler] Shutdown complete.');
+    process.exit(0);
+  });
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));

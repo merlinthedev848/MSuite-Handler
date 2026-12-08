@@ -6,6 +6,7 @@ import systemDb from '../database/systemDb';
 import { VaultStore } from '../database/vaultDb';
 import { broadcastDeviceLog } from './telemetryStream';
 import { decryptSecret } from './credentialCrypto';
+import { dispatchWebhookEvent } from './webhookService';
 import {
   getPresence,
   setPresence,
@@ -401,6 +402,17 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
         const peerExt = getDirectConversationPeer(cleanConv, effectiveSenderId);
         if (peerExt) {
           io.to(room).to(`ext_${peerExt}`).to(`ext_${effectiveSenderId}`).emit('receive_message', broadcastPayload);
+          const peerOnline = Array.from(connectedSoftphones.values()).some((c) => c.extension === peerExt);
+          if (!peerOnline) {
+            dispatchWebhookEvent('chat.offline_message', {
+              conversation_id: cleanConv,
+              sender_id: effectiveSenderId,
+              recipient_extension: peerExt,
+              message_id: newRow.id,
+              message_type: newRow.message_type,
+              timestamp: newRow.timestamp
+            }).catch(() => {});
+          }
         } else {
           io.to(room).emit('receive_message', broadcastPayload);
         }

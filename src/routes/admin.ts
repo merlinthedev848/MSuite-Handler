@@ -9,7 +9,7 @@ import dgram from 'dgram';
 import multer from 'multer';
 import systemDb, { hashPassword, verifyPassword, logActivity } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
-import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT, APP_VERSION, IS_DEFAULT_SECRET } from '../config';
+import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT, APP_VERSION, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS } from '../config';
 import { generateRouterConfig, RouterConfigParams } from '../templates/routerTemplates';
 import { HANDSET_CATALOG, ROUTER_CATALOG, generateDefaultHandsetConfig } from '../templates/catalog';
 import { siteDefaultsForPbx, substituteTemplateVariables } from './hardwareProvision';
@@ -21,14 +21,16 @@ import { licenseState } from '../services/licenseGuard';
 import {
   assignUserLicense,
   authorizeExtensionLicense,
+  bulkIssueLicensesForUnlicensed,
   getLicenseForExtension,
-  normalizeLicenseStatus
+  normalizeLicenseStatus,
+  syncLicensesFromAccountsServer
 } from '../services/licenseService';
 import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, updatePbxSyncSchedule, generateStrongSipSecret, pushExtensionSecretToYeastar, bulkProvisionMissingYeastarSecrets } from '../services/pbxSyncService';
 import { encryptSecret, decryptSecret, isWebSha256Hash } from '../services/credentialCrypto';
 import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, RouterRow, DiscoveredDeviceRow, GdprRetentionPolicyRow, PhysicalHandsetRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { getSocketStats, getActiveSoftphones } from '../services/socketService';
-import { runDatabaseBackup, listBackups, resolveBackupPath } from '../services/backupService';
+import { runDatabaseBackup, listBackups, resolveBackupPath, verifyBackupIntegrity } from '../services/backupService';
 import { createScopedApiKey, listScopedApiKeys, revokeScopedApiKey, VALID_API_SCOPES } from '../services/apiKeyService';
 import { createWebhook, listWebhooks, deleteWebhook, listWebhookDeliveries, dispatchWebhookEvent } from '../services/webhookService';
 import { registerSseClient, getRecentDeviceLogs, getFilteredDeviceLogs, clearDeviceLogs, broadcastDeviceLog } from '../services/telemetryStream';
@@ -1067,6 +1069,8 @@ router.get('/api/admin/overview', adminAuth, (req: Request, res: Response) => {
 
   return res.json({
     ok: true,
+    isDefaultSecret: IS_DEFAULT_SECRET,
+    isDefaultAdminPass: IS_DEFAULT_ADMIN_PASS,
     stats: {
       extensions: extCount,
       licensedExtensions: licensedExtCount,
@@ -3298,6 +3302,12 @@ router.get('/api/admin/backups/:filename/download', adminAuth, requirePermission
   return res.download(resolved, path.basename(resolved));
 });
 
+router.post('/api/admin/backups/:filename/verify', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
+  const filename = String(req.params.filename || '');
+  const result = verifyBackupIntegrity(filename);
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
 // 5. Offline Extension Alerting Configuration
 router.get('/api/admin/alerts/config', adminAuth, (req: Request, res: Response) => {
   const cfg = systemDb.prepare('SELECT alert_offline_enabled, alert_webhook_url, alert_email FROM server_config WHERE id = 1').get() as Record<string, any> | undefined;
@@ -3323,10 +3333,42 @@ router.post('/api/admin/alerts/config', adminAuth, requirePermission('manage_pbx
 
 // 6. Live Connected Softphone Fleet Telemetry
 router.get('/api/admin/softphones/active', adminAuth, (req: Request, res: Response) => {
-  return res.json({ ok: true, clients: getActiveSoftphones(), stats: getSocketStats(), version: APP_VERSION, isDefaultSecret: IS_DEFAULT_SECRET });
+  return res.json({
+    ok: true,
+    clients: getActiveSoftphones(),
+    stats: getSocketStats(),
+    version: APP_VERSION,
+    isDefaultSecret: IS_DEFAULT_SECRET,
+    isDefaultAdminPass: IS_DEFAULT_ADMIN_PASS
+  });
 });
 
 // 7. Per-User License Management (authorizes both license & provisioning)
+router.post('/api/admin/licenses/bulk-issue', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
+  const adminUser = (req as AdminRequest).adminUser;
+  const plan = String(req.body?.plan || 'standard').trim() || 'standard';
+  const maxDevices = Math.max(1, Math.min(100, Number(req.body?.maxDevices) || 3));
+  const result = bulkIssueLicensesForUnlicensed({
+    plan,
+    maxDevices,
+    assignedBy: adminUser?.username || 'admin'
+  });
+  logActivity('USER_LICENSE_BULK_ISSUED', `Bulk-issued ${result.issued} user license(s) (${plan})`, req.ip);
+  return res.json({ ok: true, ...result, message: `Issued ${result.issued} active license(s) to unlicensed extensions.` });
+});
+
+router.post('/api/admin/licenses/sync-accounts', adminAuth, requirePermission('manage_extensions'), async (req: Request, res: Response) => {
+  try {
+    const result = await syncLicensesFromAccountsServer(
+      req.body?.url ? String(req.body.url) : undefined,
+      req.body?.apiKey ? String(req.body.apiKey) : undefined
+    );
+    logActivity('USER_LICENSE_ACCOUNTS_SYNC', result.message, req.ip);
+    return res.status(result.ok ? 200 : 400).json(result);
+  } catch (err: unknown) {
+    return res.status(502).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
 router.get('/api/admin/licenses', adminAuth, (req: Request, res: Response) => {
   const licenses = systemDb.prepare(`
     SELECT ul.*, e.display_name, e.email, e.is_active as extension_active

@@ -995,6 +995,18 @@
 
     const s = data.stats;
 
+    const secBanner = document.getElementById('securityWarningBanner');
+    const secText = document.getElementById('securityWarningText');
+    if (secBanner && secText && (data.isDefaultSecret || data.isDefaultAdminPass)) {
+      const issues = [];
+      if (data.isDefaultSecret) issues.push('default APP_SECRET_KEY / DATA_ENCRYPTION_KEY');
+      if (data.isDefaultAdminPass) issues.push('default ADMIN_PASS');
+      secText.textContent = `Security warning: Running with ${issues.join(' and ')}. Set unique values in .env before production use.`;
+      secBanner.classList.remove('hidden');
+    } else if (secBanner) {
+      secBanner.classList.add('hidden');
+    }
+
     if (document.getElementById('statExt')) document.getElementById('statExt').textContent = s.extensions ?? 0;
 
     if (document.getElementById('statHandsets')) document.getElementById('statHandsets').textContent = s.handsets ?? 0;
@@ -1852,10 +1864,23 @@
         <td><span class="badge ${b.dbType === 'system' ? 'badge-primary' : 'badge-secondary'}">${b.dbType === 'system' ? 'Operational (system.db)' : 'GDPR Vault (comms_vault.db)'}</span></td>
         <td>${(b.sizeBytes / 1024).toFixed(1)} KB</td>
         <td>${escapeHtml(new Date(b.createdAt).toLocaleString())}</td>
-        <td style="text-align: right;"><button type="button" class="btn btn-sm btn-secondary" onclick="window.downloadDbBackup('${jsAttr(b.filename)}')">Download</button></td>
+        <td style="text-align: right; white-space: nowrap;">
+          <button type="button" class="btn btn-sm btn-secondary" onclick="window.verifyDbBackup('${jsAttr(b.filename)}')">Verify</button>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="window.downloadDbBackup('${jsAttr(b.filename)}')">Download</button>
+        </td>
       </tr>
     `).join('');
   }
+
+  window.verifyDbBackup = async function(filename) {
+    window.showToast(`Verifying SQLite integrity for ${filename}...`, 'info');
+    const res = await fetchJson(`/api/admin/backups/${encodeURIComponent(filename)}/verify`, { method: 'POST' });
+    if (res && res.ok) {
+      window.showToast(`${filename}: integrity_check = ${res.integrity} (${(res.sizeBytes / 1024).toFixed(1)} KB)`, 'success');
+    } else {
+      window.showToast(`${filename} verification failed: ${res?.error || res?.integrity || 'error'}`, 'error');
+    }
+  };
 
   window.downloadDbBackup = async function(filename) {
     try {
@@ -1894,6 +1919,26 @@
       }
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Run Backup Now'; }
+    }
+  });
+
+  document.getElementById('btnBulkIssueLicenses')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btnBulkIssueLicenses');
+    if (btn) { btn.disabled = true; }
+    try {
+      const res = await fetchJson('/api/admin/licenses/bulk-issue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: 'standard', maxDevices: 3 })
+      });
+      if (res && res.ok) {
+        window.showToast(res.message || `Issued ${res.issued} license(s).`, 'success');
+        await loadExtensions();
+      } else {
+        window.showToast(res?.error || 'Failed to bulk-issue licenses.', 'error');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; }
     }
   });
 

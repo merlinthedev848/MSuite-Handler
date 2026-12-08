@@ -1,6 +1,9 @@
 import crypto from 'crypto';
+import http from 'http';
+import https from 'https';
 import systemDb from '../database/systemDb';
 import { UserLicenseRow, UserLicenseStatus } from '../types/models';
+import { assertSafeDownloadUrl, resolvePublicDownloadHost } from './urlSafety';
 
 export interface LicenseAuthorizationResult {
   authorized: boolean;
@@ -197,4 +200,108 @@ export function verifyUserLicenseKey(licenseKey: string): LicenseAuthorizationRe
 
   systemDb.prepare('UPDATE user_licenses SET last_verified_at = CURRENT_TIMESTAMP WHERE id = ?').run(lic.id);
   return { authorized: true, code: 'OK', message: 'License verified successfully.', license: lic };
+}
+
+/**
+ * Issues active per-user licenses for all extensions that currently have no license row.
+ */
+export function bulkIssueLicensesForUnlicensed(params?: {
+  plan?: string;
+  maxDevices?: number;
+  assignedBy?: string;
+}): { issued: number; extensions: string[] } {
+  const rows = systemDb.prepare(`
+    SELECT e.extension
+    FROM extensions e
+    WHERE NOT EXISTS (SELECT 1 FROM user_licenses ul WHERE ul.extension = e.extension)
+    ORDER BY e.extension ASC
+  `).all() as Array<{ extension: string }>;
+
+  const issuedExts: string[] = [];
+  for (const r of rows) {
+    assignUserLicense({
+      extension: r.extension,
+      plan: params?.plan || 'standard',
+      maxDevices: params?.maxDevices || 3,
+      status: 'active',
+      assignedBy: params?.assignedBy || 'bulk-issue'
+    });
+    issuedExts.push(r.extension);
+  }
+  return { issued: issuedExts.length, extensions: issuedExts };
+}
+
+/**
+ * Pulls per-user license records from a configured Accounts/Billing endpoint
+ * (ACCOUNTS_LICENSE_SYNC_URL + ACCOUNTS_API_KEY) and syncs them into user_licenses.
+ */
+export async function syncLicensesFromAccountsServer(
+  customUrl?: string,
+  customApiKey?: string
+): Promise<{ ok: boolean; synced: number; skipped: number; message: string }> {
+  const syncUrl = String(customUrl || process.env.ACCOUNTS_LICENSE_SYNC_URL || '').trim();
+  const apiKey = String(customApiKey || process.env.ACCOUNTS_API_KEY || '').trim();
+  if (!syncUrl) {
+    return { ok: false, synced: 0, skipped: 0, message: 'ACCOUNTS_LICENSE_SYNC_URL is not configured.' };
+  }
+
+  const parsed = assertSafeDownloadUrl(syncUrl);
+  const resolved = await resolvePublicDownloadHost(parsed.hostname);
+  const pinned = resolved[0];
+  const lib = parsed.protocol === 'https:' ? https : http;
+
+  const rawJson = await new Promise<string>((resolve, reject) => {
+    const req = lib.request({
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+      path: parsed.pathname + parsed.search,
+      method: 'GET',
+      timeout: 10000,
+      lookup: (_h, _o, cb) => cb(null, pinned.address, pinned.family),
+      headers: {
+        'Accept': 'application/json',
+        ...(apiKey ? { 'Authorization': `Bearer ${apiKey}`, 'X-API-Key': apiKey } : {})
+      }
+    }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => {
+        if ((res.statusCode || 500) >= 400) {
+          return reject(new Error(`Accounts server returned HTTP ${res.statusCode}`));
+        }
+        resolve(body);
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(); reject(new Error('Accounts server request timed out.')); });
+    req.end();
+  });
+
+  const payload = JSON.parse(rawJson) as { licenses?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+  const items = Array.isArray(payload) ? payload : (Array.isArray(payload?.licenses) ? payload.licenses : []);
+
+  let synced = 0;
+  let skipped = 0;
+  const extExistsStmt = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?');
+  for (const item of items) {
+    const ext = String(item.extension || '').trim();
+    const key = String(item.license_key || item.licenseKey || '').trim();
+    if (!ext || !extExistsStmt.get(ext)) {
+      skipped++;
+      continue;
+    }
+    assignUserLicense({
+      extension: ext,
+      licenseKey: key || undefined,
+      status: normalizeLicenseStatus(item.status || 'active'),
+      plan: String(item.plan || 'standard'),
+      maxDevices: Number(item.max_devices || item.maxDevices || 3),
+      expiresAt: item.expires_at ? String(item.expires_at) : (item.expiresAt ? String(item.expiresAt) : null),
+      assignedBy: 'accounts-sync',
+      notes: String(item.notes || 'Synced from Accounts server')
+    });
+    synced++;
+  }
+
+  return { ok: true, synced, skipped, message: `Synced ${synced} license(s) from Accounts server (${skipped} skipped).` };
 }
