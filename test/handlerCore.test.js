@@ -387,6 +387,54 @@ test('licenseService: PIN generation and authorization have no device-count cap'
   }
 });
 
+test('end-to-end: generate and claim multiple PINs sequentially via HTTP /api/v1/provision', async () => {
+  const express = require('express');
+  const http = require('http');
+  const systemDb = require('../dist/database/systemDb').default;
+  const { encryptSecret, decryptTransportEnvelope } = require('../dist/services/credentialCrypto');
+  const { assignUserLicense } = require('../dist/services/licenseService');
+  const { replacePinForExtension } = require('../dist/services/pinService');
+  const { APP_SECRET_KEY } = require('../dist/config');
+  const softphoneProvisionRouter = require('../dist/routes/softphoneProvision').default;
+
+  const ext = '999904';
+  const sipSecret = 'SuperSipSecret99!';
+  systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active) VALUES (?, ?, ?, ?, 1)')
+    .run(ext, ext, encryptSecret(sipSecret), 'E2E User');
+  assignUserLicense({ extension: ext, plan: 'standard', maxDevices: 0 });
+
+  const app = express();
+  app.use(express.json());
+  app.use(softphoneProvisionRouter);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const expiresAt = new Date(Date.now() + 3600 * 1000).toISOString();
+      const pin = replacePinForExtension(ext, expiresAt);
+      const res = await fetch(`${baseUrl}/api/v1/provision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: pin })
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.license.active, true);
+      const dec = decryptTransportEnvelope(body.encrypted_sip, `${APP_SECRET_KEY}:${pin}`);
+      assert.equal(dec.extension, ext);
+      assert.equal(dec.password, sipSecret);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  }
+});
+
 test('pinCrypto & pinService: PINs are hashed at rest, encrypted for display, and expire correctly', () => {
   const {
     hashPinCode,

@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import fs from 'fs';
 import crypto from 'crypto';
 import vaultDb from '../database/vaultDb';
-import { MediaVaultFileRow, GdprRetentionPolicyRow } from '../types/models';
+import { MediaVaultFileRow, GdprRetentionPolicyRow, AdminRequest } from '../types/models';
 import { decryptVaultText } from '../database/cryptoVault';
 import { adminAuth, requirePermission } from './admin';
 import { runRetentionPruning } from '../services/retentionService';
@@ -13,7 +13,7 @@ const router = Router();
 // 1. Right to Erasure / Right to be Forgotten (GDPR Article 17)
 router.delete('/api/v1/gdpr/user/:extension', adminAuth, requirePermission('manage_gdpr'), (req: Request, res: Response) => {
   const extension = String(req.params.extension).trim();
-  const executedBy = String(req.headers['x-admin-user'] || 'system-admin');
+  const executedBy = (req as AdminRequest).adminUser?.username || 'system-admin';
 
   if (!extension) {
     return res.status(400).json({ ok: false, error: 'Extension parameter is required.' });

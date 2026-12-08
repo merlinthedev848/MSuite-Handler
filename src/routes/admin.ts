@@ -1507,7 +1507,7 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
     userLicense = assignUserLicense({
       extension: cleanExt,
       plan: req.body?.licensePlan ? String(req.body.licensePlan) : 'standard',
-      maxDevices: req.body?.licenseMaxDevices ? Number(req.body.licenseMaxDevices) : 3,
+      maxDevices: req.body?.licenseMaxDevices !== undefined ? Number(req.body.licenseMaxDevices) : 0,
       expiresAt: req.body?.licenseExpiresAt ? String(req.body.licenseExpiresAt) : null,
       assignedBy: adminUser?.username || 'admin'
     });
@@ -3236,6 +3236,14 @@ router.post('/api/admin/extensions/import-csv', adminAuth, requirePermission('ma
         updated++;
       } else {
         insExtStmt.run(ext, ext, encPass, name || `Extension ${ext}`, email, customer);
+        if (req.body?.issueLicense !== false && !getLicenseForExtension(ext)) {
+          assignUserLicense({
+            extension: ext,
+            plan: 'standard',
+            maxDevices: 0,
+            assignedBy: (req as AdminRequest).adminUser?.username || 'csv-import'
+          });
+        }
         created++;
       }
     }

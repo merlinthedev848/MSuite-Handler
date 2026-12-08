@@ -2153,6 +2153,9 @@
     } else {
 
       window.showToast(res?.error || 'Failed to generate PIN', 'error');
+      if (res?.code === 'LICENSE_REQUIRED') {
+        window.manageExtensionLicense(ext);
+      }
 
     }
 
@@ -2286,11 +2289,10 @@
 
     const issueLicense = document.getElementById('addExtIssueLicense')?.checked !== false;
     const licensePlan = document.getElementById('addExtLicensePlan')?.value || 'standard';
-    const maxMap = { standard: 3, pro: 5, enterprise: 10 };
     const res = await fetchJson('/api/admin/extensions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ extension: ext, displayName: name, username: user, password: pass, email: email, pbx_id: pbxId, issueLicense, licensePlan, licenseMaxDevices: maxMap[licensePlan] || 3 })
+      body: JSON.stringify({ extension: ext, displayName: name, username: user, password: pass, email: email, pbx_id: pbxId, issueLicense, licensePlan, licenseMaxDevices: 0 })
     });
 
 
