@@ -1,4 +1,4 @@
-import { ServerConfigRow, ExtensionRow, SoftphonePinRow, PbxInstanceRow } from '../types/models';
+import { ServerConfigRow, ExtensionRow, PbxInstanceRow } from '../types/models';
 import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
@@ -8,6 +8,16 @@ import { broadcastDeviceLog } from '../services/telemetryStream';
 import { sendEmail, SmtpConfig } from '../services/emailService';
 import { encryptSecret, decryptSecret } from '../services/credentialCrypto';
 import { assignUserLicense, authorizeExtensionLicense, getLicenseForExtension } from '../services/licenseService';
+import {
+  activePinExpirySql,
+  activePinSql,
+  getActivePinForExtension,
+  replacePinForExtension,
+  revokePinByPlainCode,
+  revokeUnclaimedPins
+} from '../services/pinService';
+import { decryptPinCode, pinLogReference } from '../services/pinCrypto';
+import { resolvePublicBaseUrl, resolvePublicHostname } from '../services/publicUrl';
 
 function escapeHtml(value: string): string {
   return String(value || '').replace(/[&<>"']/g, (ch) => {
@@ -114,7 +124,7 @@ async function dispatchPinResetEmail(
       secure: serverCfg.smtp_secure === 1,
       user: serverCfg.smtp_user || '',
       pass: decryptSecret(serverCfg.smtp_pass || ''),
-      from: serverCfg.smtp_from || `no-reply@${serverCfg.pbx_server || 'merlinsip.com'}`
+      from: serverCfg.smtp_from || `${serverCfg.brand_name || 'MerlinSIP'} Telephony <no-reply@${resolvePublicHostname(serverCfg.data_handler_url)}>`
     };
 
     const brandName = serverCfg.brand_name || 'MerlinSIP';
@@ -291,23 +301,15 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
     });
   }
 
-  const hours = parseInt(String(expiryHours || 72), 10);
-  const pin = crypto.randomInt(10000000, 100000000).toString();
+  const hours = Math.min(Math.max(1, parseInt(String(expiryHours || 72), 10) || 72), 8760);
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
-
-  // Invalidate any existing unclaimed PINs for this extension
-  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
-
-  // Insert fresh 8-digit PIN
-  systemDb.prepare(`
-    INSERT INTO softphone_pins (code, extension, expires_at)
-    VALUES (?, ?, ?)
-  `).run(pin, cleanExt, expiresAt);
+  const pin = replacePinForExtension(cleanExt, expiresAt);
+  const pinRef = pinLogReference(pin);
 
   // Resolve PBX Core for this extension
   const pbxInfo = resolvePbxForExtension(extRecord.pbx_id);
 
-  const baseHandlerUrl = (serverCfg.data_handler_url || `https://${req.get('host') || 'localhost'}`).trim().replace(/\/$/, '');
+  const baseHandlerUrl = resolvePublicBaseUrl(serverCfg.data_handler_url);
   const deepLink = `merlinsip://provision?code=${pin}&handler=${encodeURIComponent(baseHandlerUrl)}`;
 
   // Optional: Dispatch email to customer
@@ -326,10 +328,10 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
   }
 
   logActivity('BILLING_PIN_RESET', `Provisioning PIN reset for Ext ${cleanExt} (${extRecord.display_name}) via Billing API`, req.ip);
-  broadcastDeviceLog('BILLING', 'SUCCESS', `[Billing API] Reset provisioning PIN for Ext ${cleanExt} [${pin}] (Expires in ${hours}h)`, {
+  broadcastDeviceLog('BILLING', 'SUCCESS', `[Billing API] Reset provisioning PIN for Ext ${cleanExt} (ref ${pinRef}, expires in ${hours}h)`, {
     deviceIdentifier: `Ext ${cleanExt}`,
     ipAddress: req.ip,
-    metadata: { extension: cleanExt, code: pin, emailDispatched, pbx: pbxInfo.name }
+    metadata: { extension: cleanExt, pinRef, emailDispatched, pbx: pbxInfo.name }
   });
 
   const welcomeCard = `========================================\n${serverCfg.brand_name || 'MerlinSIP'} Softphone Provisioning Card\n========================================\nUser / Display Name: ${extRecord.display_name}\nExtension Number:    ${cleanExt}\n8-Digit Setup PIN:   ${pin}\nAuto-Setup Link:     ${deepLink}\nPBX Server:          ${pbxInfo.server}:${pbxInfo.port} (${pbxInfo.transport})\nHandler Gateway:     ${baseHandlerUrl}\nCode Expiration:     ${expiresAt}\n\nInstructions:\n1. Download or open MerlinSIP Softphone.\n2. In the setup prompt, enter the 8-Digit PIN [${pin}] or click the Auto-Setup link above.\n3. Your softphone will configure its SIP credentials and connect automatically!`;
@@ -367,12 +369,12 @@ router.post('/api/v1/billing/customer/pins', apiKeyAuth, async (req: Request, re
 
   const cleanEmail = String(email).trim().toLowerCase();
   const serverCfg = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
-  const baseHandlerUrl = (serverCfg.data_handler_url || `https://${req.get('host') || 'localhost'}`).trim().replace(/\/$/, '');
+  const baseHandlerUrl = resolvePublicBaseUrl(serverCfg.data_handler_url);
 
   const extensions = systemDb.prepare(`
     SELECT e.extension, e.display_name, e.sip_username, e.email, e.is_active, e.pbx_id,
-           (SELECT p.code FROM softphone_pins p WHERE p.extension = e.extension AND p.claimed = 0 AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP) LIMIT 1) as active_pin,
-           (SELECT p.expires_at FROM softphone_pins p WHERE p.extension = e.extension AND p.claimed = 0 AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP) LIMIT 1) as pin_expires_at
+           ${activePinSql('p')} as active_pin,
+           ${activePinExpirySql('p')} as pin_expires_at
     FROM extensions e
     WHERE LOWER(TRIM(e.email)) = ?
     ORDER BY e.extension ASC
@@ -383,7 +385,7 @@ router.post('/api/v1/billing/customer/pins', apiKeyAuth, async (req: Request, re
   }
 
   const shouldReset = action === 'reset';
-  const hours = parseInt(String(expiryHours || 72), 10);
+  const hours = Math.min(Math.max(1, parseInt(String(expiryHours || 72), 10) || 72), 8760);
   const results = [];
 
   for (const ext of extensions) {
@@ -400,18 +402,12 @@ router.post('/api/v1/billing/customer/pins', apiKeyAuth, async (req: Request, re
       continue;
     }
 
-    let pin = ext.active_pin;
+    let pin = decryptPinCode(ext.active_pin);
     let expiresAt = ext.pin_expires_at;
 
     if (shouldReset || !pin) {
-      pin = crypto.randomInt(10000000, 100000000).toString();
       expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
-
-      systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(ext.extension);
-      systemDb.prepare(`
-        INSERT INTO softphone_pins (code, extension, expires_at)
-        VALUES (?, ?, ?)
-      `).run(pin, ext.extension, expiresAt);
+      pin = replacePinForExtension(ext.extension, expiresAt);
     }
 
     const pbxInfo = resolvePbxForExtension(ext.pbx_id);
@@ -455,15 +451,13 @@ router.post('/api/v1/billing/revoke-pin', apiKeyAuth, (req: Request, res: Respon
 
   let deletedCount = 0;
   if (extension) {
-    const resRun = systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(String(extension).trim());
-    deletedCount += resRun.changes;
+    deletedCount += revokeUnclaimedPins(String(extension).trim());
   }
   if (code) {
-    const resRun = systemDb.prepare('DELETE FROM softphone_pins WHERE code = ? AND claimed = 0').run(String(code).trim());
-    deletedCount += resRun.changes;
+    deletedCount += revokePinByPlainCode(String(code));
   }
 
-  logActivity('BILLING_PIN_REVOKED', `Revoked ${deletedCount} PIN(s) via Billing API for ext=${extension || 'any'}, code=${code || 'any'}`, req.ip);
+  logActivity('BILLING_PIN_REVOKED', `Revoked ${deletedCount} PIN(s) via Billing API for ext=${extension ? String(extension).trim() : 'any'}, code=${code ? 'supplied' : 'none'}`, req.ip);
   return res.json({
     ok: true,
     message: `Revoked ${deletedCount} active unclaimed provisioning PIN(s).`,
@@ -480,8 +474,8 @@ router.get('/api/v1/billing/extension/:ext', apiKeyAuth, (req: Request, res: Res
   const ext = systemDb.prepare(`
     SELECT e.extension, e.sip_username, e.display_name, e.email, e.is_active, e.pbx_id,
            e.last_registered_at, e.last_ip, e.user_agent, e.created_at,
-           (SELECT p.code FROM softphone_pins p WHERE p.extension = e.extension AND p.claimed = 0 AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP) LIMIT 1) as active_pin,
-           (SELECT p.expires_at FROM softphone_pins p WHERE p.extension = e.extension AND p.claimed = 0 AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP) LIMIT 1) as pin_expires_at,
+           ${activePinSql('p')} as active_pin,
+           ${activePinExpirySql('p')} as pin_expires_at,
            (SELECT COUNT(*) FROM physical_handsets h WHERE h.extension = e.extension) as bound_handsets
     FROM extensions e
     WHERE e.extension = ?
@@ -491,9 +485,10 @@ router.get('/api/v1/billing/extension/:ext', apiKeyAuth, (req: Request, res: Res
     return res.status(404).json({ ok: false, error: `Extension ${cleanExt} not found.` });
   }
 
+  const activePin = decryptPinCode(ext.active_pin);
   const pbxInfo = resolvePbxForExtension(ext.pbx_id);
   const serverCfg = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
-  const baseHandlerUrl = (serverCfg.data_handler_url || `https://${req.get('host') || 'localhost'}`).trim().replace(/\/$/, '');
+  const baseHandlerUrl = resolvePublicBaseUrl(serverCfg.data_handler_url);
 
   return res.json({
     ok: true,
@@ -506,9 +501,9 @@ router.get('/api/v1/billing/extension/:ext', apiKeyAuth, (req: Request, res: Res
     lastRegisteredAt: ext.last_registered_at,
     lastIp: ext.last_ip,
     userAgent: ext.user_agent,
-    activePin: ext.active_pin || null,
+    activePin: activePin || null,
     pinExpiresAt: ext.pin_expires_at || null,
-    deepLink: ext.active_pin ? `merlinsip://provision?code=${ext.active_pin}&handler=${encodeURIComponent(baseHandlerUrl)}` : null,
+    deepLink: activePin ? `merlinsip://provision?code=${activePin}&handler=${encodeURIComponent(baseHandlerUrl)}` : null,
     pbx: pbxInfo
   });
 });
@@ -535,7 +530,7 @@ router.post('/api/v1/billing/extension/:ext/status', apiKeyAuth, (req: Request, 
 
   if (!shouldBeActive) {
     // Invalidate any unclaimed PINs and suspend active user license when billing suspends extension
-    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
+    revokeUnclaimedPins(cleanExt);
     systemDb.prepare("UPDATE user_licenses SET status = 'suspended', updated_at = CURRENT_TIMESTAMP WHERE extension = ? AND status = 'active'").run(cleanExt);
   } else {
     systemDb.prepare("UPDATE user_licenses SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE extension = ? AND status = 'suspended'").run(cleanExt);
@@ -569,7 +564,7 @@ router.get('/api/v1/billing/extensions', apiKeyAuth, (req: Request, res: Respons
   let query = `
     SELECT e.extension, e.display_name, e.sip_username, e.email, e.is_active, e.pbx_id,
            e.last_registered_at,
-           (SELECT p.code FROM softphone_pins p WHERE p.extension = e.extension AND p.claimed = 0 AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP) LIMIT 1) as active_pin,
+           ${activePinSql('p')} as active_pin,
            (SELECT COUNT(*) FROM physical_handsets h WHERE h.extension = e.extension) as bound_handsets
     FROM extensions e
     WHERE 1=1
@@ -598,11 +593,16 @@ router.get('/api/v1/billing/extensions', apiKeyAuth, (req: Request, res: Respons
   return res.json({
     ok: true,
     count: rows.length,
-    extensions: rows.map(r => ({
-      ...r,
-      isActive: r.is_active === 1,
-      pbx: resolvePbxForExtension(r.pbx_id)
-    }))
+    extensions: rows.map(r => {
+      const activePin = decryptPinCode(r.active_pin);
+      return {
+        ...r,
+        activePin: activePin || null,
+        active_pin: undefined,
+        isActive: r.is_active === 1,
+        pbx: resolvePbxForExtension(r.pbx_id)
+      };
+    })
   });
 });
 
@@ -612,7 +612,7 @@ router.get('/api/v1/billing/extensions', apiKeyAuth, (req: Request, res: Respons
 // ==============================================================================
 router.get('/api/v1/billing/docs', (req: Request, res: Response) => {
   const serverCfg = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
-  const baseHandlerUrl = (serverCfg.data_handler_url || `https://${req.get('host') || 'localhost'}`).trim().replace(/\/$/, '');
+  const baseHandlerUrl = resolvePublicBaseUrl(serverCfg.data_handler_url);
 
   return res.json({
     service: 'MerlinSIP / CKM Billing System Integration API',
@@ -680,7 +680,7 @@ router.get('/api/v1/billing/docs', (req: Request, res: Response) => {
 // ==============================================================================
 router.get('/api/v1/billing/whmcs-sample', (req: Request, res: Response) => {
   const serverCfg = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
-  const baseHandlerUrl = (serverCfg.data_handler_url || `https://${req.get('host') || 'localhost'}`).trim().replace(/\/$/, '');
+  const baseHandlerUrl = resolvePublicBaseUrl(serverCfg.data_handler_url);
 
   const phpModule = `<?php
 /**
@@ -870,24 +870,19 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
     });
   }
 
-  const pin = crypto.randomInt(10000000, 100000000).toString();
-  const hours = parseInt(expiryHours || '72', 10);
+  const hours = Math.min(Math.max(1, parseInt(expiryHours || '72', 10) || 72), 8760);
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+  const pin = replacePinForExtension(cleanExt, expiresAt);
+  const pinRef = pinLogReference(pin);
 
-  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
-  systemDb.prepare(`
-    INSERT INTO softphone_pins (code, extension, expires_at)
-    VALUES (?, ?, ?)
-  `).run(pin, cleanExt, expiresAt);
-
-  const baseHandlerUrl = (serverCfg.data_handler_url || `https://${req.get('host') || 'localhost'}`).trim().replace(/\/$/, '');
+  const baseHandlerUrl = resolvePublicBaseUrl(serverCfg.data_handler_url);
   const deepLink = `merlinsip://provision?code=${pin}&handler=${encodeURIComponent(baseHandlerUrl)}`;
   const welcomeCard = `========================================\nMerlinSIP Softphone Configuration Card\n========================================\nUser / Display Name: ${extRecord.display_name}\nExtension Number:    ${cleanExt}\n8-Digit Setup PIN:   ${pin}\nAuto-Setup Link:     ${deepLink}\nHandler Gateway:     ${baseHandlerUrl}\nCode Expiration:     ${expiresAt}\n\nInstructions:\n1. Download or open MerlinSIP Softphone.\n2. In the setup prompt, enter the 8-Digit PIN [${pin}] or click the Auto-Setup link above.\n3. Your softphone will configure its SIP credentials and connect automatically!`;
 
-  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Inbound API Provisioning] External integration issued PIN [${pin}] for Ext ${cleanExt} (${extRecord.display_name})`, {
+  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Inbound API Provisioning] External integration issued PIN ref ${pinRef} for Ext ${cleanExt} (${extRecord.display_name})`, {
     deviceIdentifier: `Ext ${cleanExt}`,
     ipAddress: req.ip,
-    metadata: { extension: cleanExt, code: pin, expiresAt }
+    metadata: { extension: cleanExt, pinRef, expiresAt }
   });
 
   return res.json({
@@ -922,24 +917,16 @@ router.get('/api/v1/integrations/extension/:ext/code', apiKeyAuth, (req: Request
   }
 
   const serverCfg = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
-  const baseHandlerUrl = (serverCfg.data_handler_url || `https://${req.get('host') || 'localhost'}`).trim().replace(/\/$/, '');
+  const baseHandlerUrl = resolvePublicBaseUrl(serverCfg.data_handler_url);
 
-  let pinRecord = systemDb.prepare(`
-    SELECT * FROM softphone_pins 
-    WHERE extension = ? AND claimed = 0 AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
-    ORDER BY created_at DESC LIMIT 1
-  `).get(cleanExt) as SoftphonePinRow | undefined;
-
-  let pin = pinRecord?.code;
-  let expiresAt = pinRecord?.expires_at;
+  const active = getActivePinForExtension(cleanExt);
+  let pin = active?.code;
+  let expiresAt = active?.expires_at || null;
 
   if (!pin) {
-    pin = crypto.randomInt(10000000, 100000000).toString();
     expiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
-
-    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
-    systemDb.prepare('INSERT INTO softphone_pins (code, extension, expires_at) VALUES (?, ?, ?)').run(pin, cleanExt, expiresAt);
-    broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Inbound API Provisioning] Setup PIN [${pin}] refreshed for Ext ${cleanExt}`, {
+    pin = replacePinForExtension(cleanExt, expiresAt);
+    broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Inbound API Provisioning] Setup PIN ref ${pinLogReference(pin)} refreshed for Ext ${cleanExt}`, {
       deviceIdentifier: `Ext ${cleanExt}`,
       ipAddress: req.ip
     });

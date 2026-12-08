@@ -28,6 +28,13 @@ import {
 } from '../services/licenseService';
 import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, updatePbxSyncSchedule, generateStrongSipSecret, pushExtensionSecretToYeastar, bulkProvisionMissingYeastarSecrets } from '../services/pbxSyncService';
 import { encryptSecret, decryptSecret, isWebSha256Hash } from '../services/credentialCrypto';
+import {
+  getActivePinForExtension,
+  replacePinForExtension,
+  revokePinByPlainCode
+} from '../services/pinService';
+import { decryptPinCode, pinLogReference } from '../services/pinCrypto';
+import { resolvePublicBaseUrl, resolvePublicHostname } from '../services/publicUrl';
 import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, RouterRow, DiscoveredDeviceRow, GdprRetentionPolicyRow, PhysicalHandsetRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { getSocketStats, getActiveSoftphones } from '../services/socketService';
 import { runDatabaseBackup, listBackups, resolveBackupPath, verifyBackupIntegrity } from '../services/backupService';
@@ -52,6 +59,19 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function validEmail(value: string): boolean {
   return value === '' || EMAIL_RE.test(value);
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      case "'": return '&#39;';
+      default: return ch;
+    }
+  });
 }
 
 function parseExpiryHours(value: unknown): number | null {
@@ -146,6 +166,17 @@ setInterval(() => {
 }, 5 * 60 * 1000).unref();
 
 // Session-Backed & Basic Auth Admin Middleware
+function isCrossOriginRequest(req: Request): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    return parsed.host !== (req.headers.host || '');
+  } catch {
+    return true;
+  }
+}
+
 export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
   // Allow query token only for EventSource SSE stream (which cannot set Authorization headers)
   const isSseStream = req.path === '/api/admin/shell/stream';
@@ -184,6 +215,13 @@ export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
   // 2. Check HTTP Basic Authentication
   const basicMatch = authHeader.match(/^Basic\s+(.*)$/i);
   if (basicMatch) {
+    // Browsers replay cached Basic credentials automatically. Refuse cross-site
+    // state-changing requests to prevent login-CSRF against admin endpoints.
+    const unsafeMethod = !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
+    if (unsafeMethod && isCrossOriginRequest(req)) {
+      return res.status(403).json({ ok: false, error: 'Cross-site Basic authentication requests are not allowed. Use a bearer session token.' });
+    }
+
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     const waitSec = adminLoginWaitSeconds(clientIp);
     if (waitSec > 0) {
@@ -944,7 +982,7 @@ router.get('/api/admin/overview', adminAuth, (req: Request, res: Response) => {
   const extCount = (systemDb.prepare('SELECT COUNT(*) as count FROM extensions').get() as CountRow).count;
   const licensedExtCount = (systemDb.prepare("SELECT COUNT(DISTINCT extension) as count FROM user_licenses WHERE status = 'active'").get() as CountRow).count;
   const handsetCount = (systemDb.prepare('SELECT COUNT(*) as count FROM physical_handsets').get() as CountRow).count;
-  const pinCount = (systemDb.prepare('SELECT COUNT(*) as count FROM softphone_pins WHERE claimed = 0').get() as CountRow).count;
+  const pinCount = (systemDb.prepare("SELECT COUNT(*) as count FROM softphone_pins WHERE claimed = 0 AND (expires_at IS NULL OR datetime(expires_at) > datetime('now'))").get() as CountRow).count;
   const routerCount = (systemDb.prepare('SELECT COUNT(*) as count FROM routers').get() as CountRow).count;
   const discoveredCount = (systemDb.prepare("SELECT COUNT(*) as count FROM discovered_devices WHERE status = 'PENDING_ADOPTION'").get() as CountRow).count;
   const firmwareCount = (systemDb.prepare("SELECT COUNT(*) as count FROM firmware_binaries WHERE status IN ('AVAILABLE', 'DOWNLOADED', 'CUSTOM_UPLOAD')").get() as CountRow).count;
@@ -1130,7 +1168,10 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
            COALESCE(p.host, 'pbx.chriskendall.media') as pbx_host,
            COALESCE(p.sip_port, 5060) as pbx_port,
            COALESCE(p.sip_transport, 'UDP') as pbx_transport,
-           (SELECT p2.code FROM softphone_pins p2 WHERE p2.extension = e.extension AND p2.claimed = 0 LIMIT 1) as active_pin,
+           (SELECT COALESCE(NULLIF(p2.code_enc, ''), p2.code) FROM softphone_pins p2
+              WHERE p2.extension = e.extension AND p2.claimed = 0
+                AND (p2.expires_at IS NULL OR datetime(p2.expires_at) > datetime('now'))
+              ORDER BY datetime(p2.created_at) DESC LIMIT 1) as active_pin,
            (SELECT COUNT(*) FROM physical_handsets h WHERE h.extension = e.extension) as bound_handsets,
            ul.id as license_id,
            ul.license_key as license_key,
@@ -1159,6 +1200,7 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
     const pState = presenceMap.get(String(r.extension));
     return {
       ...r,
+      active_pin: decryptPinCode(r.active_pin) || null,
       sip_password: canViewSecret && !passwordMissing ? decryptedPass : '',
       has_web_hash: hasWebHash,
       password_missing: passwordMissing,
@@ -1362,21 +1404,14 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
   }
 
   // Generate a random 8-digit PIN
-  const pin = crypto.randomInt(10000000, 100000000).toString();
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+  const pin = replacePinForExtension(cleanExt, expiresAt);
+  const pinRef = pinLogReference(pin);
 
-  // Invalidate previous unclaimed PINs for this extension
-  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
-
-  systemDb.prepare(`
-    INSERT INTO softphone_pins (code, extension, expires_at)
-    VALUES (?, ?, ?)
-  `).run(pin, cleanExt, expiresAt);
-
-  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[PIN Generated] 8-digit setup PIN [${pin}] issued for Ext ${cleanExt}${secretAutoProvisioned ? ' (SIP secret auto-provisioned on Yeastar)' : ''}`, {
+  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[PIN Generated] 8-digit setup PIN ref ${pinRef} issued for Ext ${cleanExt}${secretAutoProvisioned ? ' (SIP secret auto-provisioned on Yeastar)' : ''}`, {
     deviceIdentifier: `Ext ${cleanExt}`,
     ipAddress: req.ip,
-    metadata: { code: pin, expiresAt, secretAutoProvisioned }
+    metadata: { pinRef, expiresAt, secretAutoProvisioned }
   });
 
   return res.json({
@@ -1487,14 +1522,8 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
   }
 
   // 4. Issue fresh 8-digit PIN
-  const pin = crypto.randomInt(10000000, 100000000).toString();
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
-
-  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
-  systemDb.prepare(`
-    INSERT INTO softphone_pins (code, extension, expires_at)
-    VALUES (?, ?, ?)
-  `).run(pin, cleanExt, expiresAt);
+  const pin = replacePinForExtension(cleanExt, expiresAt);
 
   const deepLink = `merlinsip://provision?code=${pin}&handler=${encodeURIComponent(serverCfg.data_handler_url)}`;
   const welcomeCard = `========================================\nMerlinSIP Softphone Configuration Card\n========================================\nUser / Display Name: ${extRecord.display_name}\nExtension Number:    ${cleanExt}\n8-Digit Setup PIN:   ${pin}\nAuto-Setup Link:     ${deepLink}\nHandler Gateway:     ${serverCfg.data_handler_url}\nCode Expiration:     ${expiresAt}\n\nInstructions:\n1. Download or open MerlinSIP Softphone.\n2. In the setup prompt, enter the 8-Digit PIN [${pin}] or click the Auto-Setup link above.\n3. Your softphone will configure its SIP credentials and connect to the secure chat network automatically!`;
@@ -2013,16 +2042,18 @@ router.post('/api/admin/smtp/test', adminAuth, requirePermission('manage_pbx'), 
     secure: secure === 1 || secure === true || String(secure) === '1',
     user: String(user !== undefined ? user : existing?.smtp_user || '').trim(),
     pass: effectivePass,
-    from: String(from !== undefined ? from : existing?.smtp_from || `MerlinSIP Telephony <no-reply@${req.get('host')?.split(':')[0] || 'localhost'}>`).trim()
+    from: String(from !== undefined ? from : existing?.smtp_from || `MerlinSIP Telephony <no-reply@${resolvePublicHostname(existing?.data_handler_url)}>`).trim()
   };
+
+  const smtpHostLabel = resolvePublicHostname(existing?.data_handler_url);
 
   const result = await sendEmail(smtpConfig, {
     to,
     subject: 'MerlinSIP Telephony SMTP Connectivity Test',
-    text: `This is an automated test message confirming that your outbound SMTP gateway configuration is working properly on ${req.get('host') || 'your PBX server'}.\n\nTimestamp: ${new Date().toISOString()}`,
+    text: `This is an automated test message confirming that your outbound SMTP gateway configuration is working properly on ${smtpHostLabel}.\n\nTimestamp: ${new Date().toISOString()}`,
     html: `<div style="font-family:sans-serif;padding:20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
       <h2 style="color:#2563eb;margin-top:0;">MerlinSIP SMTP Test</h2>
-      <p>This is a test notification confirming that the outbound SMTP mailer configuration on <strong>${req.get('host') || 'your server'}</strong> is functional.</p>
+      <p>This is a test notification confirming that the outbound SMTP mailer configuration on <strong>${escapeHtml(smtpHostLabel)}</strong> is functional.</p>
       <p style="color:#64748b;font-size:12px;">Dispatched at: ${new Date().toUTCString()}</p>
     </div>`
   });
@@ -3232,8 +3263,13 @@ router.post('/api/admin/extensions/:ext/email-pin', adminAuth, requirePermission
   if (!ext) return res.status(404).json({ ok: false, error: `Extension ${cleanExt} not found.` });
 
   const targetEmail = String(req.body?.email || ext.email || '').trim();
-  if (!targetEmail || !targetEmail.includes('@')) {
+  if (!targetEmail || !EMAIL_RE.test(targetEmail)) {
     return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no registered email address. Click the email field to add one first.` });
+  }
+
+  const licenseAuth = authorizeExtensionLicense(cleanExt);
+  if (!licenseAuth.authorized) {
+    return res.status(403).json({ ok: false, code: licenseAuth.code, error: licenseAuth.message });
   }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
@@ -3241,47 +3277,56 @@ router.post('/api/admin/extensions/:ext/email-pin', adminAuth, requirePermission
     return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no valid SIP secret stored yet.` });
   }
 
-  // Reuse active unclaimed PIN or issue a fresh 72h 8-digit PIN
-  let pinRow = systemDb.prepare("SELECT code, expires_at FROM softphone_pins WHERE extension = ? AND claimed = 0 AND (expires_at IS NULL OR datetime(expires_at) > datetime('now')) LIMIT 1").get(cleanExt) as { code: string; expires_at?: string } | undefined;
-  if (!pinRow) {
-    const newPin = crypto.randomInt(10000000, 100000000).toString();
-    const expiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
-    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
-    systemDb.prepare('INSERT INTO softphone_pins (code, extension, expires_at) VALUES (?, ?, ?)').run(newPin, cleanExt, expiresAt);
-    pinRow = { code: newPin, expires_at: expiresAt };
-  }
+  // Reuse an active unclaimed PIN, or issue a fresh 72h 8-digit PIN.
+  const activePin = getActivePinForExtension(cleanExt);
+  const createdNew = !activePin;
+  const expiresAt = activePin?.expires_at || new Date(Date.now() + 72 * 3600 * 1000).toISOString();
+  const pin = activePin?.code || replacePinForExtension(cleanExt, expiresAt);
+  const pinRef = pinLogReference(pin);
 
   const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
   const brand = cfg?.brand_name || 'MSuite SIP';
+  const baseUrl = resolvePublicBaseUrl(cfg?.data_handler_url);
   const smtpCfg: SmtpConfig = {
     host: cfg?.smtp_host || '',
     port: cfg?.smtp_port || 587,
     secure: cfg?.smtp_secure === 1,
     user: cfg?.smtp_user || '',
     pass: decryptSecret(cfg?.smtp_pass || ''),
-    from: cfg?.smtp_from || `${brand} <no-reply@${SERVER_DOMAIN}>`
+    from: cfg?.smtp_from || `${brand} <no-reply@${resolvePublicHostname(cfg?.data_handler_url) || SERVER_DOMAIN}>`
   };
 
-  const formattedPin = `${pinRow.code.slice(0, 4)} ${pinRow.code.slice(4)}`;
+  const formattedPin = `${pin.slice(0, 4)} ${pin.slice(4)}`;
+  const safeBrand = escapeHtml(brand);
+  const safeDisplay = escapeHtml(ext.display_name || `Extension ${cleanExt}`);
+  const safeExt = escapeHtml(cleanExt);
+  const setupUrl = `${baseUrl}/sip/provision/${encodeURIComponent(pin)}`;
   const emailRes = await sendEmail(smtpCfg, {
     to: targetEmail,
     subject: `${brand} Provisioning Code for Extension ${cleanExt}`,
-    text: `Hello ${ext.display_name || cleanExt},\n\nYour 8-digit ${brand} provisioning code is: ${formattedPin}\n\nOpen ${brand}, enter this code, and click Activate.\n`,
+    text: `Hello ${ext.display_name || cleanExt},\n\nYour 8-digit ${brand} provisioning code is: ${formattedPin}\n\nOpen ${brand}, enter this code, and click Activate. This single-use code expires in 72 hours.\n\nSetup instructions: ${setupUrl}\n`,
     html: `<div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;">
-      <h2 style="color:#1e293b;margin-top:0;">${brand} Quick Setup</h2>
-      <p>Hello <strong>${ext.display_name || `Extension ${cleanExt}`}</strong>,</p>
-      <p>Enter this 8-digit activation code in <strong>${brand}</strong> to automatically configure Extension <strong>${cleanExt}</strong>:</p>
+      <h2 style="color:#1e293b;margin-top:0;">${safeBrand} Quick Setup</h2>
+      <p>Hello <strong>${safeDisplay}</strong>,</p>
+      <p>Enter this 8-digit activation code in <strong>${safeBrand}</strong> to automatically configure Extension <strong>${safeExt}</strong>:</p>
       <div style="font-size:28px;font-weight:700;letter-spacing:4px;text-align:center;padding:16px;background:#f0f9ff;color:#0369a1;border-radius:8px;margin:18px 0;">${formattedPin}</div>
       <p style="font-size:12px;color:#64748b;">This single-use code expires in 72 hours.</p>
+      <p style="font-size:12px;color:#64748b;">Setup instructions: <a href="${escapeHtml(setupUrl)}">${escapeHtml(setupUrl)}</a></p>
     </div>`
   });
 
   if (!emailRes.success) {
+    if (createdNew) revokePinByPlainCode(pin);
+    broadcastDeviceLog('SOFTPHONE', 'WARN', `[Email PIN] Delivery failed for Ext ${cleanExt} (ref ${pinRef}); ${createdNew ? 'unused PIN revoked' : 'existing PIN retained'}.`, {
+      deviceIdentifier: `Ext ${cleanExt}`,
+      ipAddress: req.ip,
+      metadata: { pinRef, createdNew }
+    });
     return res.status(502).json({ ok: false, error: emailRes.message || 'SMTP delivery failed. Check Global System Settings -> Outbound SMTP.' });
   }
 
-  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Email PIN] Dispatched 8-digit PIN for Ext ${cleanExt} to ${targetEmail}`, { deviceIdentifier: `Ext ${cleanExt}`, ipAddress: req.ip });
-  return res.json({ ok: true, code: pinRow.code, message: `Provisioning PIN ${pinRow.code} emailed to ${targetEmail}.` });
+  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Email PIN] Dispatched 8-digit PIN ref ${pinRef} for Ext ${cleanExt} to ${targetEmail}`, { deviceIdentifier: `Ext ${cleanExt}`, ipAddress: req.ip, metadata: { pinRef } });
+  return res.json({ ok: true, message: `Provisioning PIN emailed to ${targetEmail}.`, expiresAt });
 });
 
 // 4. Automated WAL-Safe SQLite Backups

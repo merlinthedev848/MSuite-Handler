@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
@@ -7,6 +6,9 @@ import { broadcastDeviceLog } from '../services/telemetryStream';
 import { ServerConfigRow } from '../types/models';
 import { decryptSecret } from '../services/credentialCrypto';
 import { authorizeExtensionLicense } from '../services/licenseService';
+import { replacePinForExtension, revokePinByPlainCode } from '../services/pinService';
+import { pinLogReference } from '../services/pinCrypto';
+import { resolvePublicBaseUrl, resolvePublicHostname } from '../services/publicUrl';
 
 function escapeHtml(value: string): string {
   return String(value || '').replace(/[&<>"']/g, (ch) => {
@@ -23,7 +25,7 @@ function escapeHtml(value: string): string {
 
 const router = Router();
 
-// In-memory rate limiting: max 3 requests per 10 minutes per email/IP
+// In-memory rate limiting: max per email/IP
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(key: string, maxLimit = 3, windowMs = 10 * 60 * 1000): boolean {
@@ -53,8 +55,8 @@ function maskEmail(email: string): string {
   const parts = email.split('@');
   if (parts.length !== 2) return '***@***';
   const [user, domain] = parts;
-  const maskedUser = user.length <= 2 
-    ? user[0] + '***' 
+  const maskedUser = user.length <= 2
+    ? user[0] + '***'
     : user[0] + '***' + user[user.length - 1];
   return `${maskedUser}@${domain}`;
 }
@@ -71,162 +73,58 @@ interface VaultContactInfo {
   email?: string;
 }
 
-/**
- * POST /api/v1/self-service/request-pin
- * Customer Self-Service PIN Generation Endpoint
- * Supports:
- *   1. Email-Only: looks up extension registered to this email address automatically.
- *   2. Dual-Verification: verifies extension + email match when both provided.
- * Enforces email dispatch ONLY. PIN code is never returned in HTTP response.
- */
-router.post('/api/v1/self-service/request-pin', async (req: Request, res: Response) => {
-  const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
-  const rawEmailInput = String(req.body?.email || '').trim().toLowerCase();
-  const rawExt = String(req.body?.extension || '').trim();
+const GENERIC_REQUEST_MESSAGE =
+  'If an active extension is registered to that email address, a new 8-digit provisioning PIN has been sent. Please check your inbox and spam folder.';
 
-  if (!rawEmailInput || !rawEmailInput.includes('@')) {
-    return res.status(400).json({
-      ok: false,
-      error: 'Please enter a valid email address.'
-    });
+const MAX_PINS_PER_EMAIL = 5;
+
+/** Deduplicates by extension and orders deterministically. */
+function normaliseTargets(rows: ExtensionInfo[]): ExtensionInfo[] {
+  const seen = new Set<string>();
+  const targets: ExtensionInfo[] = [];
+  for (const row of rows) {
+    const extension = String(row.extension || '').trim();
+    if (!extension || seen.has(extension)) continue;
+    seen.add(extension);
+    targets.push({ ...row, extension });
   }
+  return targets.sort((a, b) => a.extension.localeCompare(b.extension, undefined, { numeric: true }));
+}
 
-  // Rate Limiting (per IP and per Email)
-  if (!checkRateLimit(`ip_${ip}`, 10) || !checkRateLimit(`email_${rawEmailInput}`, 3)) {
-    return res.status(429).json({
-      ok: false,
-      error: 'Too many PIN requests submitted. Please wait 10 minutes before requesting another code.'
-    });
-  }
-
-  let targetExt = '';
-  let displayName = '';
-  let registeredEmail = '';
-
-  if (rawExt) {
-    // Dual Verification Mode (Specific extension requested)
-    if (!/^\d{2,10}$/.test(rawExt)) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Please enter a valid numeric extension number (e.g. 101, 709).'
-      });
-    }
-
-    const extRow = systemDb.prepare(`
-      SELECT extension, display_name, email 
-      FROM extensions 
-      WHERE extension = ? AND is_active = 1
-    `).get(rawExt) as ExtensionInfo | undefined;
-
-    const contactRow = vaultDb.prepare(`
-      SELECT extension, full_name, email 
-      FROM contacts 
-      WHERE extension = ?
-    `).get(rawExt) as VaultContactInfo | undefined;
-
-    if (!extRow && !contactRow) {
-      return res.status(404).json({
-        ok: false,
-        error: `Extension ${rawExt} was not found in the communications directory. Please check the number or contact IT support.`
-      });
-    }
-
-    targetExt = rawExt;
-    displayName = extRow?.display_name || contactRow?.full_name || `Extension ${rawExt}`;
-    registeredEmail = (extRow?.email || contactRow?.email || '').trim();
-
-    if (!registeredEmail || !registeredEmail.includes('@')) {
-      return res.status(422).json({
-        ok: false,
-        error: `No registered email address is on file for Extension ${rawExt}. For security, provisioning PINs cannot be generated without a verified email on file. Please contact your system administrator to add your email address.`
-      });
-    }
-
-    if (rawEmailInput !== registeredEmail.toLowerCase()) {
-      broadcastDeviceLog('SECURITY', 'WARN', `[PIN Request Rejected] Extension ${rawExt}: entered email "${rawEmailInput}" does not match registered record on PBX`, {
-        deviceIdentifier: `Ext ${rawExt}`,
-        ipAddress: ip
-      });
-      return res.status(403).json({
-        ok: false,
-        error: `The email address entered does not match the registered email address on file for Extension ${rawExt}. Please enter the correct email or contact IT support.`
-      });
-    }
-  } else {
-    // Email-Only Mode: lookup extension by email
-    const extRows = systemDb.prepare(`
-      SELECT extension, display_name, email 
-      FROM extensions 
-      WHERE LOWER(TRIM(email)) = ? AND is_active = 1
-    `).all(rawEmailInput) as ExtensionInfo[];
-
-    let matched: ExtensionInfo[] = extRows || [];
-    if (!matched.length) {
-      const contactRows = vaultDb.prepare(`
-        SELECT extension, full_name as display_name, email 
-        FROM contacts 
-        WHERE LOWER(TRIM(email)) = ?
-      `).all(rawEmailInput) as ExtensionInfo[];
-      matched = contactRows || [];
-    }
-
-    if (!matched.length) {
-      return res.status(404).json({
-        ok: false,
-        error: 'No active extension was found registered to this email address. Please verify your email address or contact your administrator.'
-      });
-    }
-
-    const primary = matched[0];
-    targetExt = primary.extension;
-    displayName = primary.display_name || `Extension ${targetExt}`;
-    registeredEmail = (primary.email || rawEmailInput).trim();
-  }
-
-  // Enforce per-user license before issuing a self-service provisioning PIN
-  const licenseAuth = authorizeExtensionLicense(targetExt);
-  if (!licenseAuth.authorized) {
-    broadcastDeviceLog('SECURITY', 'WARN', `[Self-Service PIN Blocked] Ext ${targetExt}: ${licenseAuth.code}`, {
-      deviceIdentifier: `Ext ${targetExt}`,
-      ipAddress: ip
-    });
-    return res.status(403).json({
-      ok: false,
-      code: licenseAuth.code,
-      error: licenseAuth.message
-    });
-  }
-
-  // Invalidate previous unclaimed PINs for this extension
-  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(targetExt);
-
-  // Generate secure random 8-digit PIN
-  const pin = crypto.randomInt(10000000, 100000000).toString();
-  const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString(); // 24-hour validity
-
-  systemDb.prepare(`
-    INSERT INTO softphone_pins (code, extension, expires_at)
-    VALUES (?, ?, ?)
-  `).run(pin, targetExt, expiresAt);
-
-  // Fetch Server Branding & SMTP configuration
-  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow & {
+async function issuePinAndEmail(
+  target: ExtensionInfo,
+  email: string,
+  config: ServerConfigRow & {
     smtp_host?: string;
     smtp_port?: number;
     smtp_secure?: number;
     smtp_user?: string;
     smtp_pass?: string;
     smtp_from?: string;
-  };
+  },
+  ip: string
+): Promise<boolean> {
+  const licenseAuth = authorizeExtensionLicense(target.extension);
+  if (!licenseAuth.authorized) {
+    broadcastDeviceLog('SECURITY', 'WARN', `[Self-Service PIN Blocked] Ext ${target.extension}: ${licenseAuth.code}`, {
+      deviceIdentifier: `Ext ${target.extension}`,
+      ipAddress: ip
+    });
+    return false;
+  }
 
   const brandName = config.brand_name || 'MerlinSIP';
-  const dataHandlerUrl = config.data_handler_url || `https://${req.get('host') || 'localhost'}`;
+  const baseUrl = resolvePublicBaseUrl(config.data_handler_url);
   const primaryColor = /^#[0-9a-fA-F]{3,8}$/.test(config.primary_color || '') ? config.primary_color! : '#2563EB';
   const supportEmail = config.support_email || 'support@merlinsip.com';
   const safeBrand = escapeHtml(brandName);
-  const safeDisplay = escapeHtml(displayName);
-  const safeExt = escapeHtml(targetExt);
+  const safeDisplay = escapeHtml(target.display_name || `Extension ${target.extension}`);
+  const safeExt = escapeHtml(target.extension);
   const safeSupport = escapeHtml(supportEmail);
+
+  const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString(); // 24-hour validity
+  const pin = replacePinForExtension(target.extension, expiresAt);
+  const pinRef = pinLogReference(pin);
 
   const smtpConfig: SmtpConfig = {
     host: config.smtp_host || '',
@@ -234,11 +132,12 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
     secure: config.smtp_secure === 1,
     user: config.smtp_user || '',
     pass: decryptSecret(config.smtp_pass || ''),
-    from: config.smtp_from || `${brandName} Telephony <no-reply@${req.get('host')?.split(':')[0] || 'telephony'}>`
+    from: config.smtp_from || `${brandName} Telephony <no-reply@${resolvePublicHostname(config.data_handler_url)}>`
   };
 
   const formattedPin = `${pin.substring(0, 4)} ${pin.substring(4)}`;
-  const setupUrl = `${dataHandlerUrl.replace(/\/+$/, '')}/sip/provision/${pin}`;
+  const setupUrl = `${baseUrl}/sip/provision/${pin}`;
+  const deepLink = `merlinsip://provision?code=${pin}&handler=${encodeURIComponent(baseUrl)}`;
 
   const emailHtml = `
 <!DOCTYPE html>
@@ -253,7 +152,7 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
       <h1 style="color: #ffffff; margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.5px;">${safeBrand} Communications</h1>
       <p style="color: rgba(255,255,255,0.85); margin: 6px 0 0 0; font-size: 13px;">Softphone Self-Service Provisioning</p>
     </div>
-    
+
     <div style="padding: 30px;">
       <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.5;">Hello <strong>${safeDisplay}</strong>,</p>
       <p style="margin: 0 0 24px 0; font-size: 14px; line-height: 1.5; color: #475569;">
@@ -274,9 +173,12 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
       </ol>
 
       <div style="text-align: center; margin: 25px 0;">
-        <a href="${setupUrl}" style="background-color: ${primaryColor}; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-size: 14px; font-weight: 600; display: inline-block;">
-          ⚡ Auto-Configure My Softphone
+        <a href="${escapeHtml(setupUrl)}" style="background-color: ${primaryColor}; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-size: 14px; font-weight: 600; display: inline-block;">
+          View Setup Instructions
         </a>
+        <div style="margin-top: 12px; font-size: 12px; color: #64748b;">
+          Or open: <a href="${escapeHtml(deepLink)}" style="color: #475569;">${safeBrand} softphone</a>
+        </div>
       </div>
 
       <div style="border-top: 1px solid #e2e8f0; padding-top: 18px; margin-top: 25px; font-size: 12px; color: #94a3b8; line-height: 1.5;">
@@ -288,31 +190,153 @@ router.post('/api/v1/self-service/request-pin', async (req: Request, res: Respon
 </html>
   `;
 
-  // Dispatch Email
   const emailResult = await sendEmail(smtpConfig, {
-    to: registeredEmail,
-    subject: `Your ${brandName} Softphone PIN Code (Ext ${targetExt})`,
-    text: `Hello ${displayName},\n\nYour softphone provisioning PIN for extension ${targetExt} is: ${pin}\n\nThis PIN is valid for 24 hours.\n\nOpen your softphone, select 'Quick Provision with PIN', and enter Extension ${targetExt} with PIN ${pin}.\n\nDirect Setup Link: ${setupUrl}\n`,
+    to: email,
+    subject: `Your ${brandName} Softphone PIN Code (Ext ${target.extension})`,
+    text: `Hello ${target.display_name || target.extension},\n\nYour softphone provisioning PIN for extension ${target.extension} is: ${pin}\n\nThis PIN is valid for 24 hours and can only be used once.\n\nOpen your softphone, select 'Quick Provision with PIN', and enter Extension ${target.extension} with PIN ${pin}.\n\nSetup instructions: ${setupUrl}\n`,
     html: emailHtml
   });
 
-  // Audit Logging & Real-Time Telemetry
-  broadcastDeviceLog('SOFTPHONE', emailResult.success ? 'INFO' : 'WARN', `[Self-Service PIN] PIN code generated for Ext ${targetExt}. Email status to ${maskEmail(registeredEmail)}: ${emailResult.message}`, {
-    deviceIdentifier: `Ext ${targetExt}`,
+  if (!emailResult.success) {
+    // Never leave an active PIN behind when the customer never received it.
+    revokePinByPlainCode(pin);
+    broadcastDeviceLog('SOFTPHONE', 'WARN', `[Self-Service PIN] Delivery failed for Ext ${target.extension}; unused PIN ${pinRef} revoked.`, {
+      deviceIdentifier: `Ext ${target.extension}`,
+      ipAddress: ip,
+      metadata: { extension: target.extension, maskedEmail: maskEmail(email), pinRef }
+    });
+    logActivity('PIN_SELF_SERVICE_REQUEST_FAILED', `Ext ${target.extension}: PIN delivery failed, unused PIN revoked.`, ip);
+    return false;
+  }
+
+  broadcastDeviceLog('SOFTPHONE', 'INFO', `[Self-Service PIN] PIN ${pinRef} generated for Ext ${target.extension}; emailed to ${maskEmail(email)}.`, {
+    deviceIdentifier: `Ext ${target.extension}`,
     ipAddress: ip,
-    metadata: { extension: targetExt, maskedEmail: maskEmail(registeredEmail), emailDelivered: emailResult.success }
+    metadata: { extension: target.extension, maskedEmail: maskEmail(email), pinRef, emailDelivered: true }
   });
+  logActivity('PIN_SELF_SERVICE_REQUEST', `Ext ${target.extension} requested setup PIN. Dispatched to ${maskEmail(email)}.`, ip);
+  return true;
+}
 
-  logActivity('PIN_SELF_SERVICE_REQUEST', `Ext ${targetExt} requested setup PIN. Dispatched to ${maskEmail(registeredEmail)}. Result: ${emailResult.message}`, ip);
+/**
+ * POST /api/v1/self-service/request-pin
+ * Customer Self-Service PIN Generation Endpoint
+ * Supports:
+ *   1. Email-Only: looks up extensions registered to this email address.
+ *   2. Dual-Verification: verifies extension + email match when both provided.
+ *
+ * The response is deliberately generic for every valid-looking request so the
+ * endpoint cannot be used to enumerate extensions, email addresses or licences.
+ */
+router.post('/api/v1/self-service/request-pin', async (req: Request, res: Response) => {
+  const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+  const rawEmailInput = String(req.body?.email || '').trim().toLowerCase();
+  const rawExt = String(req.body?.extension || '').trim();
 
-  // Response to client: NOTICE: PIN IS EXCLUDED FROM RESPONSE FOR SECURITY!
-  return res.json({
-    ok: true,
-    message: `A new 8-digit setup PIN has been generated and sent to ${maskEmail(registeredEmail)}.`,
-    maskedEmail: maskEmail(registeredEmail),
-    emailDelivered: emailResult.success,
-    emailStatus: emailResult.message
-  });
+  if (!rawEmailInput || !rawEmailInput.includes('@')) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Please enter a valid email address.'
+    });
+  }
+
+  if (!checkRateLimit(`ip_${ip}`, 10) || !checkRateLimit(`email_${rawEmailInput}`, 3)) {
+    return res.status(429).json({
+      ok: false,
+      error: 'Too many PIN requests submitted. Please wait 10 minutes before requesting another code.'
+    });
+  }
+
+  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as (ServerConfigRow & {
+    smtp_host?: string;
+    smtp_port?: number;
+    smtp_secure?: number;
+    smtp_user?: string;
+    smtp_pass?: string;
+    smtp_from?: string;
+  }) | undefined;
+
+  if (!config) {
+    return res.json({ ok: true, message: GENERIC_REQUEST_MESSAGE });
+  }
+
+  let candidates: ExtensionInfo[] = [];
+  let emailToUse = rawEmailInput;
+
+  if (rawExt) {
+    if (!/^\d{2,10}$/.test(rawExt)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Please enter a valid numeric extension number (e.g. 101, 709).'
+      });
+    }
+
+    const extRow = systemDb.prepare(`
+      SELECT extension, display_name, email
+      FROM extensions
+      WHERE extension = ? AND is_active = 1
+    `).get(rawExt) as ExtensionInfo | undefined;
+
+    const contactRow = vaultDb.prepare(`
+      SELECT extension, full_name as display_name, email
+      FROM contacts
+      WHERE extension = ?
+    `).get(rawExt) as VaultContactInfo | undefined;
+
+    const registeredEmail = String(extRow?.email || contactRow?.email || '').trim();
+    const emailMatches = registeredEmail && registeredEmail.toLowerCase() === rawEmailInput;
+
+    if (extRow && emailMatches) {
+      candidates = [{ ...extRow, email: registeredEmail }];
+      emailToUse = registeredEmail;
+    } else if (!extRow && contactRow && emailMatches && contactRow.email) {
+      candidates = [{
+        extension: contactRow.extension,
+        display_name: contactRow.full_name || `Extension ${contactRow.extension}`,
+        email: registeredEmail
+      }];
+      emailToUse = registeredEmail;
+    }
+
+    if (!candidates.length) {
+      // Same response and timing class as a successful request.
+      broadcastDeviceLog('SECURITY', 'WARN', `[PIN Request Rejected] Extension/email verification failed for Ext "${rawExt}".`, {
+        deviceIdentifier: rawExt ? `Ext ${rawExt}` : undefined,
+        ipAddress: ip
+      });
+      logActivity('PIN_SELF_SERVICE_REJECTED', `Self-service PIN verification failed for Ext "${rawExt}".`, ip);
+      return res.json({ ok: true, message: GENERIC_REQUEST_MESSAGE });
+    }
+  } else {
+    const extRows = systemDb.prepare(`
+      SELECT extension, display_name, email
+      FROM extensions
+      WHERE LOWER(TRIM(email)) = ? AND is_active = 1
+    `).all(rawEmailInput) as ExtensionInfo[];
+
+    let matched: ExtensionInfo[] = extRows || [];
+    if (!matched.length) {
+      const contactRows = vaultDb.prepare(`
+        SELECT extension, full_name as display_name, email
+        FROM contacts
+        WHERE LOWER(TRIM(email)) = ?
+      `).all(rawEmailInput) as ExtensionInfo[];
+      matched = contactRows || [];
+    }
+
+    candidates = normaliseTargets(matched).slice(0, MAX_PINS_PER_EMAIL);
+    if (!candidates.length) {
+      logActivity('PIN_SELF_SERVICE_NO_MATCH', `Self-service PIN request for unregistered email ${maskEmail(rawEmailInput)}.`, ip);
+      return res.json({ ok: true, message: GENERIC_REQUEST_MESSAGE });
+    }
+  }
+
+  for (const target of candidates) {
+    await issuePinAndEmail(target, emailToUse, config, ip);
+  }
+
+  // Intentionally identical for found/not-found/licence-blocked/email-failed.
+  return res.json({ ok: true, message: GENERIC_REQUEST_MESSAGE });
 });
 
 export default router;

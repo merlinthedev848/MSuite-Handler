@@ -4,6 +4,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { SYSTEM_DB_PATH, DEFAULT_PBX_SERVER, DEFAULT_PBX_PORT, DEFAULT_PBX_TRANSPORT, SERVER_DOMAIN, LICENSE_KEY, ADMIN_USER, ADMIN_PASS } from '../config';
 import { encryptSecret, decryptSecret, isEncryptedSecret, isWebSha256Hash } from '../services/credentialCrypto';
+import { encryptPinCode, hashPinCode, isPinCode, normalizePinCode } from '../services/pinCrypto';
 
 const systemDb = new Database(SYSTEM_DB_PATH);
 
@@ -110,6 +111,7 @@ systemDb.exec(`
     extension TEXT NOT NULL,
     claimed INTEGER DEFAULT 0,
     expires_at DATETIME,
+    code_enc TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (extension) REFERENCES extensions (extension) ON DELETE CASCADE
   );
@@ -339,6 +341,9 @@ addColumnIfNotExists('routers', 'custom_script', "TEXT DEFAULT ''");
 addColumnIfNotExists('routers', 'last_fetched_at', 'DATETIME');
 addColumnIfNotExists('routers', 'last_ip', "TEXT DEFAULT ''");
 
+// Provisioning PIN hardening: hashed lookup column + encrypted display value
+addColumnIfNotExists('softphone_pins', 'code_enc', 'TEXT');
+
 // Extensions Telemetry & Full PBX Metadata Migrations
 addColumnIfNotExists('extensions', 'last_registered_at', 'DATETIME');
 addColumnIfNotExists('extensions', 'last_ip', "TEXT DEFAULT ''");
@@ -530,6 +535,39 @@ try {
   }
 } catch (err: unknown) {
   console.warn('[SystemDB Migration] Notice during at-rest credential encryption migration:', err);
+}
+
+// Harden legacy provisioning PINs: replace plaintext primary keys with a
+// deterministic HMAC lookup value and keep the displayable PIN encrypted.
+try {
+  const legacyPins = systemDb
+    .prepare("SELECT code, extension, claimed, expires_at, created_at, code_enc FROM softphone_pins WHERE (code_enc IS NULL OR code_enc = '') AND code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'")
+    .all() as { code: string; extension: string; claimed: number; expires_at: string | null; created_at: string | null; code_enc: string | null }[];
+
+  if (legacyPins.length > 0) {
+    const delStmt = systemDb.prepare('DELETE FROM softphone_pins WHERE code = ?');
+    const insStmt = systemDb.prepare(`
+      INSERT INTO softphone_pins (code, extension, claimed, expires_at, code_enc, created_at)
+      VALUES (?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+    `);
+    systemDb.transaction(() => {
+      for (const row of legacyPins) {
+        if (!isPinCode(row.code)) continue;
+        delStmt.run(row.code);
+        insStmt.run(
+          hashPinCode(normalizePinCode(row.code)),
+          row.extension,
+          row.claimed,
+          row.expires_at,
+          encryptPinCode(row.code),
+          row.created_at
+        );
+      }
+    })();
+    console.log(`[SystemDB Security] Migrated ${legacyPins.length} plaintext provisioning PIN(s) to hashed storage.`);
+  }
+} catch (err: unknown) {
+  console.warn('[SystemDB Migration] Notice during provisioning PIN hardening migration:', err);
 }
 
 export default systemDb;

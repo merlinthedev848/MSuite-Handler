@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { APP_SECRET_KEY } from '../config';
+import { APP_SECRET_KEY, LEGACY_APP_SECRET_KEY } from '../config';
 
 // ==============================================================================
 // CKM Handler Unified Credential Encryption Standard (At-Rest + CKM-ENC-V1)
@@ -26,16 +26,32 @@ const TAG_BYTES = 16;
 
 const MASTER_SECRET = (process.env.DATA_ENCRYPTION_KEY || '').trim() || APP_SECRET_KEY;
 
+function deriveAtRestKey(secret: string): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(secret, 'utf8'),
+      Buffer.from('ckm-handler-salt-v1', 'utf8'),
+      Buffer.from('ckm-handler:at-rest:v1', 'utf8'),
+      32
+    )
+  );
+}
+
 // Derive dedicated 256-bit at-rest key using HKDF-SHA256
-const AT_REST_KEY: Buffer = Buffer.from(
-  crypto.hkdfSync(
-    'sha256',
-    Buffer.from(MASTER_SECRET, 'utf8'),
-    Buffer.from('ckm-handler-salt-v1', 'utf8'),
-    Buffer.from('ckm-handler:at-rest:v1', 'utf8'),
-    32
-  )
-);
+const AT_REST_KEY: Buffer = deriveAtRestKey(MASTER_SECRET);
+
+// Existing installations may have data encrypted with the historic hard-coded
+// default (or with APP_SECRET_KEY when DATA_ENCRYPTION_KEY was added later).
+// Decryption tries these keys in order, while all new writes use AT_REST_KEY.
+const FALLBACK_AT_REST_KEYS: Buffer[] = [];
+for (const secret of [LEGACY_APP_SECRET_KEY, APP_SECRET_KEY]) {
+  if (!secret || secret === MASTER_SECRET) continue;
+  const key = deriveAtRestKey(secret);
+  if (!FALLBACK_AT_REST_KEYS.some(existing => existing.equals(key))) {
+    FALLBACK_AT_REST_KEYS.push(key);
+  }
+}
 
 export interface EncryptedTransportEnvelope {
   version: 'CKM-ENC-V1';
@@ -82,23 +98,35 @@ export function decryptSecret(stored: string | null | undefined): string {
   if (!raw) return '';
   if (!raw.startsWith(AT_REST_PREFIX)) return raw;
 
-  try {
-    const body = raw.slice(AT_REST_PREFIX.length);
-    const parts = body.split(':');
-    if (parts.length !== 3) return '';
+  const body = raw.slice(AT_REST_PREFIX.length);
+  const parts = body.split(':');
+  if (parts.length !== 3) return '';
 
-    const iv = Buffer.from(parts[0], 'base64');
-    const tag = Buffer.from(parts[1], 'base64');
-    const ciphertext = Buffer.from(parts[2], 'base64');
+  const iv = Buffer.from(parts[0], 'base64');
+  const tag = Buffer.from(parts[1], 'base64');
+  const ciphertext = Buffer.from(parts[2], 'base64');
 
-    const decipher = crypto.createDecipheriv(ALGORITHM, AT_REST_KEY, iv, { authTagLength: TAG_BYTES });
-    decipher.setAuthTag(tag);
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    return decrypted.toString('utf8');
-  } catch (err) {
-    console.error('[CredentialCrypto] Failed to decrypt at-rest credential (check DATA_ENCRYPTION_KEY / APP_SECRET_KEY):', err);
-    return '';
+  const attempt = (key: Buffer): string | null => {
+    try {
+      const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: TAG_BYTES });
+      decipher.setAuthTag(tag);
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      return decrypted.toString('utf8');
+    } catch {
+      return null;
+    }
+  };
+
+  const primary = attempt(AT_REST_KEY);
+  if (primary !== null) return primary;
+
+  for (const key of FALLBACK_AT_REST_KEYS) {
+    const value = attempt(key);
+    if (value !== null) return value;
   }
+
+  console.error('[CredentialCrypto] Failed to decrypt at-rest credential (check DATA_ENCRYPTION_KEY / APP_SECRET_KEY).');
+  return '';
 }
 
 /**

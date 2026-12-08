@@ -368,3 +368,82 @@ test('server & hardwareProvision: graceful shutdown and optional provisioning IP
   const hwSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/hardwareProvision.ts'), 'utf8');
   assert.equal(hwSrc.includes('checkHardwareProvisionAccess'), true);
 });
+
+test('pinCrypto & pinService: PINs are hashed at rest, encrypted for display, and expire correctly', () => {
+  const {
+    hashPinCode,
+    decryptPinCode,
+    pinLogReference,
+    isPinCode
+  } = require('../dist/services/pinCrypto');
+  const {
+    replacePinForExtension,
+    getActivePinForExtension,
+    claimPinByPlainCode,
+    revokePinByPlainCode,
+    revokeUnclaimedPins
+  } = require('../dist/services/pinService');
+
+  const extension = '999903';
+  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(extension);
+  systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(extension);
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name) VALUES (?, ?, ?, ?)')
+    .run(extension, extension, encryptSecret('TestSecret123!'), 'PIN Test');
+
+  try {
+    const pin = replacePinForExtension(extension, new Date(Date.now() + 3600_000).toISOString());
+    assert.ok(isPinCode(pin));
+
+    const stored = systemDb.prepare('SELECT code, code_enc FROM softphone_pins WHERE extension = ?').get(extension);
+    assert.notEqual(stored.code, pin, 'lookup key must not be the plaintext PIN');
+    assert.equal(stored.code, hashPinCode(pin));
+    assert.equal(decryptPinCode(stored.code_enc), pin);
+    assert.equal(pinLogReference(pin).includes(pin), false, 'log reference must not contain the PIN');
+
+    const active = getActivePinForExtension(extension);
+    assert.equal(active.code, pin);
+    assert.equal(claimPinByPlainCode(pin), true);
+    assert.equal(claimPinByPlainCode(pin), false, 'PIN must only be claimable once');
+    assert.equal(getActivePinForExtension(extension), undefined);
+
+    const revokable = replacePinForExtension(extension, new Date(Date.now() + 3600_000).toISOString());
+    assert.equal(revokePinByPlainCode(revokable), 1);
+
+    const expired = replacePinForExtension(extension, new Date(Date.now() - 1000).toISOString());
+    assert.ok(isPinCode(expired));
+    assert.equal(getActivePinForExtension(extension), undefined, 'expired PINs must never be treated as active');
+    assert.ok(revokeUnclaimedPins(extension) >= 1);
+  } finally {
+    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(extension);
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(extension);
+  }
+});
+
+test('provisioning endpoints: GET preview never claims a PIN and expiry SQL is timezone-safe', () => {
+  const provisionSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/softphoneProvision.ts'), 'utf8');
+  assert.equal(provisionSrc.includes("router.get('/sip/provision/:code', handlePinPreview)"), true);
+  assert.equal(provisionSrc.includes("router.get('/sip/provision/:code', handlePinProvision)"), false);
+  assert.equal(provisionSrc.includes('handlePinPreview'), true);
+  assert.equal(provisionSrc.includes('ALLOW_PLAINTEXT_PIN_RESPONSE'), true);
+
+  const files = [
+    '../src/routes/integrationApi.ts',
+    '../src/routes/admin.ts',
+    '../src/services/pinService.ts'
+  ];
+  for (const relative of files) {
+    const src = fs.readFileSync(path.resolve(__dirname, relative), 'utf8');
+    assert.equal(src.includes('expires_at > CURRENT_TIMESTAMP'), false, `${relative} must use datetime() comparisons`);
+  }
+  const pinServiceSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/pinService.ts'), 'utf8');
+  assert.equal(pinServiceSrc.includes("datetime(expires_at) > datetime('now')"), true);
+  const integrationSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/integrationApi.ts'), 'utf8');
+  assert.equal(integrationSrc.includes('activePinSql('), true, 'billing API must reuse the expiry-aware PIN query');
+});
+
+test('self-service PIN portal: responses are uniform to prevent enumeration', () => {
+  const src = fs.readFileSync(path.resolve(__dirname, '../src/routes/selfServicePin.ts'), 'utf8');
+  assert.equal(src.includes('GENERIC_REQUEST_MESSAGE'), true);
+  assert.equal(/return res\.status\((404|403)\)/.test(src), false, 'self-service must not reveal matched/unmatched states');
+  assert.equal(src.includes('resolvePublicBaseUrl'), true, 'setup links must not derive from the Host header');
+});

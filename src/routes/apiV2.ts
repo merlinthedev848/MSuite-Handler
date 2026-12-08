@@ -1,5 +1,4 @@
 import { Router, Request, Response } from 'express';
-import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import { APP_VERSION, SERVER_DOMAIN, APP_SECRET_KEY } from '../config';
 import { requireApiScope, ApiKeyRequest } from '../services/apiKeyService';
@@ -10,6 +9,9 @@ import { getSocketStats } from '../services/socketService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { listAllPresences } from '../services/presenceService';
 import { assignUserLicense, authorizeExtensionLicense } from '../services/licenseService';
+import { replacePinForExtension } from '../services/pinService';
+import { pinLogReference } from '../services/pinCrypto';
+import { resolvePublicBaseUrl } from '../services/publicUrl';
 import { ExtensionRow, PbxInstanceRow, ServerConfigRow } from '../types/models';
 
 const router = Router();
@@ -47,7 +49,7 @@ router.get('/api/v2/status', (req: Request, res: Response) => {
 });
 
 router.get('/api/v2/openapi.json', (req: Request, res: Response) => {
-  const baseUrl = `https://${req.get('host') || SERVER_DOMAIN}`;
+  const baseUrl = resolvePublicBaseUrl();
   return res.json({
     openapi: '3.0.3',
     info: {
@@ -331,11 +333,15 @@ router.post('/api/v2/extensions/:ext/pin', requireApiScope('provision:pins'), (r
   }
 
   const hours = Math.min(Math.max(1, parseInt(String(req.body?.expiryHours || '72'), 10) || 72), 8760);
-  const pin = crypto.randomInt(10000000, 100000000).toString();
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+  const pin = replacePinForExtension(cleanExt, expiresAt);
+  const pinRef = pinLogReference(pin);
 
-  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
-  systemDb.prepare('INSERT INTO softphone_pins (code, extension, expires_at) VALUES (?, ?, ?)').run(pin, cleanExt, expiresAt);
+  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[API v2] Setup PIN ref ${pinRef} issued for Ext ${cleanExt}`, {
+    deviceIdentifier: `Ext ${cleanExt}`,
+    ipAddress: req.ip,
+    metadata: { pinRef, expiresAt }
+  });
 
   dispatchWebhookEvent('pin.issued', { extension: cleanExt, expiresAt }).catch(() => {});
   return res.json({ ok: true, extension: cleanExt, code: pin, expiresAt });
