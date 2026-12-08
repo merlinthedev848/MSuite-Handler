@@ -2061,10 +2061,11 @@
       if (keyInput) keyInput.value = ext.license_key;
       if (statusSel) statusSel.value = ext.license_status || 'active';
       if (planSel) planSel.value = ext.license_plan || 'standard';
-      if (maxInput) maxInput.value = String(ext.license_max_devices || 3);
+      const maxDev = Number(ext.license_max_devices ?? 0);
+      if (maxInput) maxInput.value = String(Number.isFinite(maxDev) ? maxDev : 0);
       if (expInput) expInput.value = ext.license_expires_at ? String(ext.license_expires_at).slice(0, 10) : '';
       if (usageRow) usageRow.style.display = 'flex';
-      if (usageText) usageText.textContent = `Active activations: ${ext.license_active_devices || 0} / ${ext.license_max_devices || 3}`;
+      if (usageText) usageText.textContent = `Activations: ${ext.license_active_devices || 0} (Unlimited PIN generation)`;
       if (delBtn) delBtn.classList.remove('hidden');
       if (saveBtn) saveBtn.textContent = 'Save License';
     } else {
@@ -2072,7 +2073,7 @@
       if (keyInput) keyInput.value = '';
       if (statusSel) statusSel.value = 'active';
       if (planSel) planSel.value = 'standard';
-      if (maxInput) maxInput.value = '3';
+      if (maxInput) maxInput.value = '0';
       if (expInput) expInput.value = '';
       if (usageRow) usageRow.style.display = 'none';
       if (delBtn) delBtn.classList.add('hidden');
@@ -2095,7 +2096,7 @@
       extension: extNum,
       status: document.getElementById('licStatusSelect')?.value || 'active',
       plan: document.getElementById('licPlanSelect')?.value || 'standard',
-      maxDevices: parseInt(document.getElementById('licMaxDevices')?.value || '3', 10) || 3,
+      maxDevices: Math.max(0, parseInt(document.getElementById('licMaxDevices')?.value ?? '0', 10) || 0),
       expiresAt: document.getElementById('licExpiresAt')?.value || null,
       notes: document.getElementById('licNotesInput')?.value || '',
       resetDevices: Boolean(document.getElementById('licResetDevices')?.checked)

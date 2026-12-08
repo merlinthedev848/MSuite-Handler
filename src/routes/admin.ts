@@ -3486,7 +3486,7 @@ router.put('/api/admin/licenses/:id', adminAuth, requirePermission('manage_exten
   const { status, plan, maxDevices, expiresAt, notes, resetDevices } = req.body || {};
   const nextStatus = status !== undefined ? normalizeLicenseStatus(status) : existing.status;
   const nextPlan = plan !== undefined ? String(plan).trim() || 'standard' : existing.plan;
-  const nextMax = maxDevices !== undefined ? Math.max(1, Math.min(100, Number(maxDevices) || 3)) : existing.max_devices;
+  const nextMax = maxDevices !== undefined ? Math.max(0, Math.min(1000, Number(maxDevices) || 0)) : existing.max_devices;
   const nextExpires = expiresAt !== undefined ? (expiresAt ? String(expiresAt).trim() : null) : existing.expires_at;
   const nextNotes = notes !== undefined ? String(notes).trim() : existing.notes;
   const nextDevices = resetDevices ? 0 : existing.active_devices;

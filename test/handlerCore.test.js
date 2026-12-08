@@ -369,6 +369,24 @@ test('server & hardwareProvision: graceful shutdown and optional provisioning IP
   assert.equal(hwSrc.includes('checkHardwareProvisionAccess'), true);
 });
 
+test('licenseService: PIN generation and authorization have no device-count cap', () => {
+  const systemDb = require('../dist/database/systemDb').default;
+  const { assignUserLicense, authorizeExtensionLicense, recordLicenseActivation } = require('../dist/services/licenseService');
+  const ext = '999903';
+  systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name) VALUES (?, ?, ?, ?)').run(ext, ext, 'secret3', 'Unlimited Pin');
+  try {
+    const lic = assignUserLicense({ extension: ext, plan: 'standard', maxDevices: 1 });
+    for (let i = 0; i < 5; i++) {
+      const auth = authorizeExtensionLicense(ext);
+      assert.equal(auth.authorized, true);
+      recordLicenseActivation(lic.id);
+    }
+  } finally {
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  }
+});
+
 test('pinCrypto & pinService: PINs are hashed at rest, encrypted for display, and expire correctly', () => {
   const {
     hashPinCode,

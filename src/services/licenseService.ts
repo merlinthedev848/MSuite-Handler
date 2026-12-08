@@ -7,7 +7,7 @@ import { assertSafeDownloadUrl, resolvePublicDownloadHost } from './urlSafety';
 
 export interface LicenseAuthorizationResult {
   authorized: boolean;
-  code: 'OK' | 'LICENSE_REQUIRED' | 'LICENSE_SUSPENDED' | 'LICENSE_REVOKED' | 'LICENSE_EXPIRED' | 'DEVICE_LIMIT_REACHED';
+  code: 'OK' | 'LICENSE_REQUIRED' | 'LICENSE_SUSPENDED' | 'LICENSE_REVOKED' | 'LICENSE_EXPIRED';
   message: string;
   license?: UserLicenseRow;
 }
@@ -92,15 +92,6 @@ export function authorizeExtensionLicense(extension: string): LicenseAuthorizati
     };
   }
 
-  if (lic.max_devices > 0 && lic.active_devices >= lic.max_devices) {
-    return {
-      authorized: false,
-      code: 'DEVICE_LIMIT_REACHED',
-      message: `Extension ${extension} has reached its maximum licensed device limit (${lic.max_devices}).`,
-      license: lic
-    };
-  }
-
   return {
     authorized: true,
     code: 'OK',
@@ -138,7 +129,7 @@ export function assignUserLicense(params: {
   const ext = String(params.extension).trim();
   const key = (params.licenseKey || '').trim() || generateUserLicenseKey(ext);
   const plan = String(params.plan || 'standard').trim() || 'standard';
-  const maxDevices = Math.max(1, Math.min(100, Number(params.maxDevices) || 3));
+  const maxDevices = params.maxDevices !== undefined ? Math.max(0, Math.min(1000, Number(params.maxDevices) || 0)) : 0;
   const status = normalizeLicenseStatus(params.status || 'active');
   const expiresAt = params.expiresAt ? String(params.expiresAt).trim() : null;
   const assignedBy = String(params.assignedBy || 'admin').trim();
