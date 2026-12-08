@@ -71,6 +71,18 @@ export function emitPresenceChanged(state: PresenceState): void {
   activeIo.emit('presence_changed', state);
 }
 
+function emitPresenceSnapshotToSocket(socket: Socket, selfExt: string): void {
+  try {
+    const activePresences = listAllPresences(true);
+    socket.emit('presence_snapshot', { presences: activePresences });
+    for (const p of activePresences) {
+      if (p.extension !== selfExt) {
+        socket.emit('presence_changed', p);
+      }
+    }
+  } catch {}
+}
+
 export function initializeSocketService(httpServer: HttpServer): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
     cors: {
@@ -164,15 +176,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
     // Auto-join personal inbox room & push initial live presence snapshot to newly connected softphone
     if (initExt) {
       socket.join(`ext_${initExt}`);
-      try {
-        const activePresences = listAllPresences(true);
-        socket.emit('presence_snapshot', { presences: activePresences });
-        for (const p of activePresences) {
-          if (p.extension !== initExt) {
-            socket.emit('presence_changed', p);
-          }
-        }
-      } catch {}
+      emitPresenceSnapshotToSocket(socket, initExt);
     }
 
     // Softphone fleet telemetry registration & heartbeat
@@ -211,15 +215,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
           deviceIdentifier: `Ext ${boundExt}`,
           ipAddress: clientIp
         });
-        try {
-          const activePresences = listAllPresences(true);
-          socket.emit('presence_snapshot', { presences: activePresences });
-          for (const p of activePresences) {
-            if (p.extension !== boundExt) {
-              socket.emit('presence_changed', p);
-            }
-          }
-        } catch {}
+        emitPresenceSnapshotToSocket(socket, boundExt);
       }
     });
 

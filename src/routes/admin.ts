@@ -395,7 +395,7 @@ router.post('/api/admin/users', adminAuth, requirePermission('manage_users'), (r
 
 router.put('/api/admin/users/:id', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
   const actor = (req as AdminRequest).adminUser as AuthenticatedAdmin;
-  const id = parseInt(req.params.id, 10);
+  const id = parseInt(String(req.params.id), 10);
   const targetUser = systemDb.prepare('SELECT * FROM admin_users WHERE id = ?').get(id) as AdminUserRow | undefined;
   if (!targetUser) {
     return res.status(404).json({ ok: false, error: 'User not found.' });
@@ -437,7 +437,7 @@ router.put('/api/admin/users/:id', adminAuth, requirePermission('manage_users'),
 });
 
 router.delete('/api/admin/users/:id', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
-  const id = parseInt(req.params.id, 10);
+  const id = parseInt(String(req.params.id), 10);
   const curUser = (req as AdminRequest).adminUser as AuthenticatedAdmin;
 
   if (curUser && curUser.id === id) {
@@ -765,7 +765,7 @@ router.post('/api/admin/pbx-instances', adminAuth, requirePermission('manage_set
 });
 
 router.put('/api/admin/pbx-instances/:id', adminAuth, requirePermission('manage_settings'), async (req: Request, res: Response) => {
-  const id = req.params.id;
+  const id = String(req.params.id || '');
   const existing = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(id) as PbxInstanceRow | undefined;
   if (!existing) {
     return res.status(404).json({ ok: false, error: 'PBX instance not found.' });
@@ -842,7 +842,7 @@ router.put('/api/admin/pbx-instances/:id', adminAuth, requirePermission('manage_
 });
 
 router.delete('/api/admin/pbx-instances/:id', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-  const id = req.params.id;
+  const id = String(req.params.id || '');
   const target = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(id) as PbxInstanceRow | undefined;
   if (!target) {
     return res.status(404).json({ ok: false, error: 'PBX instance not found.' });
@@ -867,13 +867,13 @@ router.delete('/api/admin/pbx-instances/:id', adminAuth, requirePermission('mana
 });
 
 router.post('/api/admin/pbx-instances/:id/sync', adminAuth, requirePermission('manage_settings'), async (req: Request, res: Response) => {
-  const id = req.params.id;
+  const id = String(req.params.id || '');
   const result = await syncPbxInstance(id);
   return res.json({ ok: result.success, ...result });
 });
 
 router.post('/api/admin/pbx-instances/:id/ping', adminAuth, async (req: Request, res: Response) => {
-  const id = req.params.id;
+  const id = String(req.params.id || '');
   const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(id) as PbxInstanceRow | undefined;
   if (!inst) {
     return res.status(404).json({ ok: false, error: `PBX instance [${id}] not found.` });
@@ -918,14 +918,14 @@ router.get('/api/admin/shell/history', adminAuth, (req: Request, res: Response) 
 
 // Dedicated Filtered Telemetry Endpoints for Individual Devices & Services
 router.get('/api/admin/telemetry/device/:identifier', adminAuth, (req: Request, res: Response) => {
-  const identifier = req.params.identifier;
+  const identifier = String(req.params.identifier || '');
   const limit = parseInt(req.query.limit as string || '100', 10);
   const logs = getFilteredDeviceLogs({ device: identifier, limit });
   return res.json({ ok: true, identifier, count: logs.length, logs });
 });
 
 router.get('/api/admin/telemetry/service/:category', adminAuth, (req: Request, res: Response) => {
-  const category = req.params.category;
+  const category = String(req.params.category || '');
   const limit = parseInt(req.query.limit as string || '100', 10);
   const logs = getFilteredDeviceLogs({ category, limit });
   return res.json({ ok: true, category, count: logs.length, logs });
@@ -1684,7 +1684,8 @@ router.post('/api/admin/firmware/upload', adminAuth, requirePermission('manage_p
 
 // DELETE /api/admin/firmware/:brand/:model — Purge local firmware file
 router.delete('/api/admin/firmware/:brand/:model', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
-  const { brand, model } = req.params;
+  const brand = String(req.params.brand || '');
+  const model = String(req.params.model || '');
   try {
     deleteFirmwareFile(brand, model);
     broadcastDeviceLog('FIRMWARE', 'WARN', `[Firmware Purged] Local firmware file for ${brand.toUpperCase()} ${model} deleted by admin`, {
@@ -1710,7 +1711,7 @@ router.get('/api/admin/handsets', adminAuth, (req: Request, res: Response) => {
 });
 
 router.get('/api/admin/handsets/:mac/preview', adminAuth, (req: Request, res: Response) => {
-  const cleanMac = req.params.mac.toLowerCase().replace(/[^0-9a-f]/g, '');
+  const cleanMac = String(req.params.mac || '').toLowerCase().replace(/[^0-9a-f]/g, '');
   const handset = systemDb.prepare(`
     SELECT h.mac_address, h.brand, h.model, h.line_label, h.line_count, h.blf_keys_json, h.custom_config,
            e.extension, e.sip_username, e.sip_password, e.display_name, e.is_active, e.pbx_id
@@ -1766,11 +1767,11 @@ router.get('/api/admin/handsets/:mac/preview', adminAuth, (req: Request, res: Re
 
 router.get('/api/admin/handsets/:mac/log', adminAuth, (req: Request, res: Response) => {
   const limit = parseInt(String(req.query.limit || '40'), 10);
-  const found = readDeviceProvisionLog(req.params.mac, Number.isFinite(limit) ? limit : 40);
+  const found = readDeviceProvisionLog(String(req.params.mac || ''), Number.isFinite(limit) ? limit : 40);
   if (!found) {
     return res.status(404).json({ ok: false, error: 'No device record for that MAC.' });
   }
-  const mac = req.params.mac.toUpperCase().replace(/[^0-9A-F]/g, '');
+  const mac = String(req.params.mac || '').toUpperCase().replace(/[^0-9A-F]/g, '');
   const logs = found.logs.map(event => ({
     id: event.id,
     timestamp: event.at,
@@ -1785,7 +1786,7 @@ router.get('/api/admin/handsets/:mac/log', adminAuth, (req: Request, res: Respon
 });
 
 router.put('/api/admin/handsets/:mac/config', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
-  const cleanMac = req.params.mac.toLowerCase().replace(/[^0-9a-f]/g, '');
+  const cleanMac = String(req.params.mac || '').toLowerCase().replace(/[^0-9a-f]/g, '');
   const { customConfig } = req.body;
 
   systemDb.prepare(`
@@ -1862,7 +1863,7 @@ router.post('/api/admin/handsets', adminAuth, requirePermission('manage_handsets
 });
 
 router.put('/api/admin/handsets/:mac/blf', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
-  const cleanMac = req.params.mac.toLowerCase().replace(/[^0-9a-f]/g, '');
+  const cleanMac = String(req.params.mac || '').toLowerCase().replace(/[^0-9a-f]/g, '');
   const existing = systemDb.prepare("SELECT mac_address FROM physical_handsets WHERE LOWER(REPLACE(mac_address, ':', '')) = ?").get(cleanMac);
   if (!existing) {
     return res.status(404).json({ ok: false, error: 'Handset not found.' });
@@ -1885,7 +1886,7 @@ router.put('/api/admin/handsets/:mac/blf', adminAuth, requirePermission('manage_
 });
 
 router.delete('/api/admin/handsets/:mac', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
-  const cleanMac = req.params.mac.toLowerCase().replace(/[^0-9a-f]/g, '');
+  const cleanMac = String(req.params.mac || '').toLowerCase().replace(/[^0-9a-f]/g, '');
   systemDb.prepare("DELETE FROM physical_handsets WHERE LOWER(REPLACE(mac_address, ':', '')) = ?").run(cleanMac);
   broadcastDeviceLog('DESKPHONE', 'WARN', `[Fleet Removed] Handset MAC [${cleanMac.toUpperCase()}] removed from directory`, {
     deviceIdentifier: cleanMac.toUpperCase(),
@@ -2087,7 +2088,7 @@ router.get('/api/admin/routers', adminAuth, (req: Request, res: Response) => {
 });
 
 router.get('/api/admin/routers/:id/preview', adminAuth, (req: Request, res: Response) => {
-  const id = parseInt(req.params.id, 10);
+  const id = parseInt(String(req.params.id), 10);
   const routerRec = systemDb.prepare('SELECT * FROM routers WHERE id = ?').get(id) as any;
   if (!routerRec) {
     return res.status(404).json({ ok: false, error: 'Router profile not found.' });
@@ -2127,7 +2128,7 @@ router.get('/api/admin/routers/:id/preview', adminAuth, (req: Request, res: Resp
 });
 
 router.put('/api/admin/routers/:id/script', adminAuth, requirePermission('manage_routers'), (req: Request, res: Response) => {
-  const id = parseInt(req.params.id, 10);
+  const id = parseInt(String(req.params.id), 10);
   const { customScript } = req.body;
 
   systemDb.prepare(`
@@ -2177,7 +2178,7 @@ router.post('/api/admin/routers', adminAuth, requirePermission('manage_routers')
 });
 
 router.delete('/api/admin/routers/:id', adminAuth, requirePermission('manage_routers'), (req: Request, res: Response) => {
-  const id = parseInt(req.params.id, 10);
+  const id = parseInt(String(req.params.id), 10);
   systemDb.prepare('DELETE FROM routers WHERE id = ?').run(id);
   broadcastDeviceLog('ROUTER', 'WARN', `[Gateway Removed] Router profile #${id} deleted`, {
     deviceIdentifier: `Router #${id}`,
@@ -2187,7 +2188,7 @@ router.delete('/api/admin/routers/:id', adminAuth, requirePermission('manage_rou
 });
 
 router.get('/api/admin/routers/:id/script', adminAuth, (req: Request, res: Response) => {
-  const id = parseInt(req.params.id, 10);
+  const id = parseInt(String(req.params.id), 10);
   const routerRec = systemDb.prepare('SELECT * FROM routers WHERE id = ?').get(id) as any;
   if (!routerRec) {
     return res.status(404).json({ ok: false, error: 'Router profile not found.' });
@@ -2323,7 +2324,7 @@ router.get('/api/admin/discovered-devices', adminAuth, (req: Request, res: Respo
 });
 
 router.post('/api/admin/discovered-devices/:mac/adopt', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
-  const mac = req.params.mac.toUpperCase().replace(/[^0-9A-F]/g, '');
+  const mac = String(req.params.mac || '').toUpperCase().replace(/[^0-9A-F]/g, '');
   const { extension, brand, model, lineLabel, blfKeys } = req.body;
   const parsedBlf = sanitizeBlfKeys(blfKeys);
   if (!parsedBlf.ok) {
@@ -2374,7 +2375,7 @@ router.post('/api/admin/discovered-devices/:mac/adopt', adminAuth, requirePermis
 });
 
 router.delete('/api/admin/discovered-devices/:mac', adminAuth, requirePermission('manage_handsets'), (req: Request, res: Response) => {
-  const mac = req.params.mac.toUpperCase().replace(/[^0-9A-F]/g, '');
+  const mac = String(req.params.mac || '').toUpperCase().replace(/[^0-9A-F]/g, '');
   systemDb.prepare("UPDATE discovered_devices SET status = 'IGNORED' WHERE UPPER(REPLACE(mac_address, ':', '')) = ?").run(mac);
   logActivity('DEVICE_IGNORED', `Discovered device [${mac}] dismissed by admin.`, req.ip);
   broadcastDeviceLog('DESKPHONE', 'WARN', `[Device Dismissed] Discovered device [${mac}] ignored`, {

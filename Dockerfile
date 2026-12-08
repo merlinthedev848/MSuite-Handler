@@ -3,7 +3,7 @@
 # Multi-stage production container with native SQLite compilation
 # ==============================================================================
 
-FROM node:20-bookworm-slim AS builder
+FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app
 
@@ -26,7 +26,7 @@ RUN npm run build
 # ==============================================================================
 # Production Runtime Stage
 # ==============================================================================
-FROM node:20-bookworm-slim AS runner
+FROM node:22-bookworm-slim AS runner
 
 WORKDIR /app
 

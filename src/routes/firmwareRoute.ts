@@ -8,7 +8,9 @@ const router = Router();
 
 // GET /firmware/:brand/:model/:filename
 router.get('/firmware/:brand/:model/:filename', (req: Request, res: Response) => {
-  const { brand, model, filename } = req.params;
+  const brand = String(req.params.brand || '');
+  const model = String(req.params.model || '');
+  const filename = String(req.params.filename || '');
   const filePath = findFirmwareFile(brand, filename, model);
 
   if (!filePath || !fs.existsSync(filePath)) {
@@ -31,7 +33,8 @@ router.get('/firmware/:brand/:model/:filename', (req: Request, res: Response) =>
 
 // GET /firmware/:brand/:filename (Fallback for common vendor paths)
 router.get('/firmware/:brand/:filename', (req: Request, res: Response) => {
-  const { brand, filename } = req.params;
+  const brand = String(req.params.brand || '');
+  const filename = String(req.params.filename || '');
   const filePath = findFirmwareFile(brand, filename);
 
   if (!filePath || !fs.existsSync(filePath)) {

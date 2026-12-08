@@ -4,6 +4,7 @@ import https from 'https';
 import systemDb, { logActivity } from '../database/systemDb';
 import { encryptSecret, decryptSecret } from './credentialCrypto';
 import { broadcastDeviceLog } from './telemetryStream';
+import { assertSafeDownloadUrl, resolvePublicDownloadHost } from './urlSafety';
 
 export interface WebhookSubscription {
   id: number;
@@ -76,9 +77,10 @@ export function createWebhook(
 ): { id: number; name: string; url: string; events: string[]; signingSecret: string } {
   const cleanName = String(name || '').trim().substring(0, 80);
   const cleanUrl = String(url || '').trim();
-  if (!cleanName || !/^https?:\/\//i.test(cleanUrl)) {
+  if (!cleanName || !cleanUrl) {
     throw new Error('Webhook name and valid http(s):// URL are required.');
   }
+  assertSafeDownloadUrl(cleanUrl);
   const cleanEvents = Array.isArray(events) && events.length > 0
     ? [...new Set(events.map(e => String(e).trim()).filter(Boolean))]
     : ['*'];
@@ -121,7 +123,7 @@ export function listWebhookDeliveries(webhookId: number, limit: number = 25): We
   `).all(webhookId, Math.min(Math.max(1, limit), 100)) as WebhookDeliveryRecord[];
 }
 
-function sendSingleDelivery(
+async function sendSingleDelivery(
   url: string,
   eventType: string,
   deliveryId: string,
@@ -129,9 +131,12 @@ function sendSingleDelivery(
   signature: string,
   rawBody: string
 ): Promise<{ ok: boolean; statusCode: number; excerpt: string }> {
-  return new Promise((resolve) => {
-    try {
-      const parsed = new URL(url);
+  try {
+    const parsed = assertSafeDownloadUrl(url);
+    const resolved = await resolvePublicDownloadHost(parsed.hostname);
+    const pinned = resolved[0];
+
+    return await new Promise((resolve) => {
       const lib = parsed.protocol === 'https:' ? https : http;
       const req = lib.request({
         hostname: parsed.hostname,
@@ -139,6 +144,7 @@ function sendSingleDelivery(
         path: parsed.pathname + parsed.search,
         method: 'POST',
         timeout: 6000,
+        lookup: (_hostname, _opts, cb) => cb(null, pinned.address, pinned.family),
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(rawBody),
@@ -160,10 +166,10 @@ function sendSingleDelivery(
       req.on('timeout', () => { req.destroy(); resolve({ ok: false, statusCode: 0, excerpt: 'Request timed out (6s)' }); });
       req.write(rawBody);
       req.end();
-    } catch (err: unknown) {
-      resolve({ ok: false, statusCode: 0, excerpt: err instanceof Error ? err.message : String(err) });
-    }
-  });
+    });
+  } catch (err: unknown) {
+    return { ok: false, statusCode: 0, excerpt: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /**

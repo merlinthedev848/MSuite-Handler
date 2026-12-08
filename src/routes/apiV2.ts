@@ -9,6 +9,7 @@ import { createWebhook, listWebhooks, deleteWebhook, listWebhookDeliveries, disp
 import { getSocketStats } from '../services/socketService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { listAllPresences } from '../services/presenceService';
+import { assignUserLicense, authorizeExtensionLicense } from '../services/licenseService';
 import { ExtensionRow, PbxInstanceRow, ServerConfigRow } from '../types/models';
 
 const router = Router();
@@ -97,8 +98,8 @@ router.get('/api/v2/openapi.json', (req: Request, res: Response) => {
   });
 });
 
-router.get('/api/v2/docs', (req: Request, res: Response) => {
-  const baseUrl = `https://${req.get('host') || SERVER_DOMAIN}`;
+router.get('/api/v2/docs', (_req: Request, res: Response) => {
+  const baseUrl = `https://${SERVER_DOMAIN}`;
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   return res.send(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>MSuite Handler API v2 Reference</title>
@@ -266,8 +267,18 @@ router.post('/api/v2/extensions', requireApiScope('write:extensions'), (req: Req
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run(cleanExt, cleanUser, encryptSecret(cleanPass), cleanName, cleanEmail, cleanCust, cleanPbx);
 
+  let issuedLicense = null;
+  if (req.body?.issueLicense !== false) {
+    issuedLicense = assignUserLicense({
+      extension: cleanExt,
+      plan: req.body?.licensePlan ? String(req.body.licensePlan) : 'standard',
+      maxDevices: req.body?.licenseMaxDevices ? Number(req.body.licenseMaxDevices) : 3,
+      assignedBy: 'api-v2'
+    });
+  }
+
   dispatchWebhookEvent('extension.created', { extension: cleanExt, display_name: cleanName, customer_name: cleanCust }).catch(() => {});
-  return res.status(201).json({ ok: true, extension: cleanExt, message: `Extension ${cleanExt} created.` });
+  return res.status(201).json({ ok: true, extension: cleanExt, license: issuedLicense, message: `Extension ${cleanExt} created.` });
 });
 
 router.patch('/api/v2/extensions/:ext', requireApiScope('write:extensions'), (req: Request, res: Response) => {
@@ -308,6 +319,11 @@ router.post('/api/v2/extensions/:ext/pin', requireApiScope('provision:pins'), (r
   const cleanExt = String(req.params.ext || '').trim();
   const ext = systemDb.prepare('SELECT extension, sip_password, display_name FROM extensions WHERE extension = ? AND is_active = 1').get(cleanExt) as ExtensionRow | undefined;
   if (!ext) return res.status(404).json({ ok: false, error: `Active extension ${cleanExt} not found.` });
+
+  const licenseAuth = authorizeExtensionLicense(cleanExt);
+  if (!licenseAuth.authorized) {
+    return res.status(403).json({ ok: false, code: licenseAuth.code, error: licenseAuth.message });
+  }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
   if (!plainPass || plainPass === 'ExtPassword123!' || isWebSha256Hash(plainPass)) {

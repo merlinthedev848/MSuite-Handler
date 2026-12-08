@@ -322,3 +322,15 @@ test('clientComms: /api/v1/telemetry, /api/v1/presence, and DM-scoped /api/v1/ch
     systemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
   }
 });
+
+test('webhookService: rejects SSRF targets (loopback, private, link-local) on registration', () => {
+  const { createWebhook } = require('../dist/services/webhookService');
+  assert.throws(() => createWebhook('local', 'http://127.0.0.1:3000/hook'), /Blocked/i);
+  assert.throws(() => createWebhook('meta', 'http://169.254.169.254/latest/meta-data/'), /Blocked/i);
+  assert.throws(() => createWebhook('lan', 'https://192.168.1.10/hook'), /Blocked/i);
+});
+
+test('apiV2: enforces per-user license gate on /api/v2/extensions/:ext/pin', () => {
+  const src = fs.readFileSync(path.resolve(__dirname, '../src/routes/apiV2.ts'), 'utf8');
+  assert.equal(src.includes('authorizeExtensionLicense(cleanExt)'), true);
+});

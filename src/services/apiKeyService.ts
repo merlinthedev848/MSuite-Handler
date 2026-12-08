@@ -63,6 +63,12 @@ export const VALID_API_SCOPES = [
 
 // In-memory sliding-window rate limiter per key
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, b] of rateBuckets.entries()) {
+    if (now >= b.resetAt) rateBuckets.delete(k);
+  }
+}, 5 * 60 * 1000).unref();
 
 function hashApiKey(rawKey: string): string {
   return crypto.createHash('sha256').update(rawKey, 'utf8').digest('hex');
