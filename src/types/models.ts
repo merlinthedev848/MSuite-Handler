@@ -100,6 +100,7 @@ export interface SoftphonePinRow {
   extension: string;
   claimed: number;
   expires_at: string | null;
+  code_enc?: string | null;
   created_at?: string;
 }
 

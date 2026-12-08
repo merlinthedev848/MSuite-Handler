@@ -18,29 +18,83 @@ export interface EmailOptions {
   html?: string;
 }
 
+function hasHeaderInjection(value: string): boolean {
+  return /[\r\n]/.test(value);
+}
+
+function sanitizeHeaderValue(value: unknown): string {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function extractAddress(value: string): string {
+  const angle = value.match(/<([^>]+)>/);
+  return (angle ? angle[1] : value).trim();
+}
+
+const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+function isValidAddress(value: string): boolean {
+  return EMAIL_RE.test(extractAddress(value));
+}
+
+/** RFC 5321 DATA requires CRLF line endings and dot-stuffing. */
+function prepareDataBody(body: string): string {
+  return String(body || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\n/g, '\r\n')
+    .replace(/^\./gm, '..');
+}
+
+function validateEmailRequest(config: SmtpConfig, options: EmailOptions): string | null {
+  if (!isValidAddress(String(options.to || ''))) return 'Invalid recipient email address.';
+  if (hasHeaderInjection(String(options.to || '')) ||
+      hasHeaderInjection(String(options.subject || '')) ||
+      hasHeaderInjection(String(config.from || ''))) {
+    return 'Email headers must not contain line breaks.';
+  }
+  if (!isValidAddress(String(config.from || ''))) return 'Invalid sender email address.';
+  return null;
+}
+
 /**
  * Send email via configured SMTP server or system sendmail fallback
  */
 export async function sendEmail(config: SmtpConfig, options: EmailOptions): Promise<{ success: boolean; message: string }> {
+  const validationError = validateEmailRequest(config, options);
+  if (validationError) {
+    return { success: false, message: validationError };
+  }
+
+  const safeConfig: SmtpConfig = {
+    ...config,
+    from: sanitizeHeaderValue(config.from)
+  };
+  const safeOptions: EmailOptions = {
+    ...options,
+    to: sanitizeHeaderValue(options.to),
+    subject: sanitizeHeaderValue(options.subject)
+  };
+
   // If SMTP host is configured, send via direct SMTP socket
-  if (config.host && config.host.trim()) {
-    return sendViaSmtpSocket(config, options);
+  if (safeConfig.host && safeConfig.host.trim()) {
+    return sendViaSmtpSocket(safeConfig, safeOptions);
   }
 
   // Fallback: Check if local Unix sendmail exists
-  return sendViaSendmail(config.from, options);
+  return sendViaSendmail(safeConfig.from, safeOptions);
 }
 
 function sendViaSendmail(from: string, options: EmailOptions): Promise<{ success: boolean; message: string }> {
   return new Promise((resolve) => {
     const rawMsg = [
-      `From: ${from}`,
-      `To: ${options.to}`,
-      `Subject: ${options.subject}`,
+      `From: ${sanitizeHeaderValue(from)}`,
+      `To: ${sanitizeHeaderValue(options.to)}`,
+      `Subject: ${sanitizeHeaderValue(options.subject)}`,
       'MIME-Version: 1.0',
       'Content-Type: text/html; charset=UTF-8',
       '',
-      options.html || options.text
+      prepareDataBody(options.html || options.text)
     ].join('\r\n');
 
     const proc = exec('/usr/sbin/sendmail -t -i', (err) => {
@@ -119,7 +173,7 @@ function sendViaSmtpSocket(config: SmtpConfig, options: EmailOptions): Promise<{
             socket.write('AUTH LOGIN\r\n');
           } else {
             step = 6;
-            socket.write(`MAIL FROM:<${config.from}>\r\n`);
+            socket.write(`MAIL FROM:<${extractAddress(config.from)}>\r\n`);
           }
           break;
 
@@ -146,7 +200,7 @@ function sendViaSmtpSocket(config: SmtpConfig, options: EmailOptions): Promise<{
             socket.write('AUTH LOGIN\r\n');
           } else {
             step = 6;
-            socket.write(`MAIL FROM:<${config.from}>\r\n`);
+            socket.write(`MAIL FROM:<${extractAddress(config.from)}>\r\n`);
           }
           break;
 
@@ -162,12 +216,12 @@ function sendViaSmtpSocket(config: SmtpConfig, options: EmailOptions): Promise<{
 
         case 6: // Auth successful (235) or ready for MAIL FROM
           step = 7;
-          socket.write(`MAIL FROM:<${config.from}>\r\n`);
+          socket.write(`MAIL FROM:<${extractAddress(config.from)}>\r\n`);
           break;
 
         case 7: // MAIL FROM ok (250)
           step = 8;
-          socket.write(`RCPT TO:<${options.to}>\r\n`);
+          socket.write(`RCPT TO:<${extractAddress(options.to)}>\r\n`);
           break;
 
         case 8: // RCPT TO ok (250)
@@ -178,13 +232,13 @@ function sendViaSmtpSocket(config: SmtpConfig, options: EmailOptions): Promise<{
         case 9: { // Ready for data (354)
           step = 10;
           const msg = [
-            `From: ${config.from}`,
-            `To: ${options.to}`,
-            `Subject: ${options.subject}`,
+            `From: ${sanitizeHeaderValue(config.from)}`,
+            `To: ${sanitizeHeaderValue(options.to)}`,
+            `Subject: ${sanitizeHeaderValue(options.subject)}`,
             'MIME-Version: 1.0',
             'Content-Type: text/html; charset=UTF-8',
             '',
-            options.html || options.text,
+            prepareDataBody(options.html || options.text),
             '\r\n.\r\n'
           ].join('\r\n');
           socket.write(msg);

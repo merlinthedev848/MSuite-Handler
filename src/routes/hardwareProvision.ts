@@ -29,7 +29,6 @@ export function substituteTemplateVariables(raw: string, config: Partial<ServerC
   const displayVal = accountCfg?.displayName || `Ext ${extVal}`;
 
   return raw
-  return raw
     .replace(/\{\$domain\}/gi, () => domain)
     .replace(/\{\$dataHandlerUrl\}/gi, () => domain)
     .replace(/\{\$serverDomain\}/gi, () => cleanDomainHost)

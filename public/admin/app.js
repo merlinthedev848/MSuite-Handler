@@ -114,7 +114,14 @@
 
 
 
-    toast.innerHTML = `<span>${icon}</span> <span>${message}</span>`;
+    const iconSpan = document.createElement('span');
+    iconSpan.textContent = icon;
+    const messageSpan = document.createElement('span');
+    messageSpan.textContent = String(message ?? '');
+
+    toast.appendChild(iconSpan);
+    toast.appendChild(document.createTextNode(' '));
+    toast.appendChild(messageSpan);
 
     container.appendChild(toast);
 
@@ -298,6 +305,8 @@
     return String(str ?? '')
       .replace(/\\/g, '\\\\')
       .replace(/'/g, '\\\'')
+      .replace(/"/g, '\\x22')
+      .replace(/&/g, '&amp;')
       .replace(/\r/g, '')
       .replace(/\n/g, ' ')
       .replace(/</g, '\\u003c')
@@ -4498,7 +4507,7 @@
               <button class="btn btn-sm btn-secondary" onclick="window.viewDeviceLogs('${jsAttr(cleanMac)}', 'handset', { mac: '${jsAttr(cleanMac.toUpperCase())}', brand: '${jsAttr(h.brand)}', model: '${jsAttr(h.model || '')}', ext: '${jsAttr(h.extension)}', ip: '${jsAttr(h.ip_address || '')}' })" title="Live Telemetry & Logs">Logs</button>
               <button class="btn btn-sm btn-secondary" onclick="window.editHandsetBlf('${cleanMac}')">BLF</button>
               <button class="btn btn-sm btn-secondary" onclick="editHandsetConfig('${cleanMac}')">Edit Config</button>
-              <a class="btn btn-sm btn-secondary" href="${provUrl}" target="_blank" title="Test Fetch Profile">Test</a>
+              <a class="btn btn-sm btn-secondary" href="${escapeHtml(provUrl)}" target="_blank" rel="noopener noreferrer" title="Test Fetch Profile">Test</a>
               ${canManage ? `
                 <button class="btn btn-sm btn-ghost-danger" onclick="deleteHandset('${cleanMac}')">Remove</button>
               ` : ''}
@@ -6237,7 +6246,7 @@
 
       const perms = isSuper ? ['Full Superadmin Access'] : (u.permissions || []);
 
-      const permPills = perms.map(p => `<span class="tag" style="margin: 2px 2px 2px 0;">${p}</span>`).join('');
+      const permPills = perms.map(p => `<span class="tag" style="margin: 2px 2px 2px 0;">${escapeHtml(String(p))}</span>`).join('');
 
       const isSelf = currentUser && currentUser.id === u.id;
 
@@ -6249,9 +6258,9 @@
 
           <td style="font-weight: 500; white-space: nowrap;">${escapeHtml(u.username)} ${isSelf ? '<span class="badge badge-secondary" style="font-size:10px; margin-left: 6px; vertical-align: middle;">YOU</span>' : ''}</td>
 
-          <td>${u.display_name}</td>
+          <td>${escapeHtml(u.display_name)}</td>
 
-          <td><span class="badge ${isSuper ? 'badge-primary' : 'badge-secondary'}">${u.role.toUpperCase()}</span></td>
+          <td><span class="badge ${isSuper ? 'badge-primary' : 'badge-secondary'}">${escapeHtml(String(u.role).toUpperCase())}</span></td>
 
           <td style="max-width: 280px;">${permPills}</td>
 
@@ -6263,7 +6272,7 @@
 
             <button class="btn btn-sm btn-secondary" onclick="editUser(${u.id})">Edit</button>
 
-            ${!isSelf ? `<button class="btn btn-sm btn-danger" onclick="deleteUser(${u.id}, '${u.username}')">Delete</button>` : ''}
+            ${!isSelf ? `<button class="btn btn-sm btn-danger" onclick="deleteUser(${u.id}, '${jsAttr(u.username)}')">Delete</button>` : ''}
 
           </td>
 
@@ -8458,11 +8467,11 @@
 
         <tr>
 
-          <td><code style="font-weight: 500;">${d.mac_address}</code></td>
+          <td><code style="font-weight: 500;">${escapeHtml(d.mac_address)}</code></td>
 
-          <td>${(d.brand || 'Yealink').toUpperCase()} ${d.model || ''}</td>
+          <td>${escapeHtml((d.brand || 'Yealink').toUpperCase())} ${escapeHtml(d.model || '')}</td>
 
-          <td><span class="font-mono">${d.ip_address}</span></td>
+          <td><span class="font-mono">${escapeHtml(d.ip_address)}</span></td>
 
           <td><span class="badge" style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a;">Pending Adoption</span></td>
 
@@ -8472,11 +8481,11 @@
 
             <div style="display: inline-flex; gap: 4px;">
 
-              <button class="btn btn-sm btn-outline" onclick="window.viewDeviceLogs('${d.mac_address}', 'discovered', { mac: '${d.mac_address}', brand: '${d.brand}', ip: '${d.ip_address}' })">Logs</button>
+              <button class="btn btn-sm btn-outline" onclick="window.viewDeviceLogs('${jsAttr(d.mac_address)}', 'discovered', { mac: '${jsAttr(d.mac_address)}', brand: '${jsAttr(d.brand)}', ip: '${jsAttr(d.ip_address)}' })">Logs</button>
 
-              <button class="btn btn-sm btn-primary" onclick="window.openAdoptModal('${d.mac_address}', '${d.brand}', '${d.model}')">Adopt Device</button>
+              <button class="btn btn-sm btn-primary" onclick="window.openAdoptModal('${jsAttr(d.mac_address)}', '${jsAttr(d.brand)}', '${jsAttr(d.model)}')">Adopt Device</button>
 
-              <button class="btn btn-sm btn-secondary" onclick="window.ignoreDiscoveredDevice('${d.mac_address}')">Dismiss</button>
+              <button class="btn btn-sm btn-secondary" onclick="window.ignoreDiscoveredDevice('${jsAttr(d.mac_address)}')">Dismiss</button>
 
             </div>
 

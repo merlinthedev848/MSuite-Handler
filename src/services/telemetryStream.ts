@@ -150,8 +150,7 @@ export function registerSseClient(res: Response): void {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache, no-transform',
-    'X-Accel-Buffering': 'no', // Critical for Nginx proxy buffering disable
-    'Access-Control-Allow-Origin': '*'
+    'X-Accel-Buffering': 'no' // Critical for Nginx proxy buffering disable
   });
 
   // Flush initial connection comment
