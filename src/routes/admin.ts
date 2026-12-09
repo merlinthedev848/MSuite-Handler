@@ -3400,4 +3400,82 @@ router.delete('/api/admin/licenses/:id', adminAuth, requirePermission('manage_ex
   return res.json({ ok: true, message: 'User license deleted.' });
 });
 
+router.get('/api/admin/fleet/health', adminAuth, (_req: Request, res: Response) => {
+  const extStats = systemDb.prepare(`
+    SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active,
+      SUM(CASE WHEN is_active = 1 AND lower(COALESCE(pbx_status, '')) IN ('registered', 'idle', 'online', 'ok') THEN 1 ELSE 0 END) AS online,
+      SUM(CASE WHEN is_active = 1 AND lower(COALESCE(pbx_status, '')) NOT IN ('registered', 'idle', 'online', 'ok', '') THEN 1 ELSE 0 END) AS offline
+    FROM extensions
+  `).get() as { total: number; active: number; online: number; offline: number };
+
+  const licStats = systemDb.prepare(`
+    SELECT
+      SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
+      SUM(CASE WHEN status = 'suspended' THEN 1 ELSE 0 END) AS suspended,
+      SUM(CASE WHEN status = 'revoked' THEN 1 ELSE 0 END) AS revoked,
+      SUM(CASE WHEN status = 'expired' THEN 1 ELSE 0 END) AS expired,
+      SUM(CASE WHEN status = 'active' AND expires_at IS NOT NULL AND datetime(expires_at) > datetime('now') AND datetime(expires_at) <= datetime('now', '+30 days') THEN 1 ELSE 0 END) AS expiringSoon
+    FROM user_licenses
+  `).get() as { active: number; suspended: number; revoked: number; expired: number; expiringSoon: number };
+
+  const unlicensedRow = systemDb.prepare(`
+    SELECT COUNT(*) AS cnt
+    FROM extensions e
+    WHERE e.is_active = 1
+      AND NOT EXISTS (SELECT 1 FROM user_licenses ul WHERE ul.extension = e.extension AND ul.status = 'active')
+  `).get() as { cnt: number };
+
+  const handsetRow = systemDb.prepare('SELECT COUNT(*) AS total FROM physical_handsets').get() as { total: number };
+  const discStats = systemDb.prepare(`
+    SELECT
+      SUM(CASE WHEN status = 'PENDING_ADOPTION' THEN 1 ELSE 0 END) AS pendingAdoption,
+      SUM(CASE WHEN status = 'ADOPTED' THEN 1 ELSE 0 END) AS adopted
+    FROM discovered_devices
+  `).get() as { pendingAdoption: number; adopted: number };
+
+  const activityStats = systemDb.prepare(`
+    SELECT
+      COUNT(*) AS totalEvents,
+      SUM(CASE WHEN action = 'OFFLINE_ALERT' THEN 1 ELSE 0 END) AS offlineAlerts
+    FROM activity_logs
+    WHERE datetime(created_at) >= datetime('now', '-24 hours')
+  `).get() as { totalEvents: number; offlineAlerts: number };
+
+  const totalActive = Number(extStats?.active || 0);
+  const onlineCount = Number(extStats?.online || 0);
+  const offlineCount = Number(extStats?.offline || 0);
+
+  return res.json({
+    ok: true,
+    generatedAt: new Date().toISOString(),
+    extensions: {
+      total: Number(extStats?.total || 0),
+      active: totalActive,
+      online: onlineCount,
+      offline: offlineCount,
+      unknown: Math.max(0, totalActive - onlineCount - offlineCount)
+    },
+    licenses: {
+      active: Number(licStats?.active || 0),
+      suspended: Number(licStats?.suspended || 0),
+      revoked: Number(licStats?.revoked || 0),
+      expired: Number(licStats?.expired || 0),
+      expiringWithin30Days: Number(licStats?.expiringSoon || 0),
+      unlicensedActiveExtensions: Number(unlicensedRow?.cnt || 0)
+    },
+    handsets: {
+      total: Number(handsetRow?.total || 0),
+      pendingAdoption: Number(discStats?.pendingAdoption || 0),
+      adopted: Number(discStats?.adopted || 0)
+    },
+    softphones: getSocketStats(),
+    activity24h: {
+      totalEvents: Number(activityStats?.totalEvents || 0),
+      offlineAlerts: Number(activityStats?.offlineAlerts || 0)
+    }
+  });
+});
+
 export default router;

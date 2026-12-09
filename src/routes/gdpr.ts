@@ -36,38 +36,43 @@ router.delete('/api/v1/gdpr/user/:extension', adminAuth, requirePermission('mana
     }
   }
 
-  vaultDb.prepare('DELETE FROM media_vault_files WHERE uploaded_by = ?').run(extension);
+  // B-D. Atomically delete DB records & record Cryptographic Audit Certificate Hash
+  const rawCertSeed = `ERASURE:${extension}:${Date.now()}:${filesDeleted}:${executedBy}`;
+  const certHash = crypto.createHash('sha256').update(rawCertSeed).digest('hex');
 
-  // B. Delete chat messages
-  const msgResult = vaultDb.prepare(`
-    DELETE FROM messages WHERE sender_id = ? OR conversation_id = ?
-  `).run(extension, extension);
+  const purgeTx = vaultDb.transaction(() => {
+    vaultDb.prepare('DELETE FROM media_vault_files WHERE uploaded_by = ?').run(extension);
+    const msgResult = vaultDb.prepare(
+      'DELETE FROM messages WHERE sender_id = ? OR conversation_id = ?'
+    ).run(extension, extension);
+    const contactResult = vaultDb.prepare('DELETE FROM contacts WHERE extension = ?').run(extension);
 
-  // C. Delete contact directory record
-  const contactResult = vaultDb.prepare('DELETE FROM contacts WHERE extension = ?').run(extension);
+    vaultDb.prepare(`
+      INSERT INTO gdpr_audit_logs (action_type, target_extension, details, certificate_hash, executed_by)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      'RIGHT_TO_ERASURE',
+      extension,
+      `Purged ${msgResult.changes} messages and ${filesDeleted} media attachments.`,
+      certHash,
+      executedBy
+    );
 
-  // D. Generate Cryptographic Audit Certificate Hash
-  const rawCert = `ERASURE:${extension}:${Date.now()}:${msgResult.changes}:${filesDeleted}:${executedBy}`;
-  const certHash = crypto.createHash('sha256').update(rawCert).digest('hex');
+    return {
+      messagesRemoved: msgResult.changes,
+      contactsRemoved: contactResult.changes
+    };
+  });
 
-  vaultDb.prepare(`
-    INSERT INTO gdpr_audit_logs (action_type, target_extension, details, certificate_hash, executed_by)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(
-    'RIGHT_TO_ERASURE',
-    extension,
-    `Purged ${msgResult.changes} messages and ${filesDeleted} media attachments.`,
-    certHash,
-    executedBy
-  );
+  const { messagesRemoved, contactsRemoved } = purgeTx();
 
   return res.json({
     ok: true,
     action: 'USER_PURGED',
     extension,
-    messagesRemoved: msgResult.changes,
+    messagesRemoved,
     filesRemoved: filesDeleted,
-    contactsRemoved: contactResult.changes,
+    contactsRemoved,
     certificateHash: certHash,
     executedAt: new Date().toISOString()
   });
@@ -160,6 +165,38 @@ router.post(['/api/v1/gdpr/prune', '/api/admin/retention/run'], adminAuth, requi
       error: err instanceof Error ? err.message : 'Retention scrub execution failed.'
     });
   }
+});
+
+// 5. Query GDPR Erasure Audit Logs & Verify Certificate Hashes
+router.get(['/api/v1/gdpr/audit-logs', '/api/admin/gdpr/audit-logs'], adminAuth, requirePermission('manage_gdpr'), (req: Request, res: Response) => {
+  const extension = String(req.query.extension || '').trim();
+  const limitRaw = parseInt(String(req.query.limit || '100'), 10);
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, limitRaw)) : 100;
+
+  const logs = extension
+    ? vaultDb.prepare(
+        'SELECT id, action_type, target_extension, details, certificate_hash, executed_by, created_at FROM gdpr_audit_logs WHERE target_extension = ? ORDER BY id DESC LIMIT ?'
+      ).all(extension, limit)
+    : vaultDb.prepare(
+        'SELECT id, action_type, target_extension, details, certificate_hash, executed_by, created_at FROM gdpr_audit_logs ORDER BY id DESC LIMIT ?'
+      ).all(limit);
+
+  return res.json({ ok: true, count: logs.length, logs });
+});
+
+router.get(['/api/v1/gdpr/audit-logs/verify/:certificateHash', '/api/admin/gdpr/audit-logs/verify/:certificateHash'], adminAuth, requirePermission('manage_gdpr'), (req: Request, res: Response) => {
+  const certHash = String(req.params.certificateHash || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(certHash)) {
+    return res.status(400).json({ ok: false, verified: false, error: 'Invalid SHA-256 certificate hash format.' });
+  }
+  const record = vaultDb.prepare(
+    'SELECT id, action_type, target_extension, details, certificate_hash, executed_by, created_at FROM gdpr_audit_logs WHERE lower(certificate_hash) = ? LIMIT 1'
+  ).get(certHash);
+
+  if (!record) {
+    return res.status(404).json({ ok: false, verified: false, error: 'Certificate hash not found in GDPR audit log.' });
+  }
+  return res.json({ ok: true, verified: true, record });
 });
 
 export default router;

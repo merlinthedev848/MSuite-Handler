@@ -37,12 +37,12 @@ export function isLicenseExpired(expiresAt: string | null | undefined): boolean 
  * Returns the most relevant license row for an extension (preferring active licenses).
  */
 export function getLicenseForExtension(extension: string): UserLicenseRow | undefined {
-  const rows = systemDb.prepare(`
+  return systemDb.prepare(`
     SELECT * FROM user_licenses
     WHERE extension = ?
     ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, id DESC
-  `).all(String(extension).trim()) as UserLicenseRow[];
-  return rows[0];
+    LIMIT 1
+  `).get(String(extension).trim()) as UserLicenseRow | undefined;
 }
 
 /**

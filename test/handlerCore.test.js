@@ -102,3 +102,47 @@ test('chatFiles: requires authentication and blocks active web content (.html/.s
   assert.equal(src.includes("'.html'"), true);
   assert.equal(src.includes("'.svg'"), true);
 });
+
+test('sqliteAdapter: supports transactions (commit & rollback) and prepared statements', () => {
+  const os = require('os');
+  const { openSqliteDatabase } = require('../dist/database/sqliteAdapter');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msuite-handler-db-'));
+  const db = openSqliteDatabase(path.join(tmpDir, 'test.db'));
+  try {
+    db.pragma('journal_mode = WAL');
+    db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
+    const insert = db.prepare('INSERT INTO items (name) VALUES (?)');
+    const txCommit = db.transaction((names) => {
+      for (const n of names) insert.run(n);
+    });
+    txCommit(['alpha', 'beta']);
+
+    const txRollback = db.transaction(() => {
+      insert.run('gamma');
+      throw new Error('force rollback');
+    });
+    assert.throws(() => txRollback(), /force rollback/);
+
+    const rows = db.prepare('SELECT name FROM items ORDER BY id ASC').all();
+    assert.deepEqual(rows.map((r) => r.name), ['alpha', 'beta']);
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('directory, gdpr, fleet health, and licenseService optimizations & endpoints are wired', () => {
+  const dirSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/directory.ts'), 'utf8');
+  assert.equal(dirSrc.includes('WHERE address_book_id IN ('), true, 'directory must batch-fetch contacts');
+  assert.equal(dirSrc.includes('WHERE abe.address_book_id IN ('), true, 'directory must batch-fetch colleague extensions');
+
+  const licSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/licenseService.ts'), 'utf8');
+  assert.equal(licSrc.includes('LIMIT 1'), true, 'getLicenseForExtension should use LIMIT 1');
+
+  const gdprSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/gdpr.ts'), 'utf8');
+  assert.equal(gdprSrc.includes('vaultDb.transaction('), true, 'GDPR erasure should be atomic');
+  assert.equal(gdprSrc.includes('/api/v1/gdpr/audit-logs/verify/:certificateHash'), true);
+
+  const adminSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/admin.ts'), 'utf8');
+  assert.equal(adminSrc.includes("router.get('/api/admin/fleet/health'"), true);
+});

@@ -1,10 +1,10 @@
 import { MessageRow } from '../types/models';
-import Database from 'better-sqlite3';
+import { openSqliteDatabase } from './sqliteAdapter';
 import fs from 'fs';
 import { VAULT_DB_PATH } from '../config';
 import { encryptVaultText, decryptVaultText } from './cryptoVault';
 
-const vaultDb = new Database(VAULT_DB_PATH);
+const vaultDb = openSqliteDatabase(VAULT_DB_PATH);
 
 // ==============================================================================
 // High-Speed Engine & Security Tuning

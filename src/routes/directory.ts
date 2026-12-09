@@ -177,25 +177,50 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
   const results: ScopedDirectoryContact[] = [];
   const seenNumbers = new Set<string>();
 
-  const getBookContactsStmt = systemDb.prepare(`
+  const bookIds = books.map((b) => b.id);
+  const placeholders = bookIds.map(() => '?').join(',');
+
+  const contactsByBook = new Map<number, AddressBookContactRow[]>();
+  const allContactRows = systemDb.prepare(`
     SELECT id, address_book_id, name, number, extension, mobile, email, company, department, notes
     FROM address_book_contacts
-    WHERE address_book_id = ?
+    WHERE address_book_id IN (${placeholders})
     ORDER BY name COLLATE NOCASE ASC, id ASC
-  `);
+  `).all(...bookIds) as AddressBookContactRow[];
+  for (const c of allContactRows) {
+    let list = contactsByBook.get(c.address_book_id);
+    if (!list) {
+      list = [];
+      contactsByBook.set(c.address_book_id, list);
+    }
+    list.push(c);
+  }
 
-  const getBookExtensionsStmt = systemDb.prepare(`
-    SELECT e.extension, e.display_name, e.email
-    FROM address_book_extensions abe
-    JOIN extensions e ON abe.extension = e.extension
-    WHERE abe.address_book_id = ? AND e.is_active = 1
-    ORDER BY CAST(e.extension AS INTEGER) ASC, e.extension ASC
-  `);
+  const extBookIds = books.filter((b) => b.include_assigned_extensions === 1).map((b) => b.id);
+  const extensionsByBook = new Map<number, Array<{ address_book_id: number; extension: string; display_name: string; email: string }>>();
+  if (extBookIds.length > 0) {
+    const extPlaceholders = extBookIds.map(() => '?').join(',');
+    const allExtRows = systemDb.prepare(`
+      SELECT abe.address_book_id, e.extension, e.display_name, e.email
+      FROM address_book_extensions abe
+      JOIN extensions e ON abe.extension = e.extension
+      WHERE abe.address_book_id IN (${extPlaceholders}) AND e.is_active = 1
+      ORDER BY CAST(e.extension AS INTEGER) ASC, e.extension ASC
+    `).all(...extBookIds) as Array<{ address_book_id: number; extension: string; display_name: string; email: string }>;
+    for (const e of allExtRows) {
+      let list = extensionsByBook.get(e.address_book_id);
+      if (!list) {
+        list = [];
+        extensionsByBook.set(e.address_book_id, list);
+      }
+      list.push(e);
+    }
+  }
 
   for (const book of books) {
     // 1. If enabled on this address book, include colleague extensions assigned to this same book
     if (book.include_assigned_extensions === 1) {
-      const extRows = getBookExtensionsStmt.all(book.id) as Array<{ extension: string; display_name: string; email: string }>;
+      const extRows = extensionsByBook.get(book.id) || [];
       for (const e of extRows) {
         if (authExt !== '__admin__' && e.extension === authExt) continue;
         const numKey = e.extension.toLowerCase();
@@ -219,7 +244,7 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
     }
 
     // 2. Include all contacts in this address book
-    const contactRows = getBookContactsStmt.all(book.id) as AddressBookContactRow[];
+    const contactRows = contactsByBook.get(book.id) || [];
     for (const c of contactRows) {
       const primaryNum = (c.number || c.extension || c.mobile || '').trim();
       if (!primaryNum) continue;
