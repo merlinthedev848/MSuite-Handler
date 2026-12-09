@@ -1,25 +1,10 @@
-# CKM Handler Server (`handler.domain.tld`)
-### Unified VoIP Provisioning Gateway, Firmware Management Vault & Telemetry Engine
+# MSuite Handler (CKM Handler)
 
-`ckm-handler` is an enterprise communications and device provisioning server built on Node.js/TypeScript and high-performance SQLite (WAL mode). It provides complete auto-provisioning for softphones, physical IP deskphones (Yealink, Snom, Grandstream, Poly, Fanvil, Gigaset, Cisco), VoIP network gateways (TP-Link, MikroTik, Technicolor, Cisco, DrayTek, Ubiquiti, pfSense), real-time device telemetry streaming, an internal model-specific firmware repository with auto-downloading, and European GDPR data isolation.
+Unified VoIP provisioning gateway, firmware repository and GDPR data vault for the MSuite communications stack.
 
----
+## What it is
 
-## Table of Contents
-1. [Server Architecture & Key Features](#1-server-architecture--key-features)
-2. [Quickstart & VPS Deployment](#2-quickstart--vps-deployment)
-3. [Admin Dashboard Walkthrough](#3-admin-dashboard-walkthrough)
-4. [Internal Firmware Auto-Downloader & Repository](#4-internal-firmware-auto-downloader--repository)
-5. [Handset Auto-Provisioning Guide](#5-handset-auto-provisioning-guide)
-6. [Router & Network Gateway Configuration](#6-router--network-gateway-configuration)
-7. [Real-Time Device Connectivity Shell](#7-real-time-device-connectivity-shell)
-8. [GDPR Privacy & Retention Vault](#8-gdpr-privacy--retention-vault)
-9. [REST API Reference](#9-rest-api-reference)
-10. [Maintenance & Update Commands](#10-maintenance--update-commands)
-
----
-
-## 1. Server Architecture & Key Features
+MSuite Handler (historically deployed as `ckm-handler`) is an enterprise communications and device provisioning server built on Node.js/TypeScript with SQLite in WAL mode. It auto-provisions softphones, physical IP deskphones and VoIP routers, serves model-specific firmware, streams live device telemetry, and keeps personal data in an isolated, encrypted vault for GDPR compliance.
 
 ```
                ┌────────────────────────────────────────────────────────┐
@@ -43,29 +28,50 @@
       └────────────────────────────────┘   └────────────────────────────────┘
 ```
 
-- **Dual-Database Isolation**: Zero personal data in `system.db` (device MACs, network subnets, API keys, firmware metadata). All user chat messages, contacts, and media reside in encrypted `vault/comms_vault.db` and `vault/uploads/`.
-- **Top 6 Prioritized Handsets**: Native manufacturer-compliant configuration engines for **Yealink** (including Next-Gen T7X & T8X), **Snom**, **Grandstream**, **Poly**, **Fanvil**, **Gigaset**, and **Cisco**.
-- **Internal Firmware Storage**: Firmwares are automatically organized in a structured internal directory per model (`data/firmware/{brand}/{model}/{filename}`), streamable via HTTP with byte ranges (`Accept-Ranges: bytes`) for Option 66 boot downloads.
-- **VoIP Router Profiles**: Pre-compiled mitigation scripts for **TP-Link** (Aginet VZ230v, EX220v, VX220-G2v, Archer AX1800, Omada SDN), **MikroTik RouterOS**, **Technicolor**, **Cisco IOS**, **DrayTek**, **Ubiquiti EdgeOS**, **pfSense/OPNsense**, and **SonicWall**.
-- **Live SSE Connectivity Shell**: Real-time server-sent events (SSE) streaming every device boot request, authentication event, Option 66 query, and security warning into an embedded web terminal.
+## What it does
 
----
+- **Dual-database isolation**: zero personal data in `system.db` (device MACs, network subnets, API keys, firmware metadata). All user chat messages, contacts and media live in the encrypted `vault/comms_vault.db` and `vault/uploads/` stores.
+- **Top-priority handset support**: manufacturer-compliant configuration engines for **Yealink** (including T7X and T8X), **Snom**, **Grandstream**, **Poly**, **Fanvil**, **Gigaset** and **Cisco**.
+- **Internal firmware repository**: binaries are organised per model (`data/firmware/{brand}/{model}/{filename}`) and streamed over HTTP with byte ranges (`Accept-Ranges: bytes`) for Option 66 boot downloads.
+- **VoIP router profiles**: pre-compiled mitigation scripts for **TP-Link** (Aginet VZ230v, EX220v, VX220-G2v, Archer AX1800, Omada SDN), **MikroTik RouterOS**, **Technicolor**, **Cisco IOS**, **DrayTek**, **Ubiquiti EdgeOS**, **pfSense/OPNsense** and **SonicWall**.
+- **Live SSE connectivity shell**: real-time server-sent events for every device boot request, authentication event, Option 66 query and security warning, rendered in an embedded web terminal.
+- **Admin dashboard**: extension and softphone management, 8-digit PIN provisioning, handset registry, router profiles, branding, PBX integration, RBAC and GDPR controls.
+- **Presence and webhooks**: Socket.IO presence updates for softphones and signed outbound `presence.changed` webhooks for other applications.
 
-## 2. Quickstart & VPS Deployment
+## How it's used
 
-### A. Debian 12 / Ubuntu 22.04+ Native Host (Recommended)
-CKM Handler runs under Node.js 20+ with PM2 process manager:
+### Prerequisites
+
+- Debian 12 or Ubuntu 22.04+ for the native installer (Node.js 20+ with PM2), or Docker with the bundled `Dockerfile`/`docker-compose.yml`.
+- A domain name and TLS termination — the supplied installer configures Nginx and Certbot; `docker-compose.yml` expects a TLS-terminating reverse proxy in front of port 3000.
+- A SIP PBX reachable from the server (Asterisk, Yeastar and compatible AMI endpoints are supported).
+
+### One-click installer (Debian 12 / Ubuntu 22.04+)
+
+The installer sets up Node.js 20, native build tools, PM2, Nginx, UFW and Certbot, then installs and starts the application in `/var/www/ckm-handler`:
+
+```bash
+sudo SERVER_DOMAIN=handler.yourdomain.com \
+     ADMIN_USER=admin \
+     ADMIN_PASS='YourStrongSecurePassword2026!' \
+     PBX_SERVER=pbx.yourdomain.com \
+     bash install-merlinsip-backend.sh
+```
+
+`install-ckm-handler.sh` is an alias for the same script. Review the script before running it and set your own domain, credentials and PBX values — the defaults in the repository are examples only.
+
+### Manual install (Debian 12 / Ubuntu 22.04+)
 
 ```bash
 # 1. Clone repository
 git clone https://github.com/merlinthedev848/MSuite-Handler.git /root/MSuite-Handler
 cd /root/MSuite-Handler
 
-# 2. Copy files to production web directory
+# 2. Copy files to the production web directory
 mkdir -p /var/www/ckm-handler
 cp -r /root/MSuite-Handler/* /var/www/ckm-handler/
 
-# 3. Install dependencies & build TypeScript
+# 3. Install dependencies and build TypeScript
 cd /var/www/ckm-handler
 npm install
 npm run build
@@ -76,21 +82,50 @@ pm2 save
 pm2 startup
 ```
 
-### B. Environment Configuration (`.env`)
-Create or edit `/var/www/ckm-handler/.env`:
-```ini
-PORT=3000
-SERVER_DOMAIN=handler.yourdomain.com
-APP_SECRET_KEY=YourSuperSecret64CharacterKeyHere
-ADMIN_USER=admin
-ADMIN_PASS=YourStrongSecurePassword2026!
-DATA_DIR=/var/www/ckm-handler/data
-PBX_SERVER=pbx.yourdomain.com
-PBX_PORT=5060
-PBX_TRANSPORT=UDP
+For development, run `npm run dev` (ts-node) or `npm start` after building. `npm test` runs the Node test suite and `npm run lint` checks `public/admin/app.js` and `src`.
+
+### Docker
+
+```bash
+docker compose up -d --build
 ```
 
-### C. Nginx Reverse Proxy & SSL Setup
+The container listens on port 3000, persists `/data` as a volume and exposes a `/api/health` healthcheck. Override the example `environment` values in `docker-compose.yml` or point them at a `.env` file before deploying.
+
+### Configuration
+
+Copy `.env.example` to `.env` and adjust it. Key variables:
+
+```ini
+NODE_ENV=production
+PORT=3000
+SERVER_DOMAIN=handler.example.com
+PUBLIC_BASE_URL=https://handler.example.com
+ADMIN_USER=admin
+ADMIN_PASS=
+APP_SECRET_KEY=
+DATA_ENCRYPTION_KEY=
+DATA_DIR=./data
+FIRMWARE_DIR=./firmware
+PBX_SERVER=pbx.example.com
+PBX_PORT=5060
+PBX_TRANSPORT=udp
+LICENSE_KEY=
+ALLOWED_ORIGINS=
+TRUST_PROXY=1
+CENTRAL_HANDLER_HOST=
+SMTP_ALLOW_SELF_SIGNED=false
+ALLOW_PLAINTEXT_PIN_RESPONSE=false
+ALLOW_INSECURE_PIN_HTTP=false
+```
+
+- Leave `ADMIN_PASS` and `APP_SECRET_KEY` blank to let the app generate unique values and persist them under `DATA_DIR` (`.admin_initial_pass` / `.app_secret_key`).
+- `ALLOWED_ORIGINS` is a comma-separated allowlist for cross-origin browser requests; leave it blank to deny them (same-origin admin UI still works).
+- Set `TRUST_PROXY=1` when running behind a single Nginx/Caddy/Cloudflare hop so client IP rate limits work.
+- Provisioning clients receive an encrypted `CKM-ENC-V1` envelope by default. Only enable plaintext SIP credentials for legacy clients that cannot decrypt.
+
+### Nginx reverse proxy
+
 ```nginx
 server {
     server_name handler.yourdomain.com;
@@ -112,37 +147,61 @@ server {
 }
 ```
 
----
+### Admin dashboard walkthrough
 
-## 3. Admin Dashboard Walkthrough
+Access the dashboard at `https://handler.yourdomain.com/admin`:
 
-Access the web dashboard at `https://handler.yourdomain.com/admin`:
+1. **System overview**: live PBX socket connectivity, uptime, SQLite WAL health, enrolled extensions and real-time connectivity statistics.
+2. **SIP extensions & softphones**: create extensions in one click, generate temporary **8-digit PINs** (for example `48291044`) for zero-touch softphone login, and produce customer welcome cards with deep-link setup URLs (`merlinsip://provision?code=...`).
+3. **Physical IP handsets**: search and manage enrolled MAC addresses, test links and per-device profile overrides; use the Universal Profile & Firmware Explorer to compile profiles for 60+ models and download firmwares into internal storage.
+4. **VoIP routers & network gateways**: track deployed sites, voice VLAN IDs and subnets, and generate router scripts for MikroTik, TP-Link, Technicolor, Cisco, DrayTek and others.
+5. **Live connectivity shell**: SSE stream of device requests, registration events and firmware downloads, filterable by `SYSTEM`, `DESKPHONE`, `SOFTPHONE`, `ROUTER`, `FIRMWARE` and `SECURITY`.
+6. **Softphone branding**: theme colour picker, organisation name and logo upload synchronised to all softphones.
+7. **PBX & integration gateways**: PBX address, SIP transport, API key generation and Asterisk AMI extension import.
+8. **GDPR retention vault**: configure retention (for example 90 days), enable automated pruning and execute Article 17 erasure with SHA-256 audit certificates.
+9. **Administrator users & RBAC**: granular permissions (`manage_extensions`, `manage_handsets`, `manage_routers`, `view_shell`, `manage_branding`, `gdpr_admin`).
 
-1. **System Overview**: Live component telemetry (PBX socket connectivity, system uptime, SQLite WAL health, enrolled extensions, and real-time connectivity statistics).
-2. **SIP Extensions & Softphones**:
-   - Create extensions with 1 click.
-   - Generate temporary **8-Digit PINs** (e.g. `48291044`) for zero-touch softphone login.
-   - Generate Customer Welcome Cards with deep-link auto-setup URLs (`merlinsip://provision?code=...`).
-3. **Physical IP Handsets**:
-   - **Registered Fleet Subview**: Instant search and management of enrolled MAC addresses with test links and per-device custom profile overrides.
-   - **Universal Profile & Firmware Explorer Subview**: Interactive compiler for 60+ handset models. Allows generating profiles on the fly and auto-downloading firmwares to internal storage.
-4. **VoIP Routers & Network Gateways**:
-   - **Site Gateways Subview**: Track deployed office sites, voice VLAN IDs, and subnets.
-   - **Router Script & Profile Generator Subview**: Instant generator for MikroTik, TP-Link, Technicolor, Cisco, DrayTek, etc.
-5. **Live Connectivity Shell**:
-   - Real-time SSE streaming window capturing device requests, registration events, and firmware downloads. Filterable by category (`SYSTEM`, `DESKPHONE`, `SOFTPHONE`, `ROUTER`, `FIRMWARE`, `SECURITY`).
-6. **Softphone Branding**: Live theme color picker, organization name, and logo upload that synchronizes to all softphones.
-7. **PBX & Integration Gateways**: PBX server address, SIP transport, API key generation, and Asterisk AMI extension import.
-8. **GDPR Retention Vault**: Configure retention lifecycle (e.g. 90 days), enable automated pruning, and execute Article 17 Right-to-Erasure with SHA-256 audit certificates.
-9. **Administrator Users & RBAC**: Manage admin accounts with granular permissions (`manage_extensions`, `manage_handsets`, `manage_routers`, `view_shell`, `manage_branding`, `gdpr_admin`).
+### Handset auto-provisioning
 
----
+1. **Configure DHCP Option 66** on the office router's voice DHCP server:
 
-## 4. Internal Firmware Auto-Downloader & Repository
+   ```text
+   https://handler.domain.tld/provision/
+   ```
 
-CKM Handler includes an internal firmware repository that stores vendor binaries per device model:
+2. **Register the handset MAC** under **Physical IP Handsets** → **`+ Register Physical Handset`**: MAC address (12 hex digits), extension, brand (`yealink`, `snom`, `grandstream`, `poly`, `fanvil`, `gigaset` or `cisco`) and an optional line label.
+3. **Boot or reboot the handset**. It requests its configuration from the matching endpoint:
 
-### Directory Layout
+   - **Yealink**: `GET /provision/001565a1b2c3.cfg`
+   - **Snom**: `GET /provision/snom000413112233.xml`
+   - **Grandstream**: `GET /provision/cfg000b82f1e2d3.xml`
+   - **Poly**: `GET /provision/0004f2112233-phone.cfg`
+   - **Fanvil**: `GET /provision/00a0bcf1e2d3.xml`
+   - **Gigaset**: `GET /provision/0001e3112233.xml`
+   - **Cisco**: `GET /provision/spa001565a1b2c3.cfg`
+
+The server renders manufacturer-compliant configuration, applies VLAN 20 and DSCP 46 QoS, configures BLF keys, sets the phonebook URL and tells the phone to fetch firmware when required.
+
+### Router & gateway configuration
+
+MSuite Handler generates deployment scripts that prevent VoIP packet corruption:
+
+- **TP-Link**: Aginet VZ230v, EX220v, VX220-G2v, Archer AX1800 (AX20/AX21/AX23), Omada SDN (ER605, ER7206, ER8411).
+- **MikroTik**: RouterOS v6/v7 (`.rsc`) with FastTrack bypass and SIP helper kill.
+- **Technicolor / Thomson**: Homeware 17/18/19 and OpenWrt (`.sh` UCI scripts).
+- **Cisco**: IOS XE ISR 1000/4000, Small Business RV-series and Catalyst 8000 (`.cfg` MQC QoS scripts).
+- **DrayTek**: Vigor 2865, 2866 and 2927 series text configs.
+- **Ubiquiti**: EdgeRouter / UniFi Gateway shell commands.
+- **pfSense / OPNsense**: packet filter and dnsmasq Option 66 settings.
+
+Generate a profile under **VoIP Routers** → **`+ New Router Profile`** with site name, brand, model, voice VLAN (for example `20`) and subnet (for example `10.20.0.1/24`). The profile can be edited, downloaded or fetched on boot:
+
+```bash
+curl -sSL https://handler.domain.tld/provision/router/{id}.rsc | rsc
+```
+
+### Firmware repository
+
 ```text
 /data/firmware/
 ├── yealink/
@@ -172,108 +231,41 @@ CKM Handler includes an internal firmware repository that stores vendor binaries
         └── routeros-7.16.1-mmips.npk
 ```
 
-### Features
-1. **Auto-Download to Server**: In the Handset or Router Explorer, select any model and click **`⚡ Auto-Download to Server`**. The server fetches the stable release directly from vendor repositories, validates file integrity, computes SHA-256, and stores it in the model directory.
-2. **Batch Sync**: Click **`⚡ Auto-Download All Stable Firmwares`** to queue background synchronization of all stable packages across all brands.
-3. **Manual / Custom Binary Upload**: For models requiring vendor portal credentials (e.g. Cisco Smart Account), click **`⬆️ Upload File`** to upload binaries (up to 350 MB) directly into the model directory.
-4. **HTTP Device Streaming**: Devices automatically fetch firmwares using HTTP byte ranges (`206 Partial Content`) via:
-   ```text
-   https://handler.domain.tld/firmware/{brand}/{model}/{filename}
-   https://handler.domain.tld/firmware/{brand}/{filename}
-   ```
+- **Auto-download to server**: in the Handset or Router Explorer, select a model and click **`⚡ Auto-Download to Server`**. The server fetches the stable release from the vendor, validates integrity, computes SHA-256 and stores it in the model directory.
+- **Batch sync**: click **`⚡ Auto-Download All Stable Firmwares`** to queue background synchronisation across all brands.
+- **Manual upload**: for vendors that require portal credentials (for example Cisco Smart Account), click **`⬆️ Upload File`** to upload a binary (up to 350 MB) directly into the model directory.
+- **Device streaming**: devices fetch firmware with HTTP byte ranges (`206 Partial Content`):
 
----
+  ```text
+  https://handler.domain.tld/firmware/{brand}/{model}/{filename}
+  https://handler.domain.tld/firmware/{brand}/{filename}
+  ```
 
-## 5. Handset Auto-Provisioning Guide
+### Live connectivity shell
 
-### Step 1: Configure Local Router DHCP Option 66
-Configure your office router's Voice DHCP server with Option 66 pointing to CKM Handler:
-```text
-https://handler.domain.tld/provision/
-```
+Open the **Device Connectivity Shell** tab, or click **`>_ Shell`** in the navigation bar to open the bottom drawer.
 
-### Step 2: Register Handset MAC in Admin Portal
-Navigate to **Physical IP Handsets** > **`+ Register Physical Handset`**:
-- **MAC Address**: `001565A1B2C3` (12 hex digits)
-- **Extension**: Select assigned extension (e.g. `101`)
-- **Brand**: `yealink`, `snom`, `grandstream`, `poly`, `fanvil`, `gigaset`, or `cisco`
-- **Line Label**: `Sales Office` (optional custom display name)
+- **Real-time SSE stream** from `/api/admin/shell/stream`.
+- **Filters**: `ALL`, `DESKPHONE`, `SOFTPHONE`, `ROUTER`, `FIRMWARE`, `SECURITY`.
+- **Grep search** by IP, extension, MAC or status.
+- **Export** the buffer to a `.log` file in one click.
 
-### Step 3: Boot or Reboot Handset
-When powered on, the handset requests its configuration from CKM Handler:
-- **Yealink**: `GET /provision/001565a1b2c3.cfg`
-- **Snom**: `GET /provision/snom000413112233.xml`
-- **Grandstream**: `GET /provision/cfg000b82f1e2d3.xml`
-- **Poly**: `GET /provision/0004f2112233-phone.cfg`
-- **Fanvil**: `GET /provision/00a0bcf1e2d3.xml`
-- **Gigaset**: `GET /provision/0001e3112233.xml`
-- **Cisco**: `GET /provision/spa001565a1b2c3.cfg`
+### GDPR privacy & retention vault
 
-The server renders manufacturer-compliant configurations, applies VLAN 20 and DSCP 46 QoS, configures BLF keys, sets the phonebook URL, and instructs the phone to fetch firmware if needed.
-
----
-
-## 6. Router & Network Gateway Configuration
-
-CKM Handler generates deployment scripts to eliminate VoIP packet corruption:
-
-### Supported Platforms
-- **TP-Link**: Aginet VZ230v, EX220v, VX220-G2v, Archer AX1800 (AX20/AX21/AX23), Omada SDN (ER605, ER7206, ER8411).
-- **MikroTik**: RouterOS v6 / v7 (`.rsc` format) with FastTrack bypass and SIP helper kill.
-- **Technicolor / Thomson**: Homeware 17/18/19 & OpenWrt (`.sh` UCI scripts).
-- **Cisco**: IOS XE ISR 1000/4000, Small Business RV-series, and Catalyst 8000 (`.cfg` MQC QoS scripts).
-- **DrayTek**: Vigor 2865, 2866, 2927 series text config scripts.
-- **Ubiquiti**: EdgeRouter / UniFi Gateway shell commands.
-- **pfSense / OPNsense**: Packet filter & dnsmasq Option 66 settings.
-
-### Generating a Router Script
-1. Navigate to **VoIP Routers** > **`+ New Router Profile`**.
-2. Enter Site Name, select Brand, Model, Voice VLAN (e.g. `20`), and Subnet (e.g. `10.20.0.1/24`).
-3. Click **Create Router Profile**.
-4. Click **`✏️ Edit Script`**, **`💾 Download`**, or **`🔗 Boot URL`**.
-5. Routers can fetch their bootstrap script directly on boot via:
-   ```text
-   curl -sSL https://handler.domain.tld/provision/router/{id}.rsc | rsc
-   ```
-
----
-
-## 7. Real-Time Device Connectivity Shell
-
-Access the live terminal either from the **Device Connectivity Shell** tab or by clicking **`>_ Shell`** in the top navigation bar to open the bottom drawer.
-
-- **Real-Time SSE Stream**: Automatically establishes an SSE connection to `/api/admin/shell/stream`.
-- **Filtering**: Filter logs instantly by:
-  - `ALL`: Complete traffic stream
-  - `DESKPHONE`: Hardware deskphone provisioning queries
-  - `SOFTPHONE`: MerlinSIP desktop/mobile auth & 10-minute syncs
-  - `ROUTER`: Router script boots and Option 66 DHCP requests
-  - `FIRMWARE`: Firmware download and caching events
-  - `SECURITY`: Blocked requests and invalid MAC attempts
-- **Grep Search**: Live search input to filter events by IP, extension, MAC, or status in real time.
-- **Export**: Export buffer to `.log` text file with 1 click.
-
----
-
-## 8. GDPR Privacy & Retention Vault
-
-Designed for full compliance with European data privacy regulations:
-
-| Component | Scope | Contains PII? | Retention Rules |
+| Component | Scope | Contains PII? | Retention rules |
 |---|---|---|---|
-| `data/system.db` | Operational Hardware | **NO** | Device MACs, voice subnets, SIP usernames, hashed admin logins. |
+| `data/system.db` | Operational hardware | **NO** | Device MACs, voice subnets, SIP usernames, hashed admin logins. |
 | `data/vault/comms_vault.db` | Communications | **YES** | Encrypted chat messages, recipient IDs, address book entries. |
-| `data/vault/uploads/` | Media Vault | **YES** | Voice notes, attachments, and call logs with UUID filenames. |
+| `data/vault/uploads/` | Media vault | **YES** | Voice notes, attachments and call logs with UUID filenames. |
 
-### Right to Erasure (Article 17)
-1. In Admin Portal > **GDPR Vault**, enter the target extension (e.g. `101`).
+**Right to erasure (Article 17)**
+
+1. In Admin Portal → **GDPR Vault**, enter the target extension (for example `101`).
 2. Click **Execute Right to Erasure**.
-3. All chat messages, contacts, and media files associated with that extension are deleted.
-4. Generates a tamper-proof **SHA-256 Cryptographic Audit Certificate** stored in the audit trail.
+3. All chat messages, contacts and media files associated with that extension are deleted.
+4. A tamper-proof **SHA-256 cryptographic audit certificate** is stored in the audit trail.
 
----
-
-## 9. REST API Reference
+### REST API reference
 
 | Endpoint | Method | Auth | Description |
 |---|---|---|---|
@@ -281,50 +273,46 @@ Designed for full compliance with European data privacy regulations:
 | `/provision/:filename` | GET | None | Hardware deskphone dynamic configuration boot |
 | `/firmware/:brand/:model/:filename` | GET | None | Internal model firmware binary download (supports byte ranges) |
 | `/provision/router/:identifier` | GET | None | Router deployment script bootstrap fetch |
-| `/phonebook/yealink.xml` | GET | None | Yealink XML Corporate Phonebook |
-| `/phonebook/grandstream.xml` | GET | None | Grandstream XML Corporate Phonebook |
-| `/phonebook/fanvil.xml` | GET | None | Fanvil XML Corporate Phonebook |
-| `/api/v1/contacts` | GET | None | JSON Corporate Directory for Softphones |
+| `/phonebook/yealink.xml` | GET | None | Yealink XML corporate phonebook |
+| `/phonebook/grandstream.xml` | GET | None | Grandstream XML corporate phonebook |
+| `/phonebook/fanvil.xml` | GET | None | Fanvil XML corporate phonebook |
+| `/api/v1/contacts` | GET | None | JSON corporate directory for softphones |
 | `/sip/provision/:code` | POST | None | Softphone 8-digit PIN provisioning |
 | `/api/v1/config/sync` | GET | None | 10-minute softphone dynamic config sync |
-| `/api/admin/catalogs` | GET | None | Metadata catalog of supported handsets & routers |
-| `/api/admin/catalogs/preview` | POST | None | Dynamic profile & firmware preview compiler |
-| `/api/admin/firmware/status` | GET | Admin | Status of internal firmware model directory cache |
+| `/api/admin/catalogs` | GET | None | Metadata catalog of supported handsets and routers |
+| `/api/admin/catalogs/preview` | POST | None | Dynamic profile and firmware preview compiler |
+| `/api/admin/firmware/status` | GET | Admin | Status of the internal firmware model directory cache |
 | `/api/admin/firmware/download` | POST | Admin | Trigger auto-download for a specific model |
 | `/api/admin/firmware/sync-all` | POST | Admin | Batch auto-download all stable vendor firmwares |
-| `/api/admin/firmware/upload` | POST | Admin | Upload firmware binary into model directory |
-| `/api/admin/firmware/:brand/:model`| DELETE | Admin | Purge local firmware binary from disk |
+| `/api/admin/firmware/upload` | POST | Admin | Upload a firmware binary into the model directory |
+| `/api/admin/firmware/:brand/:model` | DELETE | Admin | Purge a local firmware binary from disk |
 | `/api/admin/shell/stream` | GET | Admin | Live Server-Sent Events (SSE) telemetry stream |
 | `/api/admin/shell/history` | GET | Admin | Retrieve recent in-memory connectivity log history |
 | `/api/admin/handsets` | GET | Admin | List registered physical handsets |
 | `/api/admin/routers` | GET | Admin | List site routers and gateways |
-| `/api/v1/gdpr/user/:ext` | DELETE | Admin | GDPR Article 17 Right-to-Erasure execution |
+| `/api/v1/gdpr/user/:ext` | DELETE | Admin | GDPR Article 17 right-to-erasure execution |
 
----
+### Maintenance & update commands
 
-## 10. Maintenance & Update Commands
+Update the VPS installation from the repository, rebuild and restart PM2:
 
-### Updating the Server on VPS
-Run the automated update command:
 ```bash
 ckm-update
 ```
-*(Or `update-ckm` — pulls `https://github.com/merlinthedev848/MSuite-Handler.git`, builds TypeScript, and restarts PM2.)*
 
-### Checking Server Status & Logs
+`update-ckm` and `update-ckm-handler` are aliases. The script pulls the latest archive, preserves `data/` and `.env`, runs `npm install` and `npm run build`, then restarts the PM2 process.
+
 ```bash
+# Check status and logs
 pm2 status ckm-handler
 pm2 logs ckm-handler --lines 100
-```
 
-### Database Backup
-```bash
-# SQLite WAL safe online backup
+# SQLite WAL-safe online backup
 sqlite3 /var/www/ckm-handler/data/system.db ".backup '/var/backups/system_$(date +%F).db'"
 sqlite3 /var/www/ckm-handler/data/vault/comms_vault.db ".backup '/var/backups/vault_$(date +%F).db'"
 ```
 
-## 11. Softphone Presence Integrations
+### Softphone presence integrations
 
 MSuite SIP can publish a user's presence over the authenticated Socket.IO connection. Connect with the user's `extension` and either valid SIP `password` credentials or the configured shared app `token`, then emit:
 
@@ -334,6 +322,29 @@ socket.emit('presence_update', { status: 'busy', note: 'On a call' }, (result) =
 });
 ```
 
-Supported states are `available`, `busy`, `away`, `dnd`, and `offline`. The server stores the latest state in `extension_presence` and broadcasts `presence_changed` to connected Socket.IO clients. When the last authenticated SIP connection for an extension disconnects, the server publishes `offline`.
+Supported states are `available`, `busy`, `away`, `dnd` and `offline`. The server stores the latest state in `extension_presence` and broadcasts `presence_changed` to connected Socket.IO clients. When the last authenticated SIP connection for an extension disconnects, the server publishes `offline`.
 
-To notify other applications, create an outbound webhook subscription for the `presence.changed` event in the admin portal. Each signed webhook contains the extension, status, optional note, and update time in its `data` object. Subscribers can match the extension against the users they list. Presence events are sent only when the state or note changes.
+To notify other applications, create an outbound webhook subscription for the `presence.changed` event in the admin portal. Each signed webhook contains the extension, status, optional note and update time in its `data` object. Subscribers can match the extension against the users they list. Presence events are sent only when the state or note changes.
+
+## Tech stack
+
+- **Runtime**: Node.js 20+ (Node 22 in the container), TypeScript, Express 5.
+- **Data**: SQLite via `better-sqlite3` — `system.db` and `vault/comms_vault.db` in WAL mode.
+- **Realtime**: Socket.IO and Server-Sent Events.
+- **Files**: Multer uploads and a model-structured firmware store.
+- **Deployment**: PM2 + Nginx/Certbot installer, or Docker Compose.
+
+## Project structure
+
+```text
+src/                TypeScript server, provisioning engines and API routes
+public/admin/       Admin dashboard (index.html, app.js, style.css)
+public/pin/         Softphone PIN provisioning UI
+test/               Node test suite
+docs/               Encryption specification
+data/               Runtime databases, firmware and vault uploads (created at runtime)
+Dockerfile          Multi-stage production image
+docker-compose.yml  Single-service deployment with a persistent data volume
+install-merlinsip-backend.sh  Debian/Ubuntu one-click installer
+update.sh           In-place updater (also installed as ckm-update)
+```
