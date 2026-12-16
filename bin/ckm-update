@@ -291,6 +291,11 @@ tar -C "${APP_DIR}" \
   -cf - . 2>/dev/null | tar -C "${BACKUP_DIR}/app" -xf -
 BACKUP_READY=true
 
+OLD_LOCK_HASH=""
+if [ -f "${APP_DIR}/package-lock.json" ]; then
+  OLD_LOCK_HASH=$(compute_sha256 "${APP_DIR}/package-lock.json" 2>/dev/null || true)
+fi
+
 echo "[*] Syncing updated files into ${APP_DIR} (preserving runtime data and .env)..."
 tar -C "${STAGE_DIR}" \
   --exclude='.env' \
@@ -301,6 +306,11 @@ tar -C "${STAGE_DIR}" \
   --exclude='*.sqlite' \
   --exclude='*.log' \
   -cf - . | tar -C "${APP_DIR}" -xf -
+
+NEW_LOCK_HASH=""
+if [ -f "${APP_DIR}/package-lock.json" ]; then
+  NEW_LOCK_HASH=$(compute_sha256 "${APP_DIR}/package-lock.json" 2>/dev/null || true)
+fi
 
 if [ -f "${APP_DIR}/bin/ckm-update" ]; then
   chmod +x "${APP_DIR}/bin/ckm-update"
@@ -313,8 +323,14 @@ if [ -f "${APP_DIR}/update.sh" ]; then
 fi
 
 cd "${APP_DIR}"
-echo "[*] Installing dependencies and building TypeScript..."
-npm ci --no-audit
+export NODE_OPTIONS="--max-old-space-size=384"
+if [ ! -d "${APP_DIR}/node_modules" ] || [ -z "${OLD_LOCK_HASH}" ] || [ "${OLD_LOCK_HASH}" != "${NEW_LOCK_HASH}" ]; then
+  echo "[*] Installing dependencies (low-RAM mode)..."
+  npm install --no-audit --no-fund --prefer-offline --maxsockets=2 --jobs=1
+else
+  echo "[*] Dependencies unchanged (package-lock.json match) — skipping npm install."
+fi
+echo "[*] Building TypeScript (low-RAM mode)..."
 npm run build
 
 echo "[*] Restarting active service(s)..."
