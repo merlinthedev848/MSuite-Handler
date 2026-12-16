@@ -9,9 +9,7 @@ import systemDb, { logActivity } from '../database/systemDb';
 import { broadcastDeviceLog } from './telemetryStream';
 import { FirmwareBinaryRow } from '../types/models';
 import { HANDSET_CATALOG, ROUTER_CATALOG, DeviceModelMeta } from '../templates/catalog';
-import { assertSafeDownloadUrl, resolvePublicDownloadHost } from './urlSafety';
-
-const MAX_FIRMWARE_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
+import { assertSafeDownloadUrl } from './urlSafety';
 
 export interface FirmwareRecord {
   id?: number;
@@ -258,30 +256,24 @@ function fetchBinaryStream(
     if (redirectCount > 6) throw new Error('Too many HTTP redirects following vendor download URL.');
 
     const parsedUrl = assertSafeDownloadUrl(targetUrl);
-    const addresses = await resolvePublicDownloadHost(parsedUrl.hostname);
     const client = parsedUrl.protocol === 'https:' ? https : http;
 
-    return new Promise<{ size: number; sha256: string; contentType: string }>((resolve, reject) => {
-      const req = client.get(parsedUrl, {
-        lookup: (_hostname, options, callback) => {
-          const opts = typeof options === 'object' && options !== null ? options : {};
-          if (opts.all) {
-            (callback as unknown as (err: null, addrs: Array<{ address: string; family: number }>) => void)(null, addresses);
-          } else {
-            const selected = addresses[0];
-            callback(null, selected.address, selected.family);
-          }
-        },
-        headers: {
-          'User-Agent': 'MSuite-Handler-FirmwareDownloader/1.0',
-          'Accept': '*/*'
-        },
-        timeout: 120000 // 2 minute timeout for large binary packages
-      }, (res) => {
-      // Follow Redirects
+    const req = client.get(parsedUrl.toString(), {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) CKM-Handler-FirmwareDownloader/1.0',
+        'Accept': '*/*'
+      },
+      timeout: 120000 // 2 minute timeout for large binary packages
+    }, (res) => {
+      // Follow Redirects (re-validating against SSRF on every hop)
       if ([301, 302, 303, 307, 308].includes(res.statusCode || 0) && res.headers.location) {
-        const nextUrl = new URL(res.headers.location, targetUrl).toString();
+        const nextUrl = new URL(res.headers.location, parsedUrl.toString()).toString();
         res.resume();
+        try {
+          assertSafeDownloadUrl(nextUrl);
+        } catch (err) {
+          return reject(err);
+        }
         return resolve(fetchBinaryStream(nextUrl, destPath, redirectCount + 1));
       }
 
@@ -348,6 +340,10 @@ function fetchBinaryStream(
       });
     });
   })();
+}
+
+function validateExternalDownloadUrl(rawUrl: string): void {
+  assertSafeDownloadUrl(rawUrl);
 }
 
 function validateExternalDownloadUrl(rawUrl: string): void {

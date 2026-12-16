@@ -6,15 +6,6 @@ import systemDb from '../database/systemDb';
 import { VaultStore } from '../database/vaultDb';
 import { broadcastDeviceLog } from './telemetryStream';
 import { decryptSecret } from './credentialCrypto';
-import { dispatchWebhookEvent } from './webhookService';
-import {
-  getPresence,
-  setPresence,
-  listAllPresences,
-  isDirectConversationAuthorized,
-  getDirectConversationPeer,
-  PresenceState
-} from './presenceService';
 
 export interface ActiveSoftphoneClient {
   socketId: string;
@@ -51,39 +42,6 @@ export function getActiveSoftphones(): ActiveSoftphoneClient[] {
   return Array.from(connectedSoftphones.values()).sort((a, b) => a.extension.localeCompare(b.extension, undefined, { numeric: true }));
 }
 
-export function broadcastToSoftphones(eventName: string, payload: Record<string, unknown>, targetExtension?: string): number {
-  if (!activeIo) return 0;
-  if (targetExtension) {
-    let sent = 0;
-    for (const client of connectedSoftphones.values()) {
-      if (client.extension === targetExtension) {
-        activeIo.to(client.socketId).emit(eventName, payload);
-        sent++;
-      }
-    }
-    return sent;
-  }
-  activeIo.emit(eventName, payload);
-  return connectedSoftphones.size;
-}
-
-export function emitPresenceChanged(state: PresenceState): void {
-  if (!activeIo) return;
-  activeIo.emit('presence_changed', state);
-}
-
-function emitPresenceSnapshotToSocket(socket: Socket, selfExt: string): void {
-  try {
-    const activePresences = listAllPresences(true);
-    socket.emit('presence_snapshot', { presences: activePresences });
-    for (const p of activePresences) {
-      if (p.extension !== selfExt) {
-        socket.emit('presence_changed', p);
-      }
-    }
-  } catch {}
-}
-
 export function initializeSocketService(httpServer: HttpServer): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
     cors: {
@@ -106,24 +64,13 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
 
     // 1. Shared App Secret Key (MSuite SIP desktop/mobile clients)
     if (token && safeTokenEqual(token, APP_SECRET_KEY)) {
-      socket.data.trustedAppClient = true;
-      if (ext) {
-        try {
-          const row = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ? AND is_active = 1').get(ext) as { extension: string } | undefined;
-          if (row) socket.data.authenticatedExtension = row.extension;
-        } catch {}
-      }
       return next();
     }
 
     // 2. Valid Admin Session Token or Integration API Key
     if (token) {
       try {
-        const sess = systemDb.prepare(`
-          SELECT s.token FROM admin_sessions s
-          JOIN admin_users u ON u.id = s.user_id
-          WHERE s.token = ? AND datetime(s.expires_at) > datetime('now') AND u.is_active = 1
-        `).get(token);
+        const sess = systemDb.prepare("SELECT token FROM admin_sessions WHERE token = ? AND datetime(expires_at) > datetime('now')").get(token);
         if (sess) return next();
         const cfg = systemDb.prepare('SELECT api_key FROM server_config WHERE id = 1').get() as { api_key?: string } | undefined;
         if (cfg?.api_key && safeTokenEqual(token, cfg.api_key)) return next();
@@ -150,7 +97,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
 
   io.on('connection', (socket: Socket) => {
     const clientIp = String(socket.handshake.headers['x-forwarded-for'] || socket.handshake.address || '127.0.0.1').split(',')[0].trim();
-    const initExt = String(socket.data?.authenticatedExtension || '').trim();
+    const initExt = String(socket.handshake.auth?.extension || socket.handshake.query?.extension || '').trim();
     const initVer = String(socket.handshake.auth?.appVersion || socket.handshake.query?.appVersion || 'Unknown').trim();
     const initPlat = String(socket.handshake.auth?.platform || socket.handshake.headers['user-agent'] || 'MSuite Client').substring(0, 64);
     const nowIso = new Date().toISOString();
@@ -174,103 +121,25 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
       userAgent: socket.handshake.headers['user-agent'] as string
     });
 
-    // Auto-join personal inbox room & push initial live presence snapshot to newly connected softphone
-    if (initExt) {
-      socket.join(`ext_${initExt}`);
-      emitPresenceSnapshotToSocket(socket, initExt);
-    }
-
     // Softphone fleet telemetry registration & heartbeat
     socket.on('register_client', (info: { extension?: string; displayName?: string; appVersion?: string; platform?: string }) => {
       if (!info || typeof info !== 'object') return;
-      let boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
-      const requestedExt = String(info.extension || '').trim();
-      let newlyBound = false;
-
-      // Allow trusted APP_SECRET_KEY clients (e.g. MSuite-SIP connecting before SIP identity loads) to bind their active extension
-      if (!boundExt && socket.data?.trustedAppClient && requestedExt) {
-        try {
-          const row = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ? AND is_active = 1').get(requestedExt) as { extension: string } | undefined;
-          if (row) {
-            boundExt = row.extension;
-            socket.data.authenticatedExtension = boundExt;
-            newlyBound = true;
-          }
-        } catch {}
-      }
-
+      const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
       const existing = connectedSoftphones.get(socket.id);
       if (existing) {
         if (boundExt) {
           existing.extension = boundExt;
-          socket.join(`ext_${boundExt}`);
+        } else if (info.extension) {
+          existing.extension = String(info.extension).trim();
         }
         if (info.displayName) existing.displayName = String(info.displayName).trim();
         if (info.appVersion) existing.appVersion = String(info.appVersion).trim();
         if (info.platform) existing.platform = String(info.platform).trim().substring(0, 64);
         existing.lastSeenAt = new Date().toISOString();
       }
-
-      if (newlyBound && boundExt) {
-        broadcastDeviceLog('SOCKET', 'INFO', `Softphone client bound to Ext ${boundExt} (${info.displayName || 'MSuite Client'}, v${info.appVersion || 'Unknown'})`, {
-          deviceIdentifier: `Ext ${boundExt}`,
-          ipAddress: clientIp
-        });
-        emitPresenceSnapshotToSocket(socket, boundExt);
-      }
     });
 
-    // MSuite SIP client telemetry / diagnostic log ingestion (Live Device Shell)
-    const handleClientTelemetry = (payload: { category?: string; level?: string; message?: string; device?: string; metadata?: Record<string, unknown> }) => {
-      if (!payload || typeof payload !== 'object' || !payload.message) return;
-      const boundExt = String(socket.data?.authenticatedExtension || '').trim();
-      const rawCat = String(payload.category || 'SOFTPHONE').toUpperCase();
-      const validCats = new Set(['DESKPHONE', 'SOFTPHONE', 'MESSAGING', 'SECURITY', 'SOCKET', 'FIRMWARE', 'ROUTER', 'PBX', 'SYSTEM']);
-      const cat = (validCats.has(rawCat) ? rawCat : 'SOFTPHONE') as 'DESKPHONE' | 'SOFTPHONE' | 'MESSAGING' | 'SECURITY' | 'SOCKET' | 'FIRMWARE' | 'ROUTER' | 'PBX' | 'SYSTEM';
-      const rawLvl = String(payload.level || 'INFO').toUpperCase();
-      const validLvls = new Set(['INFO', 'SUCCESS', 'WARN', 'ERROR']);
-      const lvl = (validLvls.has(rawLvl) ? rawLvl : 'INFO') as 'INFO' | 'SUCCESS' | 'WARN' | 'ERROR';
-      const msg = String(payload.message).slice(0, 1000);
-      broadcastDeviceLog(cat, lvl, `[MSuite Client] ${msg}`, {
-        deviceIdentifier: boundExt ? `Ext ${boundExt}` : (payload.device ? String(payload.device).slice(0, 64) : socket.id),
-        ipAddress: clientIp,
-        metadata: payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : undefined
-      });
-    };
-    socket.on('telemetry:log', handleClientTelemetry);
-    socket.on('device:log', handleClientTelemetry);
-
-    // MSuite SIP presence updates are tied to the extension authenticated at connect time.
-    socket.on('presence_update', (payload: { status?: unknown; presence?: unknown; note?: unknown; displayName?: unknown }, ack?: (result: { success: boolean; error?: string; state?: PresenceState }) => void) => {
-      const extension = String(socket.data?.authenticatedExtension || '').trim();
-      if (!extension) {
-        if (typeof ack === 'function') ack({ success: false, error: 'Connect with extension and SIP credentials before publishing presence.' });
-        return;
-      }
-      const previous = getPresence(extension);
-      const rawStatus = payload?.status ?? payload?.presence;
-      const rawNote = payload?.note ?? payload?.displayName ?? '';
-      const state = setPresence(extension, rawStatus, rawNote);
-      if (!state) {
-        if (typeof ack === 'function') ack({ success: false, error: 'Unknown extension or invalid presence status.' });
-        return;
-      }
-      if (previous?.status !== state.status || previous.note !== state.note) io.emit('presence_changed', state);
-      if (typeof ack === 'function') ack({ success: true, state });
-    });
-
-    // Request current presence snapshot on demand
-    socket.on('get_presence', (_payload: unknown, ack?: (result: { success: boolean; presences?: PresenceState[]; error?: string }) => void) => {
-      if (!socket.data?.authenticatedExtension) {
-        if (typeof ack === 'function') ack({ success: false, error: 'An authenticated extension is required.' });
-        return;
-      }
-      if (typeof ack === 'function') {
-        ack({ success: true, presences: listAllPresences(false) });
-      }
-    });
-
-    // Join room for a 1-to-1 or group conversation (with strict DM participant authorization)
+    // Join room for a 1-to-1 or group conversation
     socket.on('join_conversation', (conversationId: string) => {
       const boundExt = String(socket.data?.authenticatedExtension || '').trim();
       if (!boundExt || typeof conversationId !== 'string' || !conversationId.trim() || conversationId.length > 160) return;
@@ -342,16 +211,11 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
           return;
         }
 
-        const { conversationId, messageType, content, fileName, fileSize, fileId } = payload;
-        const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension).trim() : '';
-        if (!boundExt) {
-          if (ackCallback) ackCallback({ success: false, error: 'An authenticated extension is required.' });
-          return;
-        }
-        const effectiveSenderId = boundExt;
-        const cleanConv = String(conversationId || '').trim();
+        const { conversationId, senderId, messageType, content, fileName, fileSize, fileId } = payload;
+        const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
+        const effectiveSenderId = boundExt || String(senderId || '').trim();
 
-        if (!cleanConv || cleanConv.length > 160 || !content || typeof content !== 'string' || content.length > 10000) {
+        if (!conversationId || !effectiveSenderId || !content) {
           if (ackCallback) ackCallback({ success: false, error: 'Missing required message fields.' });
           return;
         }
@@ -370,7 +234,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
 
         // Synchronous SQLite statement execution with AES-256-GCM encryption at rest
         const newRow = VaultStore.insertMessage(
-          cleanConv,
+          conversationId,
           effectiveSenderId,
           messageType || 'text',
           content,
@@ -417,8 +281,8 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
           io.to(room).emit('receive_message', broadcastPayload);
         }
 
-        broadcastDeviceLog('MESSAGING', 'INFO', `Message sent by ${effectiveSenderId} in [${cleanConv}] (${messageType || 'text'}, ${content.length} chars)`, {
-          deviceIdentifier: `Ext ${effectiveSenderId}`,
+        broadcastDeviceLog('MESSAGING', 'INFO', `Message sent by ${effectiveSenderId} in [${conversationId}] (${messageType || 'text'}, ${content.length} chars)`, {
+          deviceIdentifier: effectiveSenderId,
           ipAddress: clientIp
         });
 
@@ -445,28 +309,17 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
 
     // Real-Time Typing Indicator (DM-authorized + inbox push)
     socket.on('typing_indicator', (payload: { conversationId: string; senderId: string; isTyping: boolean }) => {
-      const boundExt = String(socket.data?.authenticatedExtension || '').trim();
-      if (!boundExt || !payload || typeof payload !== 'object' || typeof payload.conversationId !== 'string' || !payload.conversationId.trim() || payload.conversationId.length > 160) return;
-      const cleanConv = payload.conversationId.trim();
-      if (!isDirectConversationAuthorized(cleanConv, boundExt)) return;
-      const room = `conv_${cleanConv}`;
-      const peerExt = getDirectConversationPeer(cleanConv, boundExt);
-      const typingPayload = { conversationId: cleanConv, senderId: boundExt, isTyping: Boolean(payload.isTyping) };
-      if (peerExt) {
-        socket.to(room).to(`ext_${peerExt}`).emit('user_typing', typingPayload);
-      } else {
-        socket.to(room).emit('user_typing', typingPayload);
-      }
+      if (!payload || typeof payload !== 'object' || !payload.conversationId) return;
+      const boundExt = socket.data?.authenticatedExtension ? String(socket.data.authenticatedExtension) : '';
+      const room = `conv_${payload.conversationId}`;
+      socket.to(room).emit('user_typing', {
+        ...payload,
+        senderId: boundExt || payload.senderId
+      });
     });
 
     socket.on('disconnect', () => {
-      const disconnectedExtension = String(socket.data?.authenticatedExtension || '').trim();
       connectedSoftphones.delete(socket.id);
-      if (disconnectedExtension && !Array.from(connectedSoftphones.values()).some((client) => client.extension === disconnectedExtension)) {
-        const previous = getPresence(disconnectedExtension);
-        const state = setPresence(disconnectedExtension, 'offline');
-        if (state && previous?.status !== state.status) io.emit('presence_changed', state);
-      }
       console.log(`[Socket.IO] Client disconnected: ${socket.id}`);
       broadcastDeviceLog('SOCKET', 'INFO', `Softphone client WebSocket disconnected (ID: ${socket.id})`, {
         deviceIdentifier: socket.id,

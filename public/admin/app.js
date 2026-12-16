@@ -114,14 +114,7 @@
 
 
 
-    const iconSpan = document.createElement('span');
-    iconSpan.textContent = icon;
-    const messageSpan = document.createElement('span');
-    messageSpan.textContent = String(message ?? '');
-
-    toast.appendChild(iconSpan);
-    toast.appendChild(document.createTextNode(' '));
-    toast.appendChild(messageSpan);
+    toast.innerHTML = `<span>${icon}</span> <span>${escapeHtml(message)}</span>`;
 
     container.appendChild(toast);
 
@@ -1057,37 +1050,12 @@
       renderPbxInstancesTable(cachedPbxInstances);
       updatePbxSelectDropdowns(cachedPbxInstances);
       const primaryPbx = cachedPbxInstances.find(p => p.is_default) || cachedPbxInstances[0];
-      if (primaryPbx) {
-        if (primaryPbx.last_ping_status === 'CONNECTED' && primaryPbx.last_ping_rtt) {
-          const footerText = document.getElementById('sidebarHealthText');
-          const footerDot = document.getElementById('sidebarHealthDot');
-          if (footerText) footerText.textContent = `PBX: ${primaryPbx.last_ping_rtt} ms`;
-          if (footerDot) footerDot.className = 'status-dot green';
-        }
-        const activeInst = cachedPbxInstances.find(p => p.id === selectedPbxId) || primaryPbx;
-        if (activeInst) {
-          const latEl = document.getElementById('pingLatencyVal');
-          const pillEl = document.getElementById('pingStatusPill');
-          const detailsEl = document.getElementById('pingDetails');
-          const rttNum = Number(activeInst.last_ping_rtt);
-          if (latEl) {
-            latEl.textContent = Number.isFinite(rttNum) && rttNum > 0 ? `${rttNum} ms` : (activeInst.last_ping_status === 'CONNECTED' ? '< 1 ms' : '—');
-          }
-          if (pillEl) {
-            pillEl.className = `status-pill ${activeInst.last_ping_status === 'FAILED' ? 'degraded' : 'operational'}`;
-            pillEl.textContent = activeInst.last_ping_status === 'FAILED' ? 'Unreachable' : 'Connected';
-          }
-          if (detailsEl) {
-            detailsEl.textContent = `[${activeInst.name}] SIP RFC 3261 · ${activeInst.host}:${activeInst.sip_port} (${activeInst.sip_transport}) · ${activeInst.extension_count || 0} extensions · Last probe: ${Number.isFinite(rttNum) && rttNum > 0 ? rttNum + ' ms' : 'healthy'}`;
-          }
-          if (Number.isFinite(rttNum) && rttNum > 0 && typeof window.recordPbxLatencySample === 'function') {
-            window.recordPbxLatencySample(rttNum);
-          }
-        }
+      if (primaryPbx && primaryPbx.last_ping_status === 'CONNECTED' && primaryPbx.last_ping_rtt) {
+        const footerText = document.getElementById('sidebarHealthText');
+        const footerDot = document.getElementById('sidebarHealthDot');
+        if (footerText) footerText.textContent = `PBX: ${primaryPbx.last_ping_rtt} ms`;
+        if (footerDot) footerDot.className = 'status-dot green';
       }
-    }
-    if (typeof window.refreshOverviewIntelligence === 'function') {
-      window.refreshOverviewIntelligence();
     }
 
     document.getElementById('licenseBadge').textContent = `License: ${s.licenseKey || 'Active'}`;
@@ -1591,11 +1559,6 @@
         : isOnline
           ? `<span class="ext-status-pill online" title="PBX Status: ${escapeHtml(pbxStat)}"><span class="ext-status-dot"></span>Registered</span>`
           : `<span class="ext-status-pill offline" title="PBX Status: ${escapeHtml(pbxStat || 'Offline')}"><span class="ext-status-dot"></span>${escapeHtml(pbxStat || 'Offline')}</span>`;
-      const livePres = String(ext.presence_status || '').trim().toLowerCase();
-      const presenceLabels = { available: 'Available', busy: 'Busy', away: 'Away', dnd: 'DND', ringing: 'Ringing', offline: 'Offline' };
-      const presenceHtml = livePres && livePres !== 'offline' && presenceLabels[livePres]
-        ? `<span class="presence-pill presence-${escapeHtml(livePres)}" title="${ext.presence_note ? escapeHtml(ext.presence_note) : 'MSuite Live Presence'}"><span class="ext-status-dot"></span>${presenceLabels[livePres]}</span>`
-        : '';
 
       const shortPbxName = (ext.pbx_name || 'Primary').replace(/^Primary Asterisk \/ FreePBX Core$/i, 'Primary').replace(/^Primary PBX Core$/i, 'Primary');
       const showAltUser = ext.sip_username && String(ext.sip_username) !== String(ext.extension);
@@ -1651,7 +1614,7 @@
           ${ext.bound_handsets > 0 ? `<span class="badge badge-secondary">${ext.bound_handsets}</span>` : '<span class="text-muted">0</span>'}
         </td>
         <td style="white-space: nowrap;">
-          <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">${statusHtml}${presenceHtml}</div>
+          ${statusHtml}
           <div style="margin-top: 3px;">
             ${ext.license_key
               ? `<span class="badge ${ext.license_status === 'active' ? 'badge-success' : 'badge-danger'}" style="font-size: 10px; cursor: pointer;" onclick="window.manageExtensionLicense('${jsAttr(ext.extension)}')" title="License Key: ${escapeHtml(ext.license_key)} (${escapeHtml(ext.license_status || 'active')}) — Click to manage">${ext.license_status === 'active' ? '🔑 Licensed' : `🔑 ${escapeHtml(String(ext.license_status || 'inactive').toUpperCase())}`}</span>`
@@ -1873,27 +1836,14 @@
         <td><span class="badge ${b.dbType === 'system' ? 'badge-primary' : 'badge-secondary'}">${b.dbType === 'system' ? 'Operational (system.db)' : 'GDPR Vault (comms_vault.db)'}</span></td>
         <td>${(b.sizeBytes / 1024).toFixed(1)} KB</td>
         <td>${escapeHtml(new Date(b.createdAt).toLocaleString())}</td>
-        <td style="text-align: right; white-space: nowrap;">
-          <button type="button" class="btn btn-sm btn-secondary" onclick="window.verifyDbBackup('${jsAttr(b.filename)}')">Verify</button>
-          <button type="button" class="btn btn-sm btn-secondary" onclick="window.downloadDbBackup('${jsAttr(b.filename)}')">Download</button>
-        </td>
+        <td style="text-align: right;"><button type="button" class="btn btn-sm btn-secondary" onclick="window.downloadDbBackup('${jsAttr(b.filename)}')">Download</button></td>
       </tr>
     `).join('');
   }
 
-  window.verifyDbBackup = async function(filename) {
-    window.showToast(`Verifying SQLite integrity for ${filename}...`, 'info');
-    const res = await fetchJson(`/api/admin/backups/${encodeURIComponent(filename)}/verify`, { method: 'POST' });
-    if (res && res.ok) {
-      window.showToast(`${filename}: integrity_check = ${res.integrity} (${(res.sizeBytes / 1024).toFixed(1)} KB)`, 'success');
-    } else {
-      window.showToast(`${filename} verification failed: ${res?.error || res?.integrity || 'error'}`, 'error');
-    }
-  };
-
   window.downloadDbBackup = async function(filename) {
     try {
-      const token = localStorage.getItem('ckm_admin_token') || '';
+      const token = getAuthToken();
       const resp = await fetch(`/api/admin/backups/${encodeURIComponent(filename)}/download`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
@@ -1928,26 +1878,6 @@
       }
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Run Backup Now'; }
-    }
-  });
-
-  document.getElementById('btnBulkIssueLicenses')?.addEventListener('click', async () => {
-    const btn = document.getElementById('btnBulkIssueLicenses');
-    if (btn) { btn.disabled = true; }
-    try {
-      const res = await fetchJson('/api/admin/licenses/bulk-issue', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan: 'standard', maxDevices: 3 })
-      });
-      if (res && res.ok) {
-        window.showToast(res.message || `Issued ${res.issued} license(s).`, 'success');
-        await loadExtensions();
-      } else {
-        window.showToast(res?.error || 'Failed to bulk-issue licenses.', 'error');
-      }
-    } finally {
-      if (btn) { btn.disabled = false; }
     }
   });
 
@@ -2061,11 +1991,10 @@
       if (keyInput) keyInput.value = ext.license_key;
       if (statusSel) statusSel.value = ext.license_status || 'active';
       if (planSel) planSel.value = ext.license_plan || 'standard';
-      const maxDev = Number(ext.license_max_devices ?? 0);
-      if (maxInput) maxInput.value = String(Number.isFinite(maxDev) ? maxDev : 0);
+      if (maxInput) maxInput.value = String(ext.license_max_devices || 3);
       if (expInput) expInput.value = ext.license_expires_at ? String(ext.license_expires_at).slice(0, 10) : '';
       if (usageRow) usageRow.style.display = 'flex';
-      if (usageText) usageText.textContent = `Activations: ${ext.license_active_devices || 0} (Unlimited PIN generation)`;
+      if (usageText) usageText.textContent = `Active activations: ${ext.license_active_devices || 0} / ${ext.license_max_devices || 3}`;
       if (delBtn) delBtn.classList.remove('hidden');
       if (saveBtn) saveBtn.textContent = 'Save License';
     } else {
@@ -2073,7 +2002,7 @@
       if (keyInput) keyInput.value = '';
       if (statusSel) statusSel.value = 'active';
       if (planSel) planSel.value = 'standard';
-      if (maxInput) maxInput.value = '0';
+      if (maxInput) maxInput.value = '3';
       if (expInput) expInput.value = '';
       if (usageRow) usageRow.style.display = 'none';
       if (delBtn) delBtn.classList.add('hidden');
@@ -2096,7 +2025,7 @@
       extension: extNum,
       status: document.getElementById('licStatusSelect')?.value || 'active',
       plan: document.getElementById('licPlanSelect')?.value || 'standard',
-      maxDevices: Math.max(0, parseInt(document.getElementById('licMaxDevices')?.value ?? '0', 10) || 0),
+      maxDevices: parseInt(document.getElementById('licMaxDevices')?.value || '3', 10) || 3,
       expiresAt: document.getElementById('licExpiresAt')?.value || null,
       notes: document.getElementById('licNotesInput')?.value || '',
       resetDevices: Boolean(document.getElementById('licResetDevices')?.checked)
@@ -2289,10 +2218,11 @@
 
     const issueLicense = document.getElementById('addExtIssueLicense')?.checked !== false;
     const licensePlan = document.getElementById('addExtLicensePlan')?.value || 'standard';
+    const maxMap = { standard: 3, pro: 5, enterprise: 10 };
     const res = await fetchJson('/api/admin/extensions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ extension: ext, displayName: name, username: user, password: pass, email: email, pbx_id: pbxId, issueLicense, licensePlan, licenseMaxDevices: 0 })
+      body: JSON.stringify({ extension: ext, displayName: name, username: user, password: pass, email: email, pbx_id: pbxId, issueLicense, licensePlan, licenseMaxDevices: maxMap[licensePlan] || 3 })
     });
 
 
@@ -4510,7 +4440,7 @@
               <button class="btn btn-sm btn-secondary" onclick="window.viewDeviceLogs('${jsAttr(cleanMac)}', 'handset', { mac: '${jsAttr(cleanMac.toUpperCase())}', brand: '${jsAttr(h.brand)}', model: '${jsAttr(h.model || '')}', ext: '${jsAttr(h.extension)}', ip: '${jsAttr(h.ip_address || '')}' })" title="Live Telemetry & Logs">Logs</button>
               <button class="btn btn-sm btn-secondary" onclick="window.editHandsetBlf('${cleanMac}')">BLF</button>
               <button class="btn btn-sm btn-secondary" onclick="editHandsetConfig('${cleanMac}')">Edit Config</button>
-              <a class="btn btn-sm btn-secondary" href="${escapeHtml(provUrl)}" target="_blank" rel="noopener noreferrer" title="Test Fetch Profile">Test</a>
+              <a class="btn btn-sm btn-secondary" href="${provUrl}" target="_blank" rel="noopener noreferrer" title="Test Fetch Profile">Test</a>
               ${canManage ? `
                 <button class="btn btn-sm btn-ghost-danger" onclick="deleteHandset('${cleanMac}')">Remove</button>
               ` : ''}
@@ -4616,7 +4546,7 @@
 
 
 
-    document.getElementById('editHandsetTitle').textContent = `Edit Provisioning Profile &mdash; ${res.brand.toUpperCase()} ${res.model || ''}`;
+    document.getElementById('editHandsetTitle').textContent = `Edit Provisioning Profile — ${res.brand.toUpperCase()} ${res.model || ''}`;
 
     document.getElementById('editHandsetSub').textContent = `Device MAC: ${mac.toUpperCase()} | Assigned to Extension ${res.extension} (${res.displayName})`;
 
@@ -5146,7 +5076,7 @@
 
 
 
-    document.getElementById('editRouterTitle').textContent = `Edit VoIP Script &mdash; ${res.siteName} (${res.brand.toUpperCase()} ${res.model || ''})`;
+    document.getElementById('editRouterTitle').textContent = `Edit VoIP Script — ${res.siteName} (${res.brand.toUpperCase()} ${res.model || ''})`;
 
     document.getElementById('editRouterSub').textContent = `Target Platform: ${res.brand.toUpperCase()} | File: ${res.filename}`;
 
@@ -6249,7 +6179,7 @@
 
       const perms = isSuper ? ['Full Superadmin Access'] : (u.permissions || []);
 
-      const permPills = perms.map(p => `<span class="tag" style="margin: 2px 2px 2px 0;">${escapeHtml(String(p))}</span>`).join('');
+      const permPills = perms.map(p => `<span class="tag" style="margin: 2px 2px 2px 0;">${escapeHtml(p)}</span>`).join('');
 
       const isSelf = currentUser && currentUser.id === u.id;
 
@@ -6259,23 +6189,23 @@
 
         <tr>
 
-          <td style="font-weight: 500; white-space: nowrap;">${escapeHtml(u.username)} ${isSelf ? '<span class="badge badge-secondary" style="font-size:10px; margin-left: 6px; vertical-align: middle;">YOU</span>' : ''}</td>
+          <td style="font-weight: 500;">${escapeHtml(u.username)} ${isSelf ? '<span class="badge badge-secondary" style="font-size:10px;">YOU</span>' : ''}</td>
 
           <td>${escapeHtml(u.display_name)}</td>
 
-          <td><span class="badge ${isSuper ? 'badge-primary' : 'badge-secondary'}">${escapeHtml(String(u.role).toUpperCase())}</span></td>
+          <td><span class="badge ${isSuper ? 'badge-primary' : 'badge-secondary'}">${escapeHtml((u.role || '').toUpperCase())}</span></td>
 
           <td style="max-width: 280px;">${permPills}</td>
 
           <td><span class="badge ${u.is_active ? 'badge-primary' : 'badge-secondary'}">${u.is_active ? 'Active' : 'Disabled'}</span></td>
 
-          <td>${u.last_login_at ? new Date(u.last_login_at).toLocaleString() : '<span class="muted">Never logged in</span>'}</td>
+          <td>${u.last_login_at ? escapeHtml(new Date(u.last_login_at).toLocaleString()) : '<span class="muted">Never logged in</span>'}</td>
 
           <td>
 
-            <button class="btn btn-sm btn-secondary" onclick="editUser(${u.id})">Edit</button>
+            <button class="btn btn-sm btn-secondary" onclick="editUser(${Number(u.id)})">Edit</button>
 
-            ${!isSelf ? `<button class="btn btn-sm btn-danger" onclick="deleteUser(${u.id}, '${jsAttr(u.username)}')">Delete</button>` : ''}
+            ${!isSelf ? `<button class="btn btn-sm btn-danger" onclick="deleteUser(${Number(u.id)}, '${jsAttr(u.username)}')">Delete</button>` : ''}
 
           </td>
 
@@ -6901,11 +6831,11 @@
 
       const time = `${hours}:${minutes}:${seconds}.${ms}`;
 
-      const catClass = `shell-cat-${(item.category || 'system').toLowerCase()}`;
+      const catClass = `shell-cat-${escapeHtml((item.category || 'system').toLowerCase().replace(/[^a-z0-9_-]/g, ''))}`;
 
-      const lvlClass = `shell-lvl-${item.level || 'INFO'}`;
+      const lvlClass = `shell-lvl-${escapeHtml((item.level || 'INFO').replace(/[^A-Za-z0-9_-]/g, ''))}`;
 
-      const devBadge = item.deviceIdentifier ? `<span class="shell-dev">[${item.deviceIdentifier}]</span> ` : '';
+      const devBadge = item.deviceIdentifier ? `<span class="shell-dev">[${escapeHtml(item.deviceIdentifier)}]</span> ` : '';
 
 
 
@@ -6913,13 +6843,13 @@
 
         <div class="shell-entry">
 
-          <span class="shell-time">${time}</span>
+          <span class="shell-time">${escapeHtml(time)}</span>
 
-          <span class="shell-cat ${catClass}">${item.category}</span>
+          <span class="shell-cat ${catClass}">${escapeHtml(item.category)}</span>
 
-          <span class="shell-msg ${lvlClass}">${devBadge}${item.message}</span>
+          <span class="shell-msg ${lvlClass}">${devBadge}${escapeHtml(item.message)}</span>
 
-          <span class="shell-ip">${item.ipAddress || ''}</span>
+          <span class="shell-ip">${escapeHtml(item.ipAddress || '')}</span>
 
         </div>
 
@@ -7744,7 +7674,7 @@
 
           id: e.extension,
 
-          title: `Ext ${e.extension} &mdash; ${e.display_name || 'Extension'}`,
+          title: `Ext ${e.extension} — ${e.display_name || 'Extension'}`,
 
           tag: 'Extension',
 
@@ -7844,13 +7774,13 @@
 
         <div class="palette-item-left">
 
-          <span class="palette-item-icon">${item.icon}</span>
+          <span class="palette-item-icon">${escapeHtml(item.icon)}</span>
 
-          <span>${item.title}</span>
+          <span>${escapeHtml(item.title)}</span>
 
         </div>
 
-        <span class="palette-item-tag">${item.tag}</span>
+        <span class="palette-item-tag">${escapeHtml(item.tag)}</span>
 
       </div>
 
@@ -8220,7 +8150,7 @@
 
       l.id,
 
-      l.action,
+      l.event_type || l.action || '',
 
       l.details || '',
 
@@ -8478,7 +8408,7 @@
 
           <td><span class="badge" style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a;">Pending Adoption</span></td>
 
-          <td>${new Date(d.last_seen_at).toLocaleTimeString()}</td>
+          <td>${escapeHtml(new Date(d.last_seen_at).toLocaleTimeString())}</td>
 
           <td style="text-align: right;">
 
@@ -9040,7 +8970,36 @@
       return;
     }
 
-    renderFirmwareTable();
+    tbody.innerHTML = list.map(f => {
+      const isDownloaded = f.isDownloaded;
+      const statusBadge = isDownloaded 
+        ? '<span class="badge badge-success">Cached Locally</span>'
+        : f.directDownloadUrl
+          ? '<span class="badge badge-warning">Vendor Cloud</span>'
+          : '<span class="badge" style="background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1;">Vendor Portal</span>';
+
+      return `
+        <tr>
+          <td>${escapeHtml((f.brandName || '').toUpperCase())} ${escapeHtml(f.modelName)}</td>
+          <td><code>${escapeHtml(f.version)}</code></td>
+          <td><code class="text-xs">${escapeHtml(f.filename)}</code></td>
+          <td>${statusBadge}</td>
+          <td>${escapeHtml(f.fileSizeFormatted)}</td>
+          <td style="text-align: right; white-space: nowrap;">
+            ${isDownloaded 
+              ? '<span class="text-xs muted" style="color: #10b981; font-weight: 600;">Option 66 Ready</span>' 
+              : f.directDownloadUrl 
+                ? `<button class="btn btn-xs btn-primary" onclick="autoDownloadFirmware('${jsAttr(f.brandId)}', '${jsAttr(f.id)}')">Cache Locally</button>`
+                : `<div style="display: inline-flex; gap: 6px;">
+                     <button class="btn btn-xs btn-primary" onclick="window.openFirmwareUploadModal('${jsAttr(f.brandId)}', '${jsAttr(f.id)}', '${jsAttr(f.brandName)}', '${jsAttr(f.modelName)}')" title="Upload official binary file (.rom / .bin)">Upload</button>
+                     <button class="btn btn-xs btn-secondary" onclick="window.promptCustomFirmwareUrl ? window.promptCustomFirmwareUrl('${jsAttr(f.brandId)}', '${jsAttr(f.id)}', '${jsAttr(f.brandName)}', '${jsAttr(f.modelName)}') : promptCustomFirmwareUrl('${jsAttr(f.brandId)}', '${jsAttr(f.id)}', '${jsAttr(f.brandName)}', '${jsAttr(f.modelName)}')" title="Enter custom direct download URL">URL</button>
+                     ${f.portalUrl ? `<a href="${escapeHtml(f.portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-secondary" title="Open vendor support portal in new tab" style="text-decoration: none;">Portal</a>` : ''}
+                   </div>`
+            }
+          </td>
+        </tr>
+      `;
+    }).join('');
   }
 
   document.getElementById('btnSyncAllFwRepository')?.addEventListener('click', async () => {
@@ -10574,314 +10533,6 @@
         fieldEl.select();
       }, 20);
     });
-  };
-
-  // ============================================================================
-  // v2.3.0: Master API Key Mask Toggle + Scoped API Keys + Signed Webhooks UI
-  // ============================================================================
-  document.getElementById('btnToggleApiKey')?.addEventListener('click', () => {
-    const input = document.getElementById('cfgApiKey');
-    const btn = document.getElementById('btnToggleApiKey');
-    if (!input || !btn) return;
-    const showing = input.type === 'text';
-    input.type = showing ? 'password' : 'text';
-    btn.textContent = showing ? 'Show' : 'Hide';
-  });
-
-  async function loadScopedApiKeys() {
-    const tbody = document.getElementById('scopedApiKeysTableBody');
-    if (!tbody) return;
-    const data = await fetchJson('/api/admin/api-keys');
-    if (!data || !data.ok) {
-      tbody.innerHTML = '<tr><td colspan="6" class="text-center muted">Unable to load scoped API keys.</td></tr>';
-      return;
-    }
-    const keys = data.keys || [];
-    if (!keys.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="text-center muted">No scoped API keys issued yet. Create one above to connect external tools or internal services.</td></tr>';
-      return;
-    }
-    tbody.innerHTML = keys.map(k => {
-      const scopes = Array.isArray(k.scopes) ? k.scopes : [];
-      const scopeHtml = scopes.map(s => `<span class="tag" style="margin: 2px 3px 2px 0;">${escapeHtml(s)}</span>`).join('');
-      const lastUsed = k.last_used_at ? new Date(k.last_used_at).toLocaleString() : '<span class="muted">Never</span>';
-      return `
-        <tr>
-          <td style="font-weight: 500;">${escapeHtml(k.name)}</td>
-          <td><code>${escapeHtml(k.key_prefix)}...</code></td>
-          <td style="max-width: 320px;">${scopeHtml}</td>
-          <td style="white-space: nowrap;">${escapeHtml(k.rate_limit_rpm || 120)} req/min</td>
-          <td style="white-space: nowrap;">${lastUsed}</td>
-          <td style="text-align: right; white-space: nowrap;">
-            <button type="button" class="btn btn-xs btn-ghost-danger" onclick="window.revokeScopedApiKey('${jsAttr(k.id)}', '${jsAttr(k.name)}')">Revoke</button>
-          </td>
-        </tr>
-      `;
-    }).join('');
-  }
-
-  window.revokeScopedApiKey = async (id, name) => {
-    if (!confirm(`Revoke scoped API key "${name}"? Any integration using it will immediately lose access.`)) return;
-    const res = await fetchJson(`/api/admin/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (res && res.ok) {
-      window.showToast(`Revoked API key "${name}".`, 'success');
-      loadScopedApiKeys();
-    } else {
-      window.showToast(res?.error || 'Failed to revoke API key.', 'error');
-    }
-  };
-
-  document.getElementById('formCreateScopedApiKey')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const name = document.getElementById('newApiKeyName')?.value.trim();
-    const rateLimitRpm = parseInt(document.getElementById('newApiKeyRateLimit')?.value || '120', 10) || 120;
-    const scopes = Array.from(document.querySelectorAll('#apiKeyScopesGrid input[type="checkbox"]:checked')).map(cb => cb.value);
-    if (!name || !scopes.length) {
-      window.showToast('Provide a key label and select at least one scope.', 'warning');
-      return;
-    }
-    const res = await fetchJson('/api/admin/api-keys', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, scopes, rateLimitRpm })
-    });
-    if (res && res.ok && res.apiKey) {
-      const reveal = document.getElementById('newApiKeyReveal');
-      const valEl = document.getElementById('newApiKeySecretValue');
-      if (valEl) valEl.textContent = res.apiKey;
-      if (reveal) reveal.classList.remove('hidden');
-      document.getElementById('newApiKeyName').value = '';
-      window.showToast(`Issued scoped API key "${name}".`, 'success');
-      loadScopedApiKeys();
-    } else {
-      window.showToast(res?.error || 'Failed to issue scoped API key.', 'error');
-    }
-  });
-
-  document.getElementById('btnCopyNewScopedKey')?.addEventListener('click', () => {
-    const k = document.getElementById('newApiKeySecretValue')?.textContent;
-    if (k) window.copyToClipboard(k, 'Scoped API key copied!');
-  });
-
-  async function loadWebhooksList() {
-    const tbody = document.getElementById('webhooksTableBody');
-    if (!tbody) return;
-    const data = await fetchJson('/api/admin/webhooks');
-    if (!data || !data.ok) {
-      tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">Unable to load webhook subscriptions.</td></tr>';
-      return;
-    }
-    const hooks = data.webhooks || [];
-    if (!hooks.length) {
-      tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">No outbound webhooks registered yet.</td></tr>';
-      return;
-    }
-    tbody.innerHTML = hooks.map(w => {
-      const events = Array.isArray(w.events) ? w.events : ['*'];
-      const eventsHtml = events.map(ev => `<span class="tag" style="margin: 2px 3px 2px 0;">${escapeHtml(ev)}</span>`).join('');
-      return `
-        <tr>
-          <td style="font-weight: 500;">${escapeHtml(w.name)}</td>
-          <td><code class="text-xs">${escapeHtml(w.url)}</code></td>
-          <td>${eventsHtml}</td>
-          <td><span class="badge ${w.enabled ? 'badge-success' : 'badge-secondary'}">${w.enabled ? 'Active' : 'Disabled'}</span></td>
-          <td style="text-align: right; white-space: nowrap;">
-            <div class="table-actions-group" style="justify-content: flex-end;">
-              <button type="button" class="btn btn-xs btn-secondary" onclick="window.testWebhookSubscription('${jsAttr(w.id)}', '${jsAttr(w.name)}')">Test Ping</button>
-              <button type="button" class="btn btn-xs btn-ghost-danger" onclick="window.deleteWebhookSubscription('${jsAttr(w.id)}', '${jsAttr(w.name)}')">Delete</button>
-            </div>
-          </td>
-        </tr>
-      `;
-    }).join('');
-  }
-
-  window.testWebhookSubscription = async (id, name) => {
-    const res = await fetchJson(`/api/admin/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' });
-    if (res && res.ok) {
-      window.showToast(`Test event dispatched to "${name}".`, 'success');
-    } else {
-      window.showToast(res?.error || `Test delivery failed for "${name}".`, 'error');
-    }
-  };
-
-  window.deleteWebhookSubscription = async (id, name) => {
-    if (!confirm(`Delete webhook subscription "${name}"?`)) return;
-    const res = await fetchJson(`/api/admin/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (res && res.ok) {
-      window.showToast(`Deleted webhook "${name}".`, 'success');
-      loadWebhooksList();
-    } else {
-      window.showToast(res?.error || 'Failed to delete webhook.', 'error');
-    }
-  };
-
-  document.getElementById('formCreateWebhook')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const name = document.getElementById('newWebhookName')?.value.trim();
-    const url = document.getElementById('newWebhookUrl')?.value.trim();
-    const rawEvents = document.getElementById('newWebhookEvents')?.value || '*';
-    const events = rawEvents.split(',').map(s => s.trim()).filter(Boolean);
-    if (!name || !url) return;
-    const res = await fetchJson('/api/admin/webhooks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, url, events: events.length ? events : ['*'] })
-    });
-    if (res && res.ok) {
-      document.getElementById('newWebhookName').value = '';
-      document.getElementById('newWebhookUrl').value = '';
-      window.showToast(`Registered webhook "${name}". Signing secret: ${res.webhook?.secret || 'generated'}`, 'success');
-      loadWebhooksList();
-    } else {
-      window.showToast(res?.error || 'Failed to register webhook.', 'error');
-    }
-  });
-
-  // Auto-load API v2 keys & webhooks when opening Access Control & Webhooks subtab
-  document.querySelector('[data-subtab="settings-security"]')?.addEventListener('click', () => {
-    loadScopedApiKeys();
-    loadWebhooksList();
-  });
-
-  // ============================================================================
-  // v2.4.0: Midnight NOC Theme Toggle + Live Fleet Analytics & RTT Sparkline
-  // ============================================================================
-  function syncThemeToggleIcon() {
-    const iconWrap = document.getElementById('themeToggleIcon');
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    if (!iconWrap) return;
-    iconWrap.innerHTML = isDark
-      ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>'
-      : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>';
-  }
-  syncThemeToggleIcon();
-
-  document.getElementById('btnThemeToggle')?.addEventListener('click', () => {
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    if (isDark) {
-      document.documentElement.removeAttribute('data-theme');
-      try { localStorage.setItem('msuite_theme', 'light'); } catch (_) {}
-    } else {
-      document.documentElement.setAttribute('data-theme', 'dark');
-      try { localStorage.setItem('msuite_theme', 'dark'); } catch (_) {}
-    }
-    syncThemeToggleIcon();
-  });
-
-  // Real-time PBX RTT Sparkline
-  const pbxLatencyHistory = [];
-  window.recordPbxLatencySample = function(msVal) {
-    const v = Number(msVal);
-    if (!Number.isFinite(v) || v < 0) return;
-    pbxLatencyHistory.push(v);
-    if (pbxLatencyHistory.length > 20) pbxLatencyHistory.shift();
-    renderPbxLatencySparkline();
-  };
-
-  function renderPbxLatencySparkline() {
-    const svg = document.getElementById('pbxLatencySparkline');
-    const meta = document.getElementById('pbxSparklineMeta');
-    if (!svg) return;
-    const samples = pbxLatencyHistory.length >= 2
-      ? pbxLatencyHistory
-      : (pbxLatencyHistory.length === 1 ? [pbxLatencyHistory[0], pbxLatencyHistory[0]] : []);
-    if (!samples.length) return;
-
-    const min = Math.min(...samples);
-    const max = Math.max(...samples);
-    const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
-    const latest = samples[samples.length - 1];
-    if (meta) {
-      meta.textContent = `Latest: ${latest.toFixed(1)} ms · Avg: ${avg.toFixed(1)} ms · Peak: ${max.toFixed(1)} ms`;
-    }
-
-    const W = 360, H = 54, padY = 8;
-    const range = Math.max(max - min, 1);
-    const pts = samples.map((val, idx) => {
-      const x = (idx / Math.max(samples.length - 1, 1)) * (W - 8) + 4;
-      const norm = (val - min) / range;
-      const y = H - padY - norm * (H - padY * 2);
-      return [x, y];
-    });
-    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
-    const areaPath = `${linePath} L${pts[pts.length - 1][0].toFixed(1)},${H} L${pts[0][0].toFixed(1)},${H} Z`;
-    const lastPt = pts[pts.length - 1];
-
-    svg.innerHTML = `
-      <defs>
-        <linearGradient id="sparkGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.32"></stop>
-          <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.0"></stop>
-        </linearGradient>
-      </defs>
-      <path d="${areaPath}" fill="url(#sparkGrad)"></path>
-      <path d="${linePath}" fill="none" stroke="#3b82f6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path>
-      <circle cx="${lastPt[0].toFixed(1)}" cy="${lastPt[1].toFixed(1)}" r="3.6" fill="#2563eb" stroke="#ffffff" stroke-width="1.5"></circle>
-    `;
-  }
-
-  // Real-time Fleet Health & API v2 Intelligence Widget
-  window.refreshOverviewIntelligence = async function() {
-    try {
-      const [extRes, keysRes, hooksRes] = await Promise.all([
-        fetchJson('/api/admin/extensions'),
-        fetchJson('/api/admin/api-keys'),
-        fetchJson('/api/admin/webhooks')
-      ]);
-
-      const exts = (extRes && extRes.ok && Array.isArray(extRes.extensions)) ? extRes.extensions : [];
-      const total = exts.length;
-      const online = exts.filter(e => {
-        const s = String(e.pbx_status || '').trim().toLowerCase();
-        return s === 'registered' || s === 'idle';
-      }).length;
-      const offline = Math.max(total - online, 0);
-      const licensed = exts.filter(e => e.license_key && e.license_status === 'active').length;
-      const secretsReady = exts.filter(e => e.sip_password && !e.has_web_hash && !e.password_missing).length;
-
-      const pctOnline = total > 0 ? Math.round((online / total) * 100) : 0;
-      const pctLicensed = total > 0 ? Math.round((licensed / total) * 100) : 0;
-      const pctSecrets = total > 0 ? Math.round((secretsReady / total) * 100) : 0;
-
-      const C = 289.03; // 2 * pi * 46
-      const arcOnline = document.getElementById('fleetDonutOnline');
-      const arcLicensed = document.getElementById('fleetDonutLicensed');
-      if (arcOnline) arcOnline.setAttribute('stroke-dasharray', `${((pctOnline / 100) * C).toFixed(1)} ${C}`);
-      if (arcLicensed) arcLicensed.setAttribute('stroke-dasharray', `${((pctLicensed / 100) * C).toFixed(1)} ${C}`);
-
-      const elPct = document.getElementById('fleetOnlinePct');
-      if (elPct) elPct.textContent = `${pctOnline}%`;
-
-      const setBar = (textId, fillId, num, pct) => {
-        const t = document.getElementById(textId);
-        const f = document.getElementById(fillId);
-        if (t) t.textContent = `${num} / ${total}`;
-        if (f) f.style.width = `${pct}%`;
-      };
-      setBar('fleetBarOnlineText', 'fleetBarOnlineFill', online, pctOnline);
-      setBar('fleetBarLicensedText', 'fleetBarLicensedFill', licensed, pctLicensed);
-      setBar('fleetBarSecretsText', 'fleetBarSecretsFill', secretsReady, pctSecrets);
-
-      const extSub = document.getElementById('statExtSub');
-      if (extSub && total > 0) extSub.textContent = `${online} Registered · ${licensed} Licensed`;
-
-      const miniOnline = document.getElementById('miniStatOnline');
-      const miniOffline = document.getElementById('miniStatOffline');
-      if (miniOnline) miniOnline.textContent = String(online);
-      if (miniOffline) miniOffline.textContent = String(offline);
-
-      const keyCount = (keysRes && keysRes.ok && Array.isArray(keysRes.keys)) ? keysRes.keys.length : 0;
-      const hookCount = (hooksRes && hooksRes.ok && Array.isArray(hooksRes.webhooks)) ? hooksRes.webhooks.length : 0;
-      const miniKeys = document.getElementById('miniStatApiKeys');
-      const miniHooks = document.getElementById('miniStatWebhooks');
-      const apiChip = document.getElementById('chipApiV2Summary');
-      if (miniKeys) miniKeys.textContent = String(keyCount);
-      if (miniHooks) miniHooks.textContent = String(hookCount);
-      if (apiChip) apiChip.textContent = `API v2: ${keyCount} Key${keyCount === 1 ? '' : 's'} · ${hookCount} Webhook${hookCount === 1 ? '' : 's'}`;
-    } catch (_) {
-      // Non-fatal overview enrichment
-    }
   };
 
   // Close topmost open modal on Escape key

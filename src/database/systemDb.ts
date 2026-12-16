@@ -1,12 +1,12 @@
 import { ServerConfigRow } from '../types/models';
-import Database from 'better-sqlite3';
+import { openSqliteDatabase } from './sqliteAdapter';
 import fs from 'fs';
 import crypto from 'crypto';
 import { SYSTEM_DB_PATH, DEFAULT_PBX_SERVER, DEFAULT_PBX_PORT, DEFAULT_PBX_TRANSPORT, SERVER_DOMAIN, LICENSE_KEY, ADMIN_USER, ADMIN_PASS } from '../config';
 import { encryptSecret, decryptSecret, isEncryptedSecret, isWebSha256Hash } from '../services/credentialCrypto';
 import { encryptPinCode, hashPinCode, isPinCode, normalizePinCode } from '../services/pinCrypto';
 
-const systemDb = new Database(SYSTEM_DB_PATH);
+const systemDb = openSqliteDatabase(SYSTEM_DB_PATH);
 
 // ==============================================================================
 // Cryptographic Password Hashing & Timing-Safe Verification

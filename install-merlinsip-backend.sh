@@ -32,7 +32,7 @@ PBX_TRANSPORT="${PBX_TRANSPORT:-UDP}"
 LICENSE_KEY="${LICENSE_KEY:-MANAGED-STANDARD}"
 GIT_BRANCH="${GIT_BRANCH:-main}"
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-https://nexus.chriskendall.media}"
-MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-msk_Y5bHTl6j3k1bDMxqvtk_d9uGLpIv77Emxzh1nC4U8VA}"
+MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
 NEXUS_REPO="merlinthedev848/MSuite-Handler"
 
 while [[ "$#" -gt 0 ]]; do
@@ -98,6 +98,7 @@ fi
 if [ -n "${SCRIPT_DIR}" ] && [ -d "${SCRIPT_DIR}/src" ]; then
   echo "[*] Found local MSuite-Handler source at ${SCRIPT_DIR}. Copying..."
   cp -r "${SCRIPT_DIR}/src" "${SCRIPT_DIR}/public" "${APP_DIR}/"
+  cp -r "${SCRIPT_DIR}/bin" "${APP_DIR}/" 2>/dev/null || true
   cp -r "${SCRIPT_DIR}/test" "${APP_DIR}/" 2>/dev/null || true
   cp "${SCRIPT_DIR}/package.json" "${SCRIPT_DIR}/tsconfig.json" "${APP_DIR}/"
   cp "${SCRIPT_DIR}/package-lock.json" "${APP_DIR}/" 2>/dev/null || true
@@ -122,6 +123,7 @@ else
   tar -xzf "${TEMP_ARCHIVE}" --strip-components=1 -C "${TEMP_REPO}"
   rm -f "${TEMP_ARCHIVE}"
   cp -r "${TEMP_REPO}/src" "${TEMP_REPO}/public" "${APP_DIR}/"
+  cp -r "${TEMP_REPO}/bin" "${APP_DIR}/" 2>/dev/null || true
   cp -r "${TEMP_REPO}/test" "${APP_DIR}/" 2>/dev/null || true
   cp "${TEMP_REPO}/package.json" "${TEMP_REPO}/tsconfig.json" "${APP_DIR}/"
   cp "${TEMP_REPO}/package-lock.json" "${APP_DIR}/" 2>/dev/null || true
@@ -130,8 +132,8 @@ else
 fi
 
 # Set executable permission and install global update commands
-chmod +x "${APP_DIR}/update.sh" 2>/dev/null || true
-ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/ckm-update 2>/dev/null || true
+chmod +x "${APP_DIR}/update.sh" "${APP_DIR}/bin/ckm-update" 2>/dev/null || true
+ln -sfn "${APP_DIR}/bin/ckm-update" /usr/local/bin/ckm-update 2>/dev/null || true
 ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm 2>/dev/null || true
 ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm-handler 2>/dev/null || true
 

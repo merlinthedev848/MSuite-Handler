@@ -8,16 +8,6 @@ import { broadcastDeviceLog } from '../services/telemetryStream';
 import { sendEmail, SmtpConfig } from '../services/emailService';
 import { encryptSecret, decryptSecret } from '../services/credentialCrypto';
 import { assignUserLicense, authorizeExtensionLicense, getLicenseForExtension } from '../services/licenseService';
-import {
-  activePinExpirySql,
-  activePinSql,
-  getActivePinForExtension,
-  replacePinForExtension,
-  revokePinByPlainCode,
-  revokeUnclaimedPins
-} from '../services/pinService';
-import { decryptPinCode, pinLogReference } from '../services/pinCrypto';
-import { resolvePublicBaseUrl, resolvePublicHostname } from '../services/publicUrl';
 
 function escapeHtml(value: string): string {
   return String(value || '').replace(/[&<>"']/g, (ch) => {
@@ -301,7 +291,8 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
     });
   }
 
-  const hours = Math.min(Math.max(1, parseInt(String(expiryHours || 72), 10) || 72), 8760);
+  const hours = parseInt(String(expiryHours || 72), 10);
+  const pin = crypto.randomInt(10000000, 100000000).toString();
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
   const pin = replacePinForExtension(cleanExt, expiresAt);
   const pinRef = pinLogReference(pin);
@@ -402,10 +393,11 @@ router.post('/api/v1/billing/customer/pins', apiKeyAuth, async (req: Request, re
       continue;
     }
 
-    let pin = decryptPinCode(ext.active_pin);
+    let pin = ext.active_pin;
     let expiresAt = ext.pin_expires_at;
 
     if (shouldReset || !pin) {
+      pin = crypto.randomInt(10000000, 100000000).toString();
       expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
       pin = replacePinForExtension(ext.extension, expiresAt);
     }
@@ -530,7 +522,7 @@ router.post('/api/v1/billing/extension/:ext/status', apiKeyAuth, (req: Request, 
 
   if (!shouldBeActive) {
     // Invalidate any unclaimed PINs and suspend active user license when billing suspends extension
-    revokeUnclaimedPins(cleanExt);
+    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
     systemDb.prepare("UPDATE user_licenses SET status = 'suspended', updated_at = CURRENT_TIMESTAMP WHERE extension = ? AND status = 'active'").run(cleanExt);
   } else {
     systemDb.prepare("UPDATE user_licenses SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE extension = ? AND status = 'suspended'").run(cleanExt);
@@ -858,8 +850,9 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
   }
 
   // Ensure extension has an active per-user license (auto-issue if missing unless explicitly disabled)
-  if (!getLicenseForExtension(cleanExt) && req.body?.issueLicense !== false) {
-    assignUserLicense({ extension: cleanExt, assignedBy: 'integration-api' });
+  let userLicense = getLicenseForExtension(cleanExt);
+  if (!userLicense && req.body?.issueLicense !== false) {
+    userLicense = assignUserLicense({ extension: cleanExt, assignedBy: 'integration-api' });
   }
   const licenseAuth = authorizeExtensionLicense(cleanExt);
   if (!licenseAuth.authorized) {
@@ -870,7 +863,8 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
     });
   }
 
-  const hours = Math.min(Math.max(1, parseInt(expiryHours || '72', 10) || 72), 8760);
+  const pin = crypto.randomInt(10000000, 100000000).toString();
+  const hours = parseInt(expiryHours || '72', 10);
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
   const pin = replacePinForExtension(cleanExt, expiresAt);
   const pinRef = pinLogReference(pin);
@@ -924,6 +918,7 @@ router.get('/api/v1/integrations/extension/:ext/code', apiKeyAuth, (req: Request
   let expiresAt = active?.expires_at || null;
 
   if (!pin) {
+    pin = crypto.randomInt(10000000, 100000000).toString();
     expiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
     pin = replacePinForExtension(cleanExt, expiresAt);
     broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Inbound API Provisioning] Setup PIN ref ${pinLogReference(pin)} refreshed for Ext ${cleanExt}`, {

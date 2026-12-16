@@ -9,7 +9,7 @@ import dgram from 'dgram';
 import multer from 'multer';
 import systemDb, { hashPassword, verifyPassword, logActivity } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
-import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT, APP_VERSION, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS } from '../config';
+import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT, APP_VERSION, IS_DEFAULT_SECRET } from '../config';
 import { generateRouterConfig, RouterConfigParams } from '../templates/routerTemplates';
 import { HANDSET_CATALOG, ROUTER_CATALOG, generateDefaultHandsetConfig } from '../templates/catalog';
 import { siteDefaultsForPbx, substituteTemplateVariables } from './hardwareProvision';
@@ -21,10 +21,8 @@ import { licenseState } from '../services/licenseGuard';
 import {
   assignUserLicense,
   authorizeExtensionLicense,
-  bulkIssueLicensesForUnlicensed,
   getLicenseForExtension,
-  normalizeLicenseStatus,
-  syncLicensesFromAccountsServer
+  normalizeLicenseStatus
 } from '../services/licenseService';
 import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, updatePbxSyncSchedule, generateStrongSipSecret, pushExtensionSecretToYeastar, bulkProvisionMissingYeastarSecrets } from '../services/pbxSyncService';
 import { encryptSecret, decryptSecret, isWebSha256Hash } from '../services/credentialCrypto';
@@ -37,9 +35,7 @@ import { decryptPinCode, pinLogReference } from '../services/pinCrypto';
 import { resolvePublicBaseUrl, resolvePublicHostname } from '../services/publicUrl';
 import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, RouterRow, DiscoveredDeviceRow, GdprRetentionPolicyRow, PhysicalHandsetRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { getSocketStats, getActiveSoftphones } from '../services/socketService';
-import { runDatabaseBackup, listBackups, resolveBackupPath, verifyBackupIntegrity } from '../services/backupService';
-import { createScopedApiKey, listScopedApiKeys, revokeScopedApiKey, VALID_API_SCOPES } from '../services/apiKeyService';
-import { createWebhook, listWebhooks, deleteWebhook, listWebhookDeliveries, dispatchWebhookEvent } from '../services/webhookService';
+import { runDatabaseBackup, listBackups, resolveBackupPath } from '../services/backupService';
 import { registerSseClient, getRecentDeviceLogs, getFilteredDeviceLogs, clearDeviceLogs, broadcastDeviceLog } from '../services/telemetryStream';
 import { getPresenceMap } from '../services/presenceService';
 import { 
@@ -61,17 +57,13 @@ function validEmail(value: string): boolean {
   return value === '' || EMAIL_RE.test(value);
 }
 
-function escapeHtml(value: unknown): string {
-  return String(value ?? '').replace(/[&<>"']/g, (ch) => {
-    switch (ch) {
-      case '&': return '&amp;';
-      case '<': return '&lt;';
-      case '>': return '&gt;';
-      case '"': return '&quot;';
-      case "'": return '&#39;';
-      default: return ch;
-    }
-  });
+function escapeHtml(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function parseExpiryHours(value: unknown): number | null {
@@ -435,7 +427,7 @@ router.post('/api/admin/users', adminAuth, requirePermission('manage_users'), (r
 
 router.put('/api/admin/users/:id', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
   const actor = (req as AdminRequest).adminUser as AuthenticatedAdmin;
-  const id = parseInt(String(req.params.id), 10);
+  const id = parseInt(String(req.params.id || ''), 10);
   const targetUser = systemDb.prepare('SELECT * FROM admin_users WHERE id = ?').get(id) as AdminUserRow | undefined;
   if (!targetUser) {
     return res.status(404).json({ ok: false, error: 'User not found.' });
@@ -477,7 +469,7 @@ router.put('/api/admin/users/:id', adminAuth, requirePermission('manage_users'),
 });
 
 router.delete('/api/admin/users/:id', adminAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parseInt(String(req.params.id || ''), 10);
   const curUser = (req as AdminRequest).adminUser as AuthenticatedAdmin;
 
   if (curUser && curUser.id === id) {
@@ -1168,10 +1160,7 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
            COALESCE(p.host, 'pbx.chriskendall.media') as pbx_host,
            COALESCE(p.sip_port, 5060) as pbx_port,
            COALESCE(p.sip_transport, 'UDP') as pbx_transport,
-           (SELECT COALESCE(NULLIF(p2.code_enc, ''), p2.code) FROM softphone_pins p2
-              WHERE p2.extension = e.extension AND p2.claimed = 0
-                AND (p2.expires_at IS NULL OR datetime(p2.expires_at) > datetime('now'))
-              ORDER BY datetime(p2.created_at) DESC LIMIT 1) as active_pin,
+           (SELECT p2.code FROM softphone_pins p2 WHERE p2.extension = e.extension AND p2.claimed = 0 LIMIT 1) as active_pin,
            (SELECT COUNT(*) FROM physical_handsets h WHERE h.extension = e.extension) as bound_handsets,
            ul.id as license_id,
            ul.license_key as license_key,
@@ -1507,7 +1496,7 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
     userLicense = assignUserLicense({
       extension: cleanExt,
       plan: req.body?.licensePlan ? String(req.body.licensePlan) : 'standard',
-      maxDevices: req.body?.licenseMaxDevices !== undefined ? Number(req.body.licenseMaxDevices) : 0,
+      maxDevices: req.body?.licenseMaxDevices ? Number(req.body.licenseMaxDevices) : 3,
       expiresAt: req.body?.licenseExpiresAt ? String(req.body.licenseExpiresAt) : null,
       assignedBy: adminUser?.username || 'admin'
     });
@@ -1520,6 +1509,10 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
       error: licenseCheck.message
     });
   }
+
+  // 4. Issue fresh 8-digit PIN
+  const pin = crypto.randomInt(10000000, 100000000).toString();
+  const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
 
   // 4. Issue fresh 8-digit PIN
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
@@ -1800,11 +1793,12 @@ router.get('/api/admin/handsets/:mac/preview', adminAuth, (req: Request, res: Re
 
 router.get('/api/admin/handsets/:mac/log', adminAuth, (req: Request, res: Response) => {
   const limit = parseInt(String(req.query.limit || '40'), 10);
-  const found = readDeviceProvisionLog(String(req.params.mac || ''), Number.isFinite(limit) ? limit : 40);
+  const rawMac = String(req.params.mac || '');
+  const found = readDeviceProvisionLog(rawMac, Number.isFinite(limit) ? limit : 40);
   if (!found) {
     return res.status(404).json({ ok: false, error: 'No device record for that MAC.' });
   }
-  const mac = String(req.params.mac || '').toUpperCase().replace(/[^0-9A-F]/g, '');
+  const mac = rawMac.toUpperCase().replace(/[^0-9A-F]/g, '');
   const logs = found.logs.map(event => ({
     id: event.id,
     timestamp: event.at,
@@ -2053,7 +2047,7 @@ router.post('/api/admin/smtp/test', adminAuth, requirePermission('manage_pbx'), 
     text: `This is an automated test message confirming that your outbound SMTP gateway configuration is working properly on ${smtpHostLabel}.\n\nTimestamp: ${new Date().toISOString()}`,
     html: `<div style="font-family:sans-serif;padding:20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
       <h2 style="color:#2563eb;margin-top:0;">MerlinSIP SMTP Test</h2>
-      <p>This is a test notification confirming that the outbound SMTP mailer configuration on <strong>${escapeHtml(smtpHostLabel)}</strong> is functional.</p>
+      <p>This is a test notification confirming that the outbound SMTP mailer configuration on <strong>${escapeHtml(req.get('host') || 'your server')}</strong> is functional.</p>
       <p style="color:#64748b;font-size:12px;">Dispatched at: ${new Date().toUTCString()}</p>
     </div>`
   });
@@ -2123,7 +2117,7 @@ router.get('/api/admin/routers', adminAuth, (req: Request, res: Response) => {
 });
 
 router.get('/api/admin/routers/:id/preview', adminAuth, (req: Request, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parseInt(String(req.params.id || ''), 10);
   const routerRec = systemDb.prepare('SELECT * FROM routers WHERE id = ?').get(id) as any;
   if (!routerRec) {
     return res.status(404).json({ ok: false, error: 'Router profile not found.' });
@@ -2163,7 +2157,7 @@ router.get('/api/admin/routers/:id/preview', adminAuth, (req: Request, res: Resp
 });
 
 router.put('/api/admin/routers/:id/script', adminAuth, requirePermission('manage_routers'), (req: Request, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parseInt(String(req.params.id || ''), 10);
   const { customScript } = req.body;
 
   systemDb.prepare(`
@@ -2195,7 +2189,7 @@ router.post('/api/admin/routers', adminAuth, requirePermission('manage_routers')
     String(model || '').trim(),
     String(macAddress || '').trim(),
     String(lanSubnet || '192.168.1.1/24').trim(),
-    parseInt(voiceVlanId || '20', 10),
+    parseInt(String(voiceVlanId || '20'), 10) || 20,
     String(voiceSubnet || '10.20.0.1/24').trim(),
     disableSipAlg ? 1 : 0,
     enableQos ? 1 : 0,
@@ -2213,7 +2207,7 @@ router.post('/api/admin/routers', adminAuth, requirePermission('manage_routers')
 });
 
 router.delete('/api/admin/routers/:id', adminAuth, requirePermission('manage_routers'), (req: Request, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parseInt(String(req.params.id || ''), 10);
   systemDb.prepare('DELETE FROM routers WHERE id = ?').run(id);
   broadcastDeviceLog('ROUTER', 'WARN', `[Gateway Removed] Router profile #${id} deleted`, {
     deviceIdentifier: `Router #${id}`,
@@ -2223,7 +2217,7 @@ router.delete('/api/admin/routers/:id', adminAuth, requirePermission('manage_rou
 });
 
 router.get('/api/admin/routers/:id/script', adminAuth, (req: Request, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parseInt(String(req.params.id || ''), 10);
   const routerRec = systemDb.prepare('SELECT * FROM routers WHERE id = ?').get(id) as any;
   if (!routerRec) {
     return res.status(404).json({ ok: false, error: 'Router profile not found.' });
@@ -2569,7 +2563,7 @@ router.get('/branding/logo', (req: Request, res: Response) => {
       res.setHeader('Content-Type', mime);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=3600');
-      return res.sendFile(filePath);
+      return res.sendFile(path.resolve(filePath));
     }
   } catch {
     // fallback
@@ -3236,14 +3230,6 @@ router.post('/api/admin/extensions/import-csv', adminAuth, requirePermission('ma
         updated++;
       } else {
         insExtStmt.run(ext, ext, encPass, name || `Extension ${ext}`, email, customer);
-        if (req.body?.issueLicense !== false && !getLicenseForExtension(ext)) {
-          assignUserLicense({
-            extension: ext,
-            plan: 'standard',
-            maxDevices: 0,
-            assignedBy: (req as AdminRequest).adminUser?.username || 'csv-import'
-          });
-        }
         created++;
       }
     }
@@ -3271,13 +3257,8 @@ router.post('/api/admin/extensions/:ext/email-pin', adminAuth, requirePermission
   if (!ext) return res.status(404).json({ ok: false, error: `Extension ${cleanExt} not found.` });
 
   const targetEmail = String(req.body?.email || ext.email || '').trim();
-  if (!targetEmail || !EMAIL_RE.test(targetEmail)) {
+  if (!targetEmail || !targetEmail.includes('@')) {
     return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no registered email address. Click the email field to add one first.` });
-  }
-
-  const licenseAuth = authorizeExtensionLicense(cleanExt);
-  if (!licenseAuth.authorized) {
-    return res.status(403).json({ ok: false, code: licenseAuth.code, error: licenseAuth.message });
   }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
@@ -3285,56 +3266,47 @@ router.post('/api/admin/extensions/:ext/email-pin', adminAuth, requirePermission
     return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no valid SIP secret stored yet.` });
   }
 
-  // Reuse an active unclaimed PIN, or issue a fresh 72h 8-digit PIN.
-  const activePin = getActivePinForExtension(cleanExt);
-  const createdNew = !activePin;
-  const expiresAt = activePin?.expires_at || new Date(Date.now() + 72 * 3600 * 1000).toISOString();
-  const pin = activePin?.code || replacePinForExtension(cleanExt, expiresAt);
-  const pinRef = pinLogReference(pin);
+  // Reuse active unclaimed PIN or issue a fresh 72h 8-digit PIN
+  let pinRow = systemDb.prepare("SELECT code, expires_at FROM softphone_pins WHERE extension = ? AND claimed = 0 AND (expires_at IS NULL OR datetime(expires_at) > datetime('now')) LIMIT 1").get(cleanExt) as { code: string; expires_at?: string } | undefined;
+  if (!pinRow) {
+    const newPin = crypto.randomInt(10000000, 100000000).toString();
+    const expiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
+    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ? AND claimed = 0').run(cleanExt);
+    systemDb.prepare('INSERT INTO softphone_pins (code, extension, expires_at) VALUES (?, ?, ?)').run(newPin, cleanExt, expiresAt);
+    pinRow = { code: newPin, expires_at: expiresAt };
+  }
 
   const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
   const brand = cfg?.brand_name || 'MSuite SIP';
-  const baseUrl = resolvePublicBaseUrl(cfg?.data_handler_url);
   const smtpCfg: SmtpConfig = {
     host: cfg?.smtp_host || '',
     port: cfg?.smtp_port || 587,
     secure: cfg?.smtp_secure === 1,
     user: cfg?.smtp_user || '',
     pass: decryptSecret(cfg?.smtp_pass || ''),
-    from: cfg?.smtp_from || `${brand} <no-reply@${resolvePublicHostname(cfg?.data_handler_url) || SERVER_DOMAIN}>`
+    from: cfg?.smtp_from || `${brand} <no-reply@${SERVER_DOMAIN}>`
   };
 
-  const formattedPin = `${pin.slice(0, 4)} ${pin.slice(4)}`;
-  const safeBrand = escapeHtml(brand);
-  const safeDisplay = escapeHtml(ext.display_name || `Extension ${cleanExt}`);
-  const safeExt = escapeHtml(cleanExt);
-  const setupUrl = `${baseUrl}/sip/provision/${encodeURIComponent(pin)}`;
+  const formattedPin = `${pinRow.code.slice(0, 4)} ${pinRow.code.slice(4)}`;
   const emailRes = await sendEmail(smtpCfg, {
     to: targetEmail,
     subject: `${brand} Provisioning Code for Extension ${cleanExt}`,
-    text: `Hello ${ext.display_name || cleanExt},\n\nYour 8-digit ${brand} provisioning code is: ${formattedPin}\n\nOpen ${brand}, enter this code, and click Activate. This single-use code expires in 72 hours.\n\nSetup instructions: ${setupUrl}\n`,
+    text: `Hello ${ext.display_name || cleanExt},\n\nYour 8-digit ${brand} provisioning code is: ${formattedPin}\n\nOpen ${brand}, enter this code, and click Activate.\n`,
     html: `<div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;">
-      <h2 style="color:#1e293b;margin-top:0;">${safeBrand} Quick Setup</h2>
-      <p>Hello <strong>${safeDisplay}</strong>,</p>
-      <p>Enter this 8-digit activation code in <strong>${safeBrand}</strong> to automatically configure Extension <strong>${safeExt}</strong>:</p>
-      <div style="font-size:28px;font-weight:700;letter-spacing:4px;text-align:center;padding:16px;background:#f0f9ff;color:#0369a1;border-radius:8px;margin:18px 0;">${formattedPin}</div>
+      <h2 style="color:#1e293b;margin-top:0;">${escapeHtml(brand)} Quick Setup</h2>
+      <p>Hello <strong>${escapeHtml(ext.display_name || `Extension ${cleanExt}`)}</strong>,</p>
+      <p>Enter this 8-digit activation code in <strong>${escapeHtml(brand)}</strong> to automatically configure Extension <strong>${escapeHtml(cleanExt)}</strong>:</p>
+      <div style="font-size:28px;font-weight:700;letter-spacing:4px;text-align:center;padding:16px;background:#f0f9ff;color:#0369a1;border-radius:8px;margin:18px 0;">${escapeHtml(formattedPin)}</div>
       <p style="font-size:12px;color:#64748b;">This single-use code expires in 72 hours.</p>
-      <p style="font-size:12px;color:#64748b;">Setup instructions: <a href="${escapeHtml(setupUrl)}">${escapeHtml(setupUrl)}</a></p>
     </div>`
   });
 
   if (!emailRes.success) {
-    if (createdNew) revokePinByPlainCode(pin);
-    broadcastDeviceLog('SOFTPHONE', 'WARN', `[Email PIN] Delivery failed for Ext ${cleanExt} (ref ${pinRef}); ${createdNew ? 'unused PIN revoked' : 'existing PIN retained'}.`, {
-      deviceIdentifier: `Ext ${cleanExt}`,
-      ipAddress: req.ip,
-      metadata: { pinRef, createdNew }
-    });
     return res.status(502).json({ ok: false, error: emailRes.message || 'SMTP delivery failed. Check Global System Settings -> Outbound SMTP.' });
   }
 
-  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Email PIN] Dispatched 8-digit PIN ref ${pinRef} for Ext ${cleanExt} to ${targetEmail}`, { deviceIdentifier: `Ext ${cleanExt}`, ipAddress: req.ip, metadata: { pinRef } });
-  return res.json({ ok: true, message: `Provisioning PIN emailed to ${targetEmail}.`, expiresAt });
+  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[Email PIN] Dispatched 8-digit PIN for Ext ${cleanExt} to ${targetEmail}`, { deviceIdentifier: `Ext ${cleanExt}`, ipAddress: req.ip });
+  return res.json({ ok: true, code: pinRow.code, message: `Provisioning PIN ${pinRow.code} emailed to ${targetEmail}.` });
 });
 
 // 4. Automated WAL-Safe SQLite Backups
@@ -3353,12 +3325,6 @@ router.get('/api/admin/backups/:filename/download', adminAuth, requirePermission
     return res.status(404).json({ ok: false, error: 'Backup file not found.' });
   }
   return res.download(resolved, path.basename(resolved));
-});
-
-router.post('/api/admin/backups/:filename/verify', adminAuth, requirePermission('manage_pbx'), (req: Request, res: Response) => {
-  const filename = String(req.params.filename || '');
-  const result = verifyBackupIntegrity(filename);
-  return res.status(result.ok ? 200 : 400).json(result);
 });
 
 // 5. Offline Extension Alerting Configuration
@@ -3386,42 +3352,10 @@ router.post('/api/admin/alerts/config', adminAuth, requirePermission('manage_pbx
 
 // 6. Live Connected Softphone Fleet Telemetry
 router.get('/api/admin/softphones/active', adminAuth, (req: Request, res: Response) => {
-  return res.json({
-    ok: true,
-    clients: getActiveSoftphones(),
-    stats: getSocketStats(),
-    version: APP_VERSION,
-    isDefaultSecret: IS_DEFAULT_SECRET,
-    isDefaultAdminPass: IS_DEFAULT_ADMIN_PASS
-  });
+  return res.json({ ok: true, clients: getActiveSoftphones(), stats: getSocketStats(), version: APP_VERSION, isDefaultSecret: IS_DEFAULT_SECRET });
 });
 
 // 7. Per-User License Management (authorizes both license & provisioning)
-router.post('/api/admin/licenses/bulk-issue', adminAuth, requirePermission('manage_extensions'), (req: Request, res: Response) => {
-  const adminUser = (req as AdminRequest).adminUser;
-  const plan = String(req.body?.plan || 'standard').trim() || 'standard';
-  const maxDevices = Math.max(1, Math.min(100, Number(req.body?.maxDevices) || 3));
-  const result = bulkIssueLicensesForUnlicensed({
-    plan,
-    maxDevices,
-    assignedBy: adminUser?.username || 'admin'
-  });
-  logActivity('USER_LICENSE_BULK_ISSUED', `Bulk-issued ${result.issued} user license(s) (${plan})`, req.ip);
-  return res.json({ ok: true, ...result, message: `Issued ${result.issued} active license(s) to unlicensed extensions.` });
-});
-
-router.post('/api/admin/licenses/sync-accounts', adminAuth, requirePermission('manage_extensions'), async (req: Request, res: Response) => {
-  try {
-    const result = await syncLicensesFromAccountsServer(
-      req.body?.url ? String(req.body.url) : undefined,
-      req.body?.apiKey ? String(req.body.apiKey) : undefined
-    );
-    logActivity('USER_LICENSE_ACCOUNTS_SYNC', result.message, req.ip);
-    return res.status(result.ok ? 200 : 400).json(result);
-  } catch (err: unknown) {
-    return res.status(502).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
-  }
-});
 router.get('/api/admin/licenses', adminAuth, (req: Request, res: Response) => {
   const licenses = systemDb.prepare(`
     SELECT ul.*, e.display_name, e.email, e.is_active as extension_active
@@ -3494,7 +3428,7 @@ router.put('/api/admin/licenses/:id', adminAuth, requirePermission('manage_exten
   const { status, plan, maxDevices, expiresAt, notes, resetDevices } = req.body || {};
   const nextStatus = status !== undefined ? normalizeLicenseStatus(status) : existing.status;
   const nextPlan = plan !== undefined ? String(plan).trim() || 'standard' : existing.plan;
-  const nextMax = maxDevices !== undefined ? Math.max(0, Math.min(1000, Number(maxDevices) || 0)) : existing.max_devices;
+  const nextMax = maxDevices !== undefined ? Math.max(1, Math.min(100, Number(maxDevices) || 3)) : existing.max_devices;
   const nextExpires = expiresAt !== undefined ? (expiresAt ? String(expiresAt).trim() : null) : existing.expires_at;
   const nextNotes = notes !== undefined ? String(notes).trim() : existing.notes;
   const nextDevices = resetDevices ? 0 : existing.active_devices;
@@ -3524,55 +3458,82 @@ router.delete('/api/admin/licenses/:id', adminAuth, requirePermission('manage_ex
   return res.json({ ok: true, message: 'User license deleted.' });
 });
 
-// Scoped External & Internal API Keys Management
-router.get('/api/admin/api-keys', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-  return res.json({ ok: true, keys: listScopedApiKeys(), availableScopes: VALID_API_SCOPES });
-});
+router.get('/api/admin/fleet/health', adminAuth, (_req: Request, res: Response) => {
+  const extStats = systemDb.prepare(`
+    SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active,
+      SUM(CASE WHEN is_active = 1 AND lower(COALESCE(pbx_status, '')) IN ('registered', 'idle', 'online', 'ok') THEN 1 ELSE 0 END) AS online,
+      SUM(CASE WHEN is_active = 1 AND lower(COALESCE(pbx_status, '')) NOT IN ('registered', 'idle', 'online', 'ok', '') THEN 1 ELSE 0 END) AS offline
+    FROM extensions
+  `).get() as { total: number; active: number; online: number; offline: number };
 
-router.post('/api/admin/api-keys', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-  try {
-    const created = createScopedApiKey(req.body?.name, req.body?.scopes, req.body?.rateLimitRpm, req.body?.expiresInDays);
-    return res.status(201).json({ ok: true, key: created });
-  } catch (err: unknown) {
-    return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to create API key.' });
-  }
-});
+  const licStats = systemDb.prepare(`
+    SELECT
+      SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
+      SUM(CASE WHEN status = 'suspended' THEN 1 ELSE 0 END) AS suspended,
+      SUM(CASE WHEN status = 'revoked' THEN 1 ELSE 0 END) AS revoked,
+      SUM(CASE WHEN status = 'expired' THEN 1 ELSE 0 END) AS expired,
+      SUM(CASE WHEN status = 'active' AND expires_at IS NOT NULL AND datetime(expires_at) > datetime('now') AND datetime(expires_at) <= datetime('now', '+30 days') THEN 1 ELSE 0 END) AS expiringSoon
+    FROM user_licenses
+  `).get() as { active: number; suspended: number; revoked: number; expired: number; expiringSoon: number };
 
-router.delete('/api/admin/api-keys/:id', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-  const id = parseInt(String(req.params.id || ''), 10);
-  if (!id || !revokeScopedApiKey(id)) return res.status(404).json({ ok: false, error: 'API key not found.' });
-  return res.json({ ok: true, message: `API key #${id} revoked.` });
-});
+  const unlicensedRow = systemDb.prepare(`
+    SELECT COUNT(*) AS cnt
+    FROM extensions e
+    WHERE e.is_active = 1
+      AND NOT EXISTS (SELECT 1 FROM user_licenses ul WHERE ul.extension = e.extension AND ul.status = 'active')
+  `).get() as { cnt: number };
 
-// Outbound Signed Webhooks Management
-router.get('/api/admin/webhooks', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-  return res.json({ ok: true, webhooks: listWebhooks() });
-});
+  const handsetRow = systemDb.prepare('SELECT COUNT(*) AS total FROM physical_handsets').get() as { total: number };
+  const discStats = systemDb.prepare(`
+    SELECT
+      SUM(CASE WHEN status = 'PENDING_ADOPTION' THEN 1 ELSE 0 END) AS pendingAdoption,
+      SUM(CASE WHEN status = 'ADOPTED' THEN 1 ELSE 0 END) AS adopted
+    FROM discovered_devices
+  `).get() as { pendingAdoption: number; adopted: number };
 
-router.post('/api/admin/webhooks', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-  try {
-    const created = createWebhook(req.body?.name, req.body?.url, req.body?.events);
-    return res.status(201).json({ ok: true, webhook: created });
-  } catch (err: unknown) {
-    return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid webhook configuration.' });
-  }
-});
+  const activityStats = systemDb.prepare(`
+    SELECT
+      COUNT(*) AS totalEvents,
+      SUM(CASE WHEN action = 'OFFLINE_ALERT' THEN 1 ELSE 0 END) AS offlineAlerts
+    FROM activity_logs
+    WHERE datetime(created_at) >= datetime('now', '-24 hours')
+  `).get() as { totalEvents: number; offlineAlerts: number };
 
-router.delete('/api/admin/webhooks/:id', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-  const id = parseInt(String(req.params.id || ''), 10);
-  if (!id || !deleteWebhook(id)) return res.status(404).json({ ok: false, error: 'Webhook not found.' });
-  return res.json({ ok: true, message: `Webhook #${id} deleted.` });
-});
+  const totalActive = Number(extStats?.active || 0);
+  const onlineCount = Number(extStats?.online || 0);
+  const offlineCount = Number(extStats?.offline || 0);
 
-router.post('/api/admin/webhooks/:id/test', adminAuth, requirePermission('manage_settings'), async (req: Request, res: Response) => {
-  const id = parseInt(String(req.params.id || ''), 10);
-  const result = await dispatchWebhookEvent('webhook.test', { message: 'Admin triggered signed webhook test', domain: SERVER_DOMAIN }, id);
-  return res.json({ ok: result.delivered > 0, ...result });
-});
-
-router.get('/api/admin/webhooks/:id/deliveries', adminAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-  const id = parseInt(String(req.params.id || ''), 10);
-  return res.json({ ok: true, deliveries: listWebhookDeliveries(id) });
+  return res.json({
+    ok: true,
+    generatedAt: new Date().toISOString(),
+    extensions: {
+      total: Number(extStats?.total || 0),
+      active: totalActive,
+      online: onlineCount,
+      offline: offlineCount,
+      unknown: Math.max(0, totalActive - onlineCount - offlineCount)
+    },
+    licenses: {
+      active: Number(licStats?.active || 0),
+      suspended: Number(licStats?.suspended || 0),
+      revoked: Number(licStats?.revoked || 0),
+      expired: Number(licStats?.expired || 0),
+      expiringWithin30Days: Number(licStats?.expiringSoon || 0),
+      unlicensedActiveExtensions: Number(unlicensedRow?.cnt || 0)
+    },
+    handsets: {
+      total: Number(handsetRow?.total || 0),
+      pendingAdoption: Number(discStats?.pendingAdoption || 0),
+      adopted: Number(discStats?.adopted || 0)
+    },
+    softphones: getSocketStats(),
+    activity24h: {
+      totalEvents: Number(activityStats?.totalEvents || 0),
+      offlineAlerts: Number(activityStats?.offlineAlerts || 0)
+    }
+  });
 });
 
 export default router;
