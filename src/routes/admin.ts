@@ -9,7 +9,7 @@ import dgram from 'dgram';
 import multer from 'multer';
 import systemDb, { hashPassword, verifyPassword, logActivity } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
-import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT, APP_VERSION, IS_DEFAULT_SECRET } from '../config';
+import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT, APP_VERSION, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS } from '../config';
 import { generateRouterConfig, RouterConfigParams } from '../templates/routerTemplates';
 import { HANDSET_CATALOG, ROUTER_CATALOG, generateDefaultHandsetConfig } from '../templates/catalog';
 import { siteDefaultsForPbx, substituteTemplateVariables } from './hardwareProvision';
@@ -1509,10 +1509,6 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
       error: licenseCheck.message
     });
   }
-
-  // 4. Issue fresh 8-digit PIN
-  const pin = crypto.randomInt(10000000, 100000000).toString();
-  const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
 
   // 4. Issue fresh 8-digit PIN
   const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();

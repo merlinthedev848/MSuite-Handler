@@ -62,8 +62,8 @@ export function setPresence(extensionValue: string, statusValue: unknown, noteVa
   const updatedAt = new Date().toISOString();
   const previous = systemDb.prepare('SELECT status, note FROM extension_presence WHERE extension = ?').get(extension) as { status: string; note: string } | undefined;
   if (previous?.status === status && previous.note === note) {
-    const existingTs = systemDb.prepare('SELECT updated_at FROM extension_presence WHERE extension = ?').pluck().get(extension) as string;
-    return { extension, status, note, updatedAt: existingTs || updatedAt };
+    const existingRow = systemDb.prepare('SELECT updated_at FROM extension_presence WHERE extension = ?').get(extension) as { updated_at: string } | undefined;
+    return { extension, status, note, updatedAt: existingRow?.updated_at || updatedAt };
   }
 
   systemDb.prepare(`

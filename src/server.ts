@@ -3,11 +3,13 @@ import path from 'path';
 import fs from 'fs';
 import express from 'express';
 import cors from 'cors';
-import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS } from './config';
+import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS, TRUST_PROXY } from './config';
+import systemDb from './database/systemDb';
+import vaultDb from './database/vaultDb';
 import { initializeSocketService } from './services/socketService';
-import { startRetentionScheduler } from './services/retentionService';
-import { licenseGateMiddleware, startLicenseGuardDaemon } from './services/licenseGuard';
-import { startBackupScheduler } from './services/backupService';
+import { startRetentionScheduler, stopRetentionScheduler } from './services/retentionService';
+import { licenseGateMiddleware, startLicenseGuardDaemon, stopLicenseGuardDaemon } from './services/licenseGuard';
+import { startBackupScheduler, stopBackupScheduler } from './services/backupService';
 
 import softphoneProvisionRouter from './routes/softphoneProvision';
 import hardwareProvisionRouter from './routes/hardwareProvision';

@@ -119,3 +119,10 @@ export function startBackupScheduler(): void {
   }, 24 * 3600 * 1000);
   backupTimer.unref();
 }
+
+export function stopBackupScheduler(): void {
+  if (backupTimer) {
+    clearInterval(backupTimer);
+    backupTimer = null;
+  }
+}

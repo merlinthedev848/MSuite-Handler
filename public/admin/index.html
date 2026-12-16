@@ -9,7 +9,17 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/admin/style.css?v=2.1.0">
+  <link rel="stylesheet" href="/admin/style.css?v=2.7.0">
+  <script>
+    // Apply saved theme immediately before paint to avoid flash
+    (function() {
+      try {
+        if (localStorage.getItem('msuite_theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_) {}
+    })();
+  </script>
   <script>
     // Immediately populate live host domain across endpoints on DOM ready
     document.addEventListener('DOMContentLoaded', () => {
@@ -75,7 +85,7 @@
           <span class="status-dot" id="sidebarHealthDot"></span>
           <span id="sidebarHealthText">PBX: not probed</span>
         </div>
-        <span class="muted" style="font-size: 11px;">v2.1.0</span>
+        <span class="muted" style="font-size: 11px;">v2.7.0</span>
       </div>
     </aside>
 
@@ -141,11 +151,12 @@
         </div>
       </header>
 
-      <!-- TAB 1: OVERVIEW -->
       <div id="securityWarningBanner" class="alert alert-warning hidden" role="alert" style="margin: 12px 24px 0; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
         <span id="securityWarningText">Security notice: default credentials or encryption keys are active.</span>
         <button type="button" class="btn btn-xs btn-secondary" onclick="document.getElementById('securityWarningBanner')?.classList.add('hidden')">Dismiss</button>
       </div>
+
+      <!-- TAB 1: OVERVIEW -->
       <section class="tab-pane active" id="pane-overview">
         <!-- Executive NOC Command Hero -->
         <div class="system-pulse-banner noc-hero-banner">
@@ -506,33 +517,49 @@
             <p class="section-subtitle">Manage PBX extensions, AES-256-GCM credentials, per-user licenses, and 8-digit softphone provisioning PINs.</p>
           </div>
           <div class="section-header-actions">
-            <button class="btn btn-secondary" id="btnSyncPbx">
-              Sync from PBX
-            </button>
-            <button class="btn btn-secondary" id="btnOpenQuickProvModal">
-              Quick Pull & Provision
-            </button>
-            <button class="btn btn-secondary" id="btnOpenImportExtCsv" title="Import extension passwords safely from a Yeastar CSV export (read-only to PBX, AES-256-GCM encrypted in system.db)">
-              Import CSV
-            </button>
-            <button class="btn btn-primary" id="btnOpenAddExtModal">
-              + New Extension
-            </button>
+            <button class="btn btn-secondary" id="btnSyncPbx">Sync from PBX</button>
+            <button class="btn btn-secondary" id="btnOpenQuickProvModal">Quick Pull &amp; Provision</button>
+            <button class="btn btn-secondary" id="btnOpenImportExtCsv" title="Import extension passwords safely from a Yeastar CSV export (read-only to PBX, AES-256-GCM encrypted in system.db)">Import CSV</button>
+            <button class="btn btn-primary" id="btnOpenAddExtModal">+ New Extension</button>
           </div>
         </div>
 
-        <div class="table-filter-bar" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
-          <div class="search-box-wrapper" style="flex: 1 1 280px; max-width: 420px;">
+        <div class="metrics-grid metrics-grid-compact mt-4 mb-4">
+          <div class="metric-card metric-card-sm metric-accent-blue">
+            <div class="metric-header"><span class="metric-title">Total Extensions</span></div>
+            <div class="metric-val" id="extKpiTotal">0</div>
+            <div class="metric-sub">Synced PBX Directory</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-emerald">
+            <div class="metric-header"><span class="metric-title">Registered Online</span></div>
+            <div class="metric-val text-emerald" id="extKpiOnline">0</div>
+            <div class="metric-sub">Active SIP Registrations</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-indigo">
+            <div class="metric-header"><span class="metric-title">Licensed Active</span></div>
+            <div class="metric-val text-blue" id="extKpiLicensed">0</div>
+            <div class="metric-sub">Per-User Softphone Licenses</div>
+          </div>
+          <div class="metric-card metric-card-sm metric-accent-violet">
+            <div class="metric-header"><span class="metric-title">Secrets Ready</span></div>
+            <div class="metric-val text-violet" id="extKpiSecrets">0</div>
+            <div class="metric-sub">AES-256-GCM Encrypted</div>
+          </div>
+        </div>
+
+        <div class="table-filter-bar">
+          <div class="search-box-wrapper">
+            <span class="search-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg></span>
             <input type="text" id="searchExt" class="search-input" placeholder="Search extensions by number, name, customer, or email...">
           </div>
-          <div style="display: flex; align-items: center; gap: 8px; margin-left: auto;">
-            <select id="filterExtCustomer" class="form-select form-select-sm" style="min-width: 150px;">
+          <div class="table-filter-controls">
+            <select id="filterExtCustomer" class="form-select form-select-sm" style="min-width: 145px;">
               <option value="">All Customers</option>
             </select>
-            <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 150px;">
+            <select id="filterExtPbx" class="form-select form-select-sm" style="min-width: 140px;">
               <option value="">All PBX Cores</option>
             </select>
-            <select id="filterExtLicense" class="form-select form-select-sm" style="min-width: 145px;">
+            <select id="filterExtLicense" class="form-select form-select-sm" style="min-width: 140px;">
               <option value="">All Licenses</option>
               <option value="active">Licensed (Active)</option>
               <option value="unlicensed">Unlicensed</option>
@@ -928,6 +955,10 @@
                   <input type="text" id="cfgDataHandlerUrl" required placeholder="https://handler.chriskendall.media">
                   <small>Public URL for Option 66 deskphone files, softphone PINs, chat, and directory sync.</small>
                 </div>
+
+                <div style="display: flex; justify-content: flex-end; margin-top: 16px;">
+                  <button type="submit" class="btn btn-primary" id="btnSaveCoreDomainConfig">Save Core Domain Settings</button>
+                </div>
               </div>
             </div>
 
@@ -1103,7 +1134,7 @@
             </form>
           </div>
         <!-- Proactive Offline Extension Alerting -->
-          <div class="card form-card mt-4" style="max-width: 820px;">
+          <div class="card form-card mt-4">
             <div class="card-header">
               <h3>Proactive Offline Extension Alerting (MSP Monitor)</h3>
               <p class="muted">Automatically alerts your team via Webhook (Teams / Slack / Discord) or Email whenever a registered extension drops offline during read-only PBX syncs (15-minute cooldown per extension).</p>
@@ -2322,6 +2353,7 @@
       </div>
     </div>
   </div>
+  </div>
 
   <!-- Edit Router Custom Script Modal -->
   <div id="modalEditRouterScript" class="modal-backdrop hidden">
@@ -2958,6 +2990,6 @@
     </div>
   </div>
 
-  <script src="/admin/app.js?v=2.1.0"></script>
+  <script src="/admin/app.js?v=2.7.0"></script>
 </body>
 </html>

@@ -11,6 +11,8 @@ import { FirmwareBinaryRow } from '../types/models';
 import { HANDSET_CATALOG, ROUTER_CATALOG, DeviceModelMeta } from '../templates/catalog';
 import { assertSafeDownloadUrl } from './urlSafety';
 
+const MAX_FIRMWARE_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
+
 export interface FirmwareRecord {
   id?: number;
   category: 'handset' | 'router';
@@ -258,7 +260,8 @@ function fetchBinaryStream(
     const parsedUrl = assertSafeDownloadUrl(targetUrl);
     const client = parsedUrl.protocol === 'https:' ? https : http;
 
-    const req = client.get(parsedUrl.toString(), {
+    return new Promise<{ size: number; sha256: string; contentType: string }>((resolve, reject) => {
+      const req = client.get(parsedUrl.toString(), {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) CKM-Handler-FirmwareDownloader/1.0',
         'Accept': '*/*'
@@ -340,10 +343,6 @@ function fetchBinaryStream(
       });
     });
   })();
-}
-
-function validateExternalDownloadUrl(rawUrl: string): void {
-  assertSafeDownloadUrl(rawUrl);
 }
 
 function validateExternalDownloadUrl(rawUrl: string): void {

@@ -4,6 +4,8 @@ import { ServerConfigRow, SoftphonePinRow, ExtensionRow } from '../types/models'
 import { APP_SECRET_KEY, APP_VERSION, ALLOW_PLAINTEXT_PIN_RESPONSE, ALLOW_INSECURE_PIN_HTTP } from '../config';
 import { decryptSecret, encryptTransportEnvelope, isWebSha256Hash } from '../services/credentialCrypto';
 import { authorizeExtensionLicense, recordLicenseActivation } from '../services/licenseService';
+import { hashPinCode, isPinCode, normalizePinCode, pinLogReference } from '../services/pinCrypto';
+import { resolvePublicBaseUrl } from '../services/publicUrl';
 
 type PinWithExtensionRow = SoftphonePinRow & Pick<ExtensionRow, 'sip_username' | 'sip_password' | 'display_name' | 'is_active' | 'pbx_id'>;
 import { broadcastDeviceLog } from '../services/telemetryStream';
@@ -155,26 +157,37 @@ const handlePinProvision = (req: Request, res: Response) => {
     }
   }
 
+  if (pinRecord.is_active !== 1) {
+    recordFailedAttempt(clientIp, now);
+    return rejectPinAttempt(res, clientIp, pinRef, 'extension deactivated');
+  }
+
+  // Decrypt at-rest AES-256-GCM secret and guard against missing secrets or 64-character SHA-256 web hashes
+  const cleanPassword = decryptSecret(pinRecord.sip_password || '').trim();
+  if (!cleanPassword || cleanPassword === 'ExtPassword123!' || isWebSha256Hash(cleanPassword)) {
+    recordFailedAttempt(clientIp, now);
+    return rejectPinAttempt(res, clientIp, pinRef, 'no valid SIP registration secret stored');
+  }
+
   // Authorize per-user license before claiming the PIN or releasing SIP credentials
   const licenseAuth = authorizeExtensionLicense(pinRecord.extension);
   if (!licenseAuth.authorized || !licenseAuth.license) {
-    broadcastDeviceLog('SECURITY', 'WARN', `Provisioning blocked for Ext ${pinRecord.extension}: ${licenseAuth.code} — ${licenseAuth.message}`, {
+    recordFailedAttempt(clientIp, now);
+    broadcastDeviceLog('SECURITY', 'WARN', `Provisioning blocked for Ext ${pinRecord.extension}: ${licenseAuth.code}`, {
       deviceIdentifier: `Ext ${pinRecord.extension}`,
       ipAddress: clientIp
     });
-    return res.status(403).json({
-      ok: false,
-      code: licenseAuth.code,
-      error: licenseAuth.message
-    });
+    return res.status(404).json({ ok: false, error: GENERIC_PIN_ERROR });
   }
 
   // Atomically mark PIN as claimed (guarantees race-condition safety under concurrent requests)
-  const claimResult = claimPinStmt.run(cleanedCode);
+  const claimResult = claimPinStmt.run(lookupHash);
   if (claimResult.changes === 0) {
-    broadcastDeviceLog('SECURITY', 'WARN', `Race-condition blocked on PIN [${cleanedCode}] for Ext ${pinRecord.extension}`, { deviceIdentifier: `Ext ${pinRecord.extension}`, ipAddress: clientIp });
-    return res.status(409).json({ ok: false, error: 'This provisioning PIN has already been claimed.' });
+    recordFailedAttempt(clientIp, now);
+    return rejectPinAttempt(res, clientIp, pinRef, 'race condition');
   }
+
+  failedPinAttempts.delete(clientIp);
   recordLicenseActivation(licenseAuth.license.id);
   systemDb.prepare(`
     UPDATE extensions
@@ -223,7 +236,7 @@ const handlePinProvision = (req: Request, res: Response) => {
   const companyName = config.brand_name || 'Chris Kendall Media Services';
   const userLicense = licenseAuth.license;
   const effectiveLicenseKey = userLicense.license_key;
-  const localKey = `CKM-LOCAL-PIN-${cleanedCode}-${Date.now().toString(36).toUpperCase()}`;
+  const localKey = `CKM-LOCAL-PIN-${pinRef}-${Date.now().toString(36).toUpperCase()}`;
 
   const license = {
     license_key: effectiveLicenseKey,
@@ -256,7 +269,9 @@ const handlePinProvision = (req: Request, res: Response) => {
   const encryptedSip = encryptTransportEnvelope(sipPayload, `${clientAppSecret}:${cleanedCode}`, 'app_secret_pin');
 
   res.setHeader('Cache-Control', 'no-store');
-  return res.json({
+  res.setHeader('Pragma', 'no-cache');
+
+  const response: Record<string, unknown> = {
     ok: true,
     success: true,
     message: 'Extension provisioned successfully.',

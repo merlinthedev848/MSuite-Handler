@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 
 // Support loading .env from app root regardless of PM2 working directory
@@ -8,10 +9,55 @@ dotenv.config();
 
 export const PORT = parseInt(process.env.PORT || '3000', 10);
 export const SERVER_DOMAIN = process.env.SERVER_DOMAIN || 'handler.chriskendall.media';
-const DEFAULT_APP_SECRET = 'UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE';
-export const APP_SECRET_KEY = process.env.APP_SECRET_KEY || DEFAULT_APP_SECRET;
-export const IS_DEFAULT_SECRET = !process.env.DATA_ENCRYPTION_KEY && APP_SECRET_KEY === DEFAULT_APP_SECRET;
+
+// Base Data Directories (GDPR Segregation)
+// Strictly anchor to app root data directory regardless of PM2 working directory
+export const DATA_DIR = process.env.DATA_DIR || path.resolve(__dirname, '../data');
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+
+// The historic hard-coded production secret is kept only so that existing
+// installations can still decrypt data written before this release. It is never
+// used as a default for new deployments.
+const LEGACY_DEFAULT_APP_SECRET = 'UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE';
+export const LEGACY_APP_SECRET_KEY = LEGACY_DEFAULT_APP_SECRET;
+
+function resolveAppSecretKey(): string {
+  const fromEnv = (process.env.APP_SECRET_KEY || process.env.DATA_ENCRYPTION_KEY || '').trim();
+  if (fromEnv) return fromEnv;
+
+  const keyFile = path.join(DATA_DIR, '.app_secret_key');
+  try {
+    if (fs.existsSync(keyFile)) {
+      const existing = fs.readFileSync(keyFile, 'utf8').trim();
+      if (existing) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(keyFile, generated, { encoding: 'utf8', mode: 0o600 });
+    console.warn(`[SECURITY] Generated a unique APP_SECRET_KEY at ${keyFile}. Back up this file alongside your database.`);
+    return generated;
+  } catch (err: unknown) {
+    const generated = crypto.randomBytes(32).toString('hex');
+    console.warn(`[SECURITY] Could not persist APP_SECRET_KEY to ${keyFile}; using an ephemeral key for this process.`, err);
+    return generated;
+  }
+}
+
+export const APP_SECRET_KEY = resolveAppSecretKey();
+export const IS_DEFAULT_SECRET = APP_SECRET_KEY === LEGACY_DEFAULT_APP_SECRET;
+
 export const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+export const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+export const ALLOW_PLAINTEXT_PIN_RESPONSE = process.env.ALLOW_PLAINTEXT_PIN_RESPONSE === 'true';
+export const ALLOW_INSECURE_PIN_HTTP = process.env.ALLOW_INSECURE_PIN_HTTP === 'true';
+
+function parseTrustProxy(value: string | undefined): boolean | number | string {
+  const raw = String(value || '').trim();
+  if (!raw || raw === '0' || raw.toLowerCase() === 'false' || raw.toLowerCase() === 'no') return false;
+  if (raw.toLowerCase() === 'true' || raw.toLowerCase() === 'yes') return 1;
+  if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+  return raw;
+}
+export const TRUST_PROXY = parseTrustProxy(process.env.TRUST_PROXY);
 
 // Dynamic Application Version from package.json
 let resolvedVersion = '2.0.0';
@@ -26,12 +72,43 @@ export const APP_VERSION = resolvedVersion;
 
 // Admin Authentication
 export const ADMIN_USER = process.env.ADMIN_USER || 'admin';
-export const ADMIN_PASS = process.env.ADMIN_PASS || 'MerlinAdmin2026!';
-export const IS_DEFAULT_ADMIN_PASS = ADMIN_PASS === 'MerlinAdmin2026!';
 
-// Base Data Directories (GDPR Segregation)
-// Strictly anchor to app root data directory regardless of PM2 working directory
-export const DATA_DIR = process.env.DATA_DIR || path.resolve(__dirname, '../data');
+function resolveAdminPass(): string {
+  const fromEnv = (process.env.ADMIN_PASS || '').trim();
+  if (fromEnv) return fromEnv;
+
+  const passFile = path.join(DATA_DIR, '.admin_initial_pass');
+  try {
+    if (fs.existsSync(passFile)) {
+      const existing = fs.readFileSync(passFile, 'utf8').trim();
+      if (existing) return existing;
+    }
+    const generated = crypto.randomBytes(24).toString('base64url');
+    fs.writeFileSync(passFile, generated, { encoding: 'utf8', mode: 0o600 });
+    console.warn(`[SECURITY] Generated a unique initial ADMIN_PASS at ${passFile}. Change it after first login.`);
+    return generated;
+  } catch (err: unknown) {
+    const generated = crypto.randomBytes(24).toString('base64url');
+    console.warn('[SECURITY] Could not persist the generated ADMIN_PASS; using an ephemeral password for this process.', err);
+    return generated;
+  }
+}
+
+export const ADMIN_PASS = resolveAdminPass();
+export const ADMIN_PASS_FILE = path.join(DATA_DIR, '.admin_initial_pass');
+export const LEGACY_DEFAULT_ADMIN_PASS = 'MerlinAdmin2026!';
+export const IS_DEFAULT_ADMIN_PASS = ADMIN_PASS === LEGACY_DEFAULT_ADMIN_PASS;
+
+if (process.env.NODE_ENV === 'production') {
+  const insecureDefaults: string[] = [];
+  if (IS_DEFAULT_SECRET) insecureDefaults.push('APP_SECRET_KEY (set to the historic default)');
+  if (IS_DEFAULT_ADMIN_PASS) insecureDefaults.push('ADMIN_PASS (set to the historic default)');
+  if (ALLOWED_ORIGINS.length === 0) insecureDefaults.push('ALLOWED_ORIGINS (CORS will reject cross-origin requests)');
+  if (insecureDefaults.length > 0) {
+    console.warn(`[SECURITY WARNING] Production startup detected: ${insecureDefaults.join(', ')}. Configure them in .env.`);
+  }
+}
+
 export const VAULT_DIR = path.join(DATA_DIR, 'vault');
 export const UPLOADS_DIR = path.join(VAULT_DIR, 'uploads');
 export const FIRMWARE_DIR = process.env.FIRMWARE_DIR || path.join(DATA_DIR, 'firmware');
