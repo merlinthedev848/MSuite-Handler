@@ -28,6 +28,7 @@ MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-}"
 MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
 MSUITE_NEXUS_REF="${MSUITE_NEXUS_REF:-${GIT_BRANCH:-main}}"
 EXPECTED_CHECKSUM="${MSUITE_NEXUS_CHECKSUM:-}"
+MSUITE_HEALTH_URL="${MSUITE_HEALTH_URL:-}"
 DRY_RUN=false
 
 usage() {
@@ -43,6 +44,7 @@ Options:
   --ref <ref>           Git branch, tag, or commit ref (default: main)
   --branch <branch>     Alias for --ref
   --checksum <sha256>   Expected SHA-256 hex digest of the downloaded archive
+  --health-url <url>    Post-restart HTTP health check URL (rolls back on failure)
   --dry-run             Show planned update actions without modifying files
   -h, --help            Show this help message and exit
 
@@ -51,6 +53,7 @@ Environment variables:
   MSUITE_NEXUS_URL      MSuite Nexus base URL
   MSUITE_NEXUS_KEY      MSuite Nexus bearer token (required; also read from .env)
   MSUITE_NEXUS_REF      Git ref to download (default: main)
+  MSUITE_HEALTH_URL     Post-restart HTTP health check URL (also read from .env)
 EOF
 }
 
@@ -71,6 +74,9 @@ while [[ "$#" -gt 0 ]]; do
     --checksum)
       [ "$#" -ge 2 ] || { echo "[-] --checksum requires a value." >&2; exit 1; }
       EXPECTED_CHECKSUM="$2"; shift 2 ;;
+    --health-url)
+      [ "$#" -ge 2 ] || { echo "[-] --health-url requires a value." >&2; exit 1; }
+      MSUITE_HEALTH_URL="$2"; shift 2 ;;
     --dry-run)
       DRY_RUN=true; shift ;;
     -h|--help)
@@ -94,6 +100,9 @@ if [ -f "${ENV_FILE}" ]; then
   if [ -z "${MSUITE_NEXUS_REF}" ]; then
     MSUITE_NEXUS_REF=$(grep -E '^MSUITE_NEXUS_REF=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d ' "\r' || true)
   fi
+  if [ -z "${MSUITE_HEALTH_URL}" ]; then
+    MSUITE_HEALTH_URL=$(grep -E '^MSUITE_HEALTH_URL=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d ' "\r' || true)
+  fi
 fi
 
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-${DEFAULT_NEXUS_URL}}"
@@ -115,6 +124,7 @@ if [ "${DRY_RUN}" = true ]; then
   echo "[dry-run] App Dir:      ${APP_DIR}"
   echo "[dry-run] Preserved:    .env data/ uploads/ *.db *.sqlite *.log node_modules/"
   echo "[dry-run] Checksum:     ${EXPECTED_CHECKSUM:-<from X-MSuite-Checksum header if present>}"
+  echo "[dry-run] Health URL:   ${MSUITE_HEALTH_URL:-<none>}"
   echo "[dry-run] Post-sync:    npm ci --no-audit && npm run build && restart active pm2/systemd/docker compose service"
   exit 0
 fi
@@ -124,6 +134,7 @@ HEADER_FILE=$(mktemp /tmp/msuite-handler-headers-XXXXXX.txt)
 STAGE_DIR=$(mktemp -d /tmp/msuite-handler-stage-XXXXXX)
 BACKUP_DIR=$(mktemp -d /tmp/msuite-handler-backup-XXXXXX)
 BACKUP_READY=false
+SERVICE_RESTART_ATTEMPTED=false
 
 cleanup() {
   rm -f "${TMP_ARCHIVE}" "${HEADER_FILE}"
@@ -131,13 +142,73 @@ cleanup() {
 }
 trap cleanup EXIT
 
+restart_services() {
+  local restarted=false
+  if command -v pm2 >/dev/null 2>&1; then
+    if pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
+      pm2 restart "${SERVICE_NAME}" --update-env
+      pm2 save >/dev/null 2>&1 || true
+      restarted=true
+    elif pm2 list 2>/dev/null | grep -qE "ckm-handler|MSuite-Handler"; then
+      pm2 restart all --update-env
+      pm2 save >/dev/null 2>&1 || true
+      restarted=true
+    fi
+  fi
+
+  if [ "${restarted}" = false ] && command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+      systemctl restart "${SERVICE_NAME}"
+      restarted=true
+    fi
+  fi
+
+  if [ "${restarted}" = false ] && [ -f "${APP_DIR}/docker-compose.yml" ] && command -v docker >/dev/null 2>&1; then
+    if docker compose ps --status running 2>/dev/null | grep -q .; then
+      docker compose up -d --build
+      restarted=true
+    fi
+  fi
+
+  if [ "${restarted}" = true ]; then
+    RESTARTED=true
+  fi
+}
+
+verify_health_url() {
+  local url="$1"
+  local max_attempts=10
+  local delay_seconds=2
+  local attempt=1
+
+  echo "[*] Verifying service health at ${url}..."
+  while [ "${attempt}" -le "${max_attempts}" ]; do
+    if curl -fsS --max-time 5 "${url}" >/dev/null 2>&1; then
+      echo "[+] Health check passed (attempt ${attempt}/${max_attempts})."
+      return 0
+    fi
+    if [ "${attempt}" -lt "${max_attempts}" ]; then
+      sleep "${delay_seconds}"
+    fi
+    attempt=$((attempt + 1))
+  done
+
+  echo "[-] Health check failed at ${url} after ${max_attempts} attempts." >&2
+  return 1
+}
+
 rollback_on_error() {
   local exit_code="$1"
   local line_no="$2"
+  trap - ERR
   echo "[-] Update failed at line ${line_no} (exit code ${exit_code})." >&2
   if [ "${BACKUP_READY}" = true ] && [ -d "${BACKUP_DIR}/app" ]; then
     echo "[!] Restoring previous application files from rollback backup..." >&2
     tar -C "${BACKUP_DIR}/app" -cf - . | tar -C "${APP_DIR}" -xf - || true
+    if [ "${SERVICE_RESTART_ATTEMPTED}" = true ]; then
+      echo "[!] Restarting service(s) with restored application files..." >&2
+      (cd "${APP_DIR}" && restart_services) || true
+    fi
     echo "[!] Rollback restore completed." >&2
   fi
   exit "${exit_code}"
@@ -229,9 +300,12 @@ tar -C "${STAGE_DIR}" \
 
 if [ -f "${APP_DIR}/bin/ckm-update" ]; then
   chmod +x "${APP_DIR}/bin/ckm-update"
+  ln -sfn "${APP_DIR}/bin/ckm-update" /usr/local/bin/ckm-update 2>/dev/null || true
 fi
 if [ -f "${APP_DIR}/update.sh" ]; then
   chmod +x "${APP_DIR}/update.sh"
+  ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm 2>/dev/null || true
+  ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm-handler 2>/dev/null || true
 fi
 
 cd "${APP_DIR}"
@@ -241,34 +315,15 @@ npm run build
 
 echo "[*] Restarting active service(s)..."
 RESTARTED=false
-if command -v pm2 >/dev/null 2>&1; then
-  if pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
-    pm2 restart "${SERVICE_NAME}" --update-env
-    pm2 save >/dev/null 2>&1 || true
-    RESTARTED=true
-  elif pm2 list 2>/dev/null | grep -qE "ckm-handler|MSuite-Handler"; then
-    pm2 restart all --update-env
-    pm2 save >/dev/null 2>&1 || true
-    RESTARTED=true
-  fi
-fi
-
-if [ "${RESTARTED}" = false ] && command -v systemctl >/dev/null 2>&1; then
-  if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
-    systemctl restart "${SERVICE_NAME}"
-    RESTARTED=true
-  fi
-fi
-
-if [ "${RESTARTED}" = false ] && [ -f "${APP_DIR}/docker-compose.yml" ] && command -v docker >/dev/null 2>&1; then
-  if docker compose ps --status running 2>/dev/null | grep -q .; then
-    docker compose up -d --build
-    RESTARTED=true
-  fi
-fi
+SERVICE_RESTART_ATTEMPTED=true
+restart_services
 
 if [ "${RESTARTED}" = false ]; then
   echo "[!] No active pm2, systemd, or docker compose service detected; files updated on disk."
+fi
+
+if [ -n "${MSUITE_HEALTH_URL}" ]; then
+  verify_health_url "${MSUITE_HEALTH_URL}"
 fi
 
 echo "=============================================================================="
