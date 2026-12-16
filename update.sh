@@ -22,7 +22,10 @@ elif [ -f "${SCRIPT_DIR}/bin/ckm-update" ]; then
 elif [ -x "/var/www/ckm-handler/bin/ckm-update" ]; then
   exec "/var/www/ckm-handler/bin/ckm-update" "$@"
 elif command -v ckm-update >/dev/null 2>&1; then
-  exec ckm-update "$@"
+  TARGET_BIN="$(command -v ckm-update)"
+  if [ "$(readlink -f "${TARGET_BIN}" 2>/dev/null || echo "${TARGET_BIN}")" != "$(readlink -f "${SCRIPT_SOURCE}" 2>/dev/null || echo "${SCRIPT_SOURCE}")" ]; then
+    exec "${TARGET_BIN}" "$@"
+  fi
 fi
 
 echo "[-] Could not locate bin/ckm-update." >&2
