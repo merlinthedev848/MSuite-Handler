@@ -219,7 +219,7 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
   }
 
   res.setHeader('Cache-Control', 'no-store');
-  const filename = req.params.filename.toLowerCase();
+  const filename = String(req.params.filename || '').toLowerCase();
 
   // 1. Check for vendor generic/common model bootstrap configs
   if (filename.startsWith('y0000000000') && filename.endsWith('.cfg')) {
@@ -420,7 +420,7 @@ router.get('/provision/router/:identifier', (req: Request, res: Response) => {
     return res.status(429).send('# Error: Too many provisioning probes. Rate limited.');
   }
   res.setHeader('Cache-Control', 'no-store');
-  const raw = req.params.identifier.toLowerCase();
+  const raw = String(req.params.identifier || '').toLowerCase();
   const cleanId = raw.replace(/\.(rsc|sh|cfg|txt|xml|conf)$/i, '');
 
   let routerRec = null;

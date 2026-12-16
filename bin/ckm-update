@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# ckm-update — MSuite-Handler Updater (MSuite Nexus)
+# Downloads release archives from MSuite Nexus, verifies archive integrity,
+# preserves runtime data/state, builds TypeScript, and restarts services.
+# ==============================================================================
+
+set -euo pipefail
+
+NEXUS_REPO="merlinthedev848/MSuite-Handler"
+SERVICE_NAME="ckm-handler"
+DEFAULT_NEXUS_URL="https://nexus.chriskendall.media"
+
+SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+while [ -L "${SCRIPT_SOURCE}" ]; do
+  SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SOURCE}")" && pwd)"
+  SCRIPT_SOURCE="$(readlink "${SCRIPT_SOURCE}")"
+  [[ "${SCRIPT_SOURCE}" != /* ]] && SCRIPT_SOURCE="${SCRIPT_DIR}/${SCRIPT_SOURCE}"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SOURCE}")" && pwd)"
+DEFAULT_APP_DIR="$(cd -P "${SCRIPT_DIR}/.." && pwd)"
+if [ ! -f "${DEFAULT_APP_DIR}/package.json" ] && [ -d "/var/www/ckm-handler" ]; then
+  DEFAULT_APP_DIR="/var/www/ckm-handler"
+fi
+
+APP_DIR="${MSUITE_APP_DIR:-${DEFAULT_APP_DIR}}"
+MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-}"
+MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
+MSUITE_NEXUS_REF="${MSUITE_NEXUS_REF:-${GIT_BRANCH:-main}}"
+EXPECTED_CHECKSUM="${MSUITE_NEXUS_CHECKSUM:-}"
+DRY_RUN=false
+
+usage() {
+  cat <<'EOF'
+Usage: ckm-update [OPTIONS]
+
+Update MSuite-Handler from MSuite Nexus with rollback protection.
+
+Options:
+  --app-dir <path>      Target application directory (default: repo root or /var/www/ckm-handler)
+  --nexus-url <url>     MSuite Nexus base URL (default: https://nexus.chriskendall.media)
+  --nexus-key <key>     MSuite Nexus bearer token (overrides env/.env)
+  --ref <ref>           Git branch, tag, or commit ref (default: main)
+  --branch <branch>     Alias for --ref
+  --checksum <sha256>   Expected SHA-256 hex digest of the downloaded archive
+  --dry-run             Show planned update actions without modifying files
+  -h, --help            Show this help message and exit
+
+Environment variables:
+  MSUITE_APP_DIR        Target application directory
+  MSUITE_NEXUS_URL      MSuite Nexus base URL
+  MSUITE_NEXUS_KEY      MSuite Nexus bearer token (required; also read from .env)
+  MSUITE_NEXUS_REF      Git ref to download (default: main)
+EOF
+}
+
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    --app-dir)
+      [ "$#" -ge 2 ] || { echo "[-] --app-dir requires a value." >&2; exit 1; }
+      APP_DIR="$2"; shift 2 ;;
+    --nexus-url)
+      [ "$#" -ge 2 ] || { echo "[-] --nexus-url requires a value." >&2; exit 1; }
+      MSUITE_NEXUS_URL="$2"; shift 2 ;;
+    --nexus-key)
+      [ "$#" -ge 2 ] || { echo "[-] --nexus-key requires a value." >&2; exit 1; }
+      MSUITE_NEXUS_KEY="$2"; shift 2 ;;
+    --ref|--branch)
+      [ "$#" -ge 2 ] || { echo "[-] $1 requires a value." >&2; exit 1; }
+      MSUITE_NEXUS_REF="$2"; shift 2 ;;
+    --checksum)
+      [ "$#" -ge 2 ] || { echo "[-] --checksum requires a value." >&2; exit 1; }
+      EXPECTED_CHECKSUM="$2"; shift 2 ;;
+    --dry-run)
+      DRY_RUN=true; shift ;;
+    -h|--help)
+      usage; exit 0 ;;
+    *)
+      echo "[-] Unknown option: $1" >&2
+      usage >&2
+      exit 1 ;;
+  esac
+done
+
+# Load Nexus settings from existing .env if not already provided
+ENV_FILE="${APP_DIR}/.env"
+if [ -f "${ENV_FILE}" ]; then
+  if [ -z "${MSUITE_NEXUS_URL}" ]; then
+    MSUITE_NEXUS_URL=$(grep -E '^MSUITE_NEXUS_URL=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d ' "\r' || true)
+  fi
+  if [ -z "${MSUITE_NEXUS_KEY}" ]; then
+    MSUITE_NEXUS_KEY=$(grep -E '^MSUITE_NEXUS_KEY=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d ' "\r' || true)
+  fi
+  if [ -z "${MSUITE_NEXUS_REF}" ]; then
+    MSUITE_NEXUS_REF=$(grep -E '^MSUITE_NEXUS_REF=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d ' "\r' || true)
+  fi
+fi
+
+MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-${DEFAULT_NEXUS_URL}}"
+MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL%/}"
+MSUITE_NEXUS_REF="${MSUITE_NEXUS_REF:-main}"
+
+if [ -z "${MSUITE_NEXUS_KEY}" ]; then
+  echo "[-] MSUITE_NEXUS_KEY is required to download ${NEXUS_REPO} from MSuite Nexus (${MSUITE_NEXUS_URL})." >&2
+  echo "    Set MSUITE_NEXUS_KEY in ${ENV_FILE}, export it, or pass --nexus-key <key>." >&2
+  exit 1
+fi
+
+ARCHIVE_URL="${MSUITE_NEXUS_URL}/v1/repos/${NEXUS_REPO}/archive?ref=${MSUITE_NEXUS_REF}&format=tar"
+
+if [ "${DRY_RUN}" = true ]; then
+  echo "[dry-run] Repository:   ${NEXUS_REPO}"
+  echo "[dry-run] Nexus URL:    ${ARCHIVE_URL}"
+  echo "[dry-run] Ref:          ${MSUITE_NEXUS_REF}"
+  echo "[dry-run] App Dir:      ${APP_DIR}"
+  echo "[dry-run] Preserved:    .env data/ uploads/ *.db *.sqlite *.log node_modules/"
+  echo "[dry-run] Checksum:     ${EXPECTED_CHECKSUM:-<from X-MSuite-Checksum header if present>}"
+  echo "[dry-run] Post-sync:    npm ci --no-audit && npm run build && restart active pm2/systemd/docker compose service"
+  exit 0
+fi
+
+TMP_ARCHIVE=$(mktemp /tmp/msuite-handler-XXXXXX.tar.gz)
+HEADER_FILE=$(mktemp /tmp/msuite-handler-headers-XXXXXX.txt)
+STAGE_DIR=$(mktemp -d /tmp/msuite-handler-stage-XXXXXX)
+BACKUP_DIR=$(mktemp -d /tmp/msuite-handler-backup-XXXXXX)
+BACKUP_READY=false
+
+cleanup() {
+  rm -f "${TMP_ARCHIVE}" "${HEADER_FILE}"
+  rm -rf "${STAGE_DIR}" "${BACKUP_DIR}"
+}
+trap cleanup EXIT
+
+rollback_on_error() {
+  local exit_code="$1"
+  local line_no="$2"
+  echo "[-] Update failed at line ${line_no} (exit code ${exit_code})." >&2
+  if [ "${BACKUP_READY}" = true ] && [ -d "${BACKUP_DIR}/app" ]; then
+    echo "[!] Restoring previous application files from rollback backup..." >&2
+    tar -C "${BACKUP_DIR}/app" -cf - . | tar -C "${APP_DIR}" -xf - || true
+    echo "[!] Rollback restore completed." >&2
+  fi
+  exit "${exit_code}"
+}
+trap 'rollback_on_error $? $LINENO' ERR
+
+compute_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${file}" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${file}" | awk '{print tolower($1)}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "${file}" | awk '{print tolower($NF)}'
+  else
+    echo "[-] No SHA-256 tool (sha256sum, shasum, openssl) available." >&2
+    return 1
+  fi
+}
+
+CURRENT_VERSION=$(node -p "require('${APP_DIR}/package.json').version" 2>/dev/null || echo "${MSUITE_NEXUS_REF}")
+
+echo "=============================================================================="
+echo "[*] Updating ${NEXUS_REPO} from MSuite Nexus (${MSUITE_NEXUS_URL}, ref: ${MSUITE_NEXUS_REF})..."
+echo "=============================================================================="
+
+echo "[*] Downloading archive..."
+curl -fsSL \
+  -D "${HEADER_FILE}" \
+  -H "Authorization: Bearer ${MSUITE_NEXUS_KEY}" \
+  -H "User-Agent: MSuite-Handler-Updater/1.0" \
+  -H "X-MSuite-Service: MSuite-Handler" \
+  -H "X-MSuite-Host: $(hostname 2>/dev/null || echo unknown)" \
+  -H "X-MSuite-Version: ${CURRENT_VERSION}" \
+  "${ARCHIVE_URL}" \
+  -o "${TMP_ARCHIVE}"
+
+echo "[*] Verifying tar archive integrity..."
+tar -tzf "${TMP_ARCHIVE}" >/dev/null
+
+HEADER_CHECKSUM=$(grep -i '^X-MSuite-Checksum:' "${HEADER_FILE}" | tail -n 1 | cut -d: -f2- | tr -d ' \r\n' | tr '[:upper:]' '[:lower:]' || true)
+HEADER_CHECKSUM="${HEADER_CHECKSUM#sha256=}"
+TARGET_CHECKSUM=$(printf '%s' "${EXPECTED_CHECKSUM:-${HEADER_CHECKSUM}}" | tr '[:upper:]' '[:lower:]')
+TARGET_CHECKSUM="${TARGET_CHECKSUM#sha256=}"
+
+if [ -n "${TARGET_CHECKSUM}" ]; then
+  ACTUAL_CHECKSUM=$(compute_sha256 "${TMP_ARCHIVE}")
+  if [ "${ACTUAL_CHECKSUM}" != "${TARGET_CHECKSUM}" ]; then
+    echo "[-] SHA-256 checksum mismatch!" >&2
+    echo "    Expected: ${TARGET_CHECKSUM}" >&2
+    echo "    Actual:   ${ACTUAL_CHECKSUM}" >&2
+    exit 1
+  fi
+  echo "[+] SHA-256 checksum verified: ${ACTUAL_CHECKSUM}"
+fi
+
+echo "[*] Extracting archive to staging directory..."
+tar -xzf "${TMP_ARCHIVE}" --strip-components=1 -C "${STAGE_DIR}"
+
+if [ ! -f "${STAGE_DIR}/package.json" ]; then
+  echo "[-] Staged archive does not contain package.json; aborting." >&2
+  exit 1
+fi
+
+mkdir -p "${APP_DIR}"
+echo "[*] Creating rollback backup..."
+mkdir -p "${BACKUP_DIR}/app"
+tar -C "${APP_DIR}" \
+  --exclude='.env' \
+  --exclude='data' \
+  --exclude='uploads' \
+  --exclude='node_modules' \
+  --exclude='*.db' \
+  --exclude='*.sqlite' \
+  --exclude='*.log' \
+  -cf - . 2>/dev/null | tar -C "${BACKUP_DIR}/app" -xf -
+BACKUP_READY=true
+
+echo "[*] Syncing updated files into ${APP_DIR} (preserving runtime data and .env)..."
+tar -C "${STAGE_DIR}" \
+  --exclude='.env' \
+  --exclude='data' \
+  --exclude='uploads' \
+  --exclude='node_modules' \
+  --exclude='*.db' \
+  --exclude='*.sqlite' \
+  --exclude='*.log' \
+  -cf - . | tar -C "${APP_DIR}" -xf -
+
+if [ -f "${APP_DIR}/bin/ckm-update" ]; then
+  chmod +x "${APP_DIR}/bin/ckm-update"
+fi
+if [ -f "${APP_DIR}/update.sh" ]; then
+  chmod +x "${APP_DIR}/update.sh"
+fi
+
+cd "${APP_DIR}"
+echo "[*] Installing dependencies and building TypeScript..."
+npm ci --no-audit
+npm run build
+
+echo "[*] Restarting active service(s)..."
+RESTARTED=false
+if command -v pm2 >/dev/null 2>&1; then
+  if pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
+    pm2 restart "${SERVICE_NAME}" --update-env
+    pm2 save >/dev/null 2>&1 || true
+    RESTARTED=true
+  elif pm2 list 2>/dev/null | grep -qE "ckm-handler|MSuite-Handler"; then
+    pm2 restart all --update-env
+    pm2 save >/dev/null 2>&1 || true
+    RESTARTED=true
+  fi
+fi
+
+if [ "${RESTARTED}" = false ] && command -v systemctl >/dev/null 2>&1; then
+  if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    systemctl restart "${SERVICE_NAME}"
+    RESTARTED=true
+  fi
+fi
+
+if [ "${RESTARTED}" = false ] && [ -f "${APP_DIR}/docker-compose.yml" ] && command -v docker >/dev/null 2>&1; then
+  if docker compose ps --status running 2>/dev/null | grep -q .; then
+    docker compose up -d --build
+    RESTARTED=true
+  fi
+fi
+
+if [ "${RESTARTED}" = false ]; then
+  echo "[!] No active pm2, systemd, or docker compose service detected; files updated on disk."
+fi
+
+echo "=============================================================================="
+echo "[+] MSuite-Handler updated successfully (ref: ${MSUITE_NEXUS_REF})!"
+echo "=============================================================================="

@@ -134,7 +134,7 @@ router.post('/files/upload', chatFileAuth, upload.single('file'), (req: Request,
 
 // 2. File Download / Media Streaming
 router.get('/files/:fileId', chatFileAuth, (req: Request, res: Response) => {
-  const fileId = req.params.fileId;
+  const fileId = String(req.params.fileId || '');
   if (!/^[a-zA-Z0-9_-]+$/.test(fileId)) {
     return res.status(400).json({ success: false, error: 'Invalid file ID format.' });
   }

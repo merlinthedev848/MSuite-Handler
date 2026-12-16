@@ -3,6 +3,9 @@
   "version": "2.1.0",
   "description": "MSuite Handler: Unified Communications, Provisioning Gateway, and GDPR Data Vault",
   "main": "dist/server.js",
+  "bin": {
+    "ckm-update": "./bin/ckm-update"
+  },
   "scripts": {
     "build": "tsc",
     "start": "node dist/server.js",
@@ -11,23 +14,23 @@
     "lint": "node -c public/admin/app.js"
   },
   "dependencies": {
-    "better-sqlite3": "^11.8.1",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.7",
-    "express": "^4.21.2",
-    "multer": "^2.0.0",
-    "socket.io": "^4.8.1"
+    "better-sqlite3": "^13.2.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "socket.io": "^4.8.4"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.5",
-    "@types/better-sqlite3": "^7.6.12",
-    "@types/cors": "^2.8.17",
-    "@types/express": "^4.17.21",
-    "@types/multer": "^1.4.12",
-    "@types/node": "^20.17.24",
-    "eslint": "^9.39.5",
-    "typescript": "^5.7.3",
-    "typescript-eslint": "^8.72.1"
+    "@eslint/js": "^10.0.1",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "typescript": "<6.1.0",
+    "typescript-eslint": "^8.76.0"
   },
   "overrides": {
     "minimatch": "^11.0.5"

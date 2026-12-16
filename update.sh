@@ -23,7 +23,7 @@ if [ -f "${APP_DIR}/.env" ]; then
 fi
 
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-https://nexus.chriskendall.media}"
-MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-msk_Y5bHTl6j3k1bDMxqvtk_d9uGLpIv77Emxzh1nC4U8VA}"
+MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
 
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
@@ -58,6 +58,9 @@ curl -fsSL \
   "${MSUITE_NEXUS_URL}/v1/repos/${NEXUS_REPO}/archive?ref=${BRANCH}&format=tar" \
   -o "${TMP_ARCHIVE}"
 
+echo "[*] Verifying tar archive integrity..."
+tar -tzf "${TMP_ARCHIVE}" >/dev/null
+
 rm -rf "${REPO_DIR}"
 mkdir -p "${REPO_DIR}"
 tar -xzf "${TMP_ARCHIVE}" --strip-components=1 -C "${REPO_DIR}"
@@ -67,13 +70,14 @@ mkdir -p "${APP_DIR}"
 rm -rf "${APP_DIR}/src" "${APP_DIR}/public"
 cp -r "${REPO_DIR}/src" "${APP_DIR}/"
 cp -r "${REPO_DIR}/public" "${APP_DIR}/"
+cp -r "${REPO_DIR}/bin" "${APP_DIR}/" 2>/dev/null || true
 cp -r "${REPO_DIR}/test" "${APP_DIR}/" 2>/dev/null || true
 cp "${REPO_DIR}/package.json" "${APP_DIR}/"
 cp "${REPO_DIR}/package-lock.json" "${APP_DIR}/" 2>/dev/null || true
 cp "${REPO_DIR}/tsconfig.json" "${APP_DIR}/"
 cp "${REPO_DIR}/update.sh" "${APP_DIR}/update.sh"
-chmod +x "${APP_DIR}/update.sh"
-ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/ckm-update 2>/dev/null || true
+chmod +x "${APP_DIR}/update.sh" "${APP_DIR}/bin/ckm-update" 2>/dev/null || true
+ln -sfn "${APP_DIR}/bin/ckm-update" /usr/local/bin/ckm-update 2>/dev/null || true
 ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm 2>/dev/null || true
 ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm-handler 2>/dev/null || true
 

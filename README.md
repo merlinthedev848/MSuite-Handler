@@ -304,12 +304,27 @@ Designed for full compliance with European data privacy regulations:
 
 ## 10. Maintenance & Update Commands
 
-### Updating the Server on VPS
-Run the automated update command:
+### Updating with `ckm-update` (MSuite Nexus)
+`MSuite-Handler` ships with [`bin/ckm-update`](bin/ckm-update) (wired via `package.json` `"bin": { "ckm-update": "./bin/ckm-update" }` and symlinked to `/usr/local/bin/ckm-update` by [`update.sh`](update.sh) and [`install-merlinsip-backend.sh`](install-merlinsip-backend.sh)). It downloads release archives from MSuite Nexus, verifies `tar -tzf` integrity and optional SHA-256 checksums, creates a rollback backup, preserves `.env`, `data/`, `uploads/`, `*.db`, `*.sqlite`, `*.log`, and `node_modules/`, builds TypeScript, and restarts active `pm2`, `systemd`, or `docker compose` services.
+
 ```bash
+# Using MSUITE_NEXUS_KEY from .env or environment
 ckm-update
+
+# Preview planned update steps without modifying files
+./bin/ckm-update --dry-run
+
+# Override ref, app directory, or Nexus token
+./bin/ckm-update --app-dir /var/www/ckm-handler --ref main --nexus-key <token>
 ```
-*(Or `update-ckm` — pulls `https://github.com/merlinthedev848/MSuite-Handler.git`, builds TypeScript, and restarts PM2.)*
+
+| Variable / Flag | Default | Description |
+| --- | --- | --- |
+| `MSUITE_NEXUS_URL` / `--nexus-url` | `https://nexus.chriskendall.media` | MSuite Nexus base URL. |
+| `MSUITE_NEXUS_KEY` / `--nexus-key` | *(required)* | Bearer token for MSuite Nexus (read from `.env`, env var, or CLI flag). |
+| `MSUITE_NEXUS_REF` / `--ref` / `--branch` | `main` | Git branch, tag, or commit ref to download. |
+| `MSUITE_APP_DIR` / `--app-dir` | Repo root or `/var/www/ckm-handler` | Target application directory. |
+| `MSUITE_NEXUS_CHECKSUM` / `--checksum` | `X-MSuite-Checksum` header | Optional SHA-256 hex digest to verify the downloaded archive. |
 
 ### Checking Server Status & Logs
 ```bash
