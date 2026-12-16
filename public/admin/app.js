@@ -8216,7 +8216,7 @@
 
       telemetryTimer = setInterval(() => {
 
-        if (!getAuthToken()) return;
+        if (!getAuthToken() || document.hidden) return;
 
         const activeBtn = document.querySelector('.nav-btn.active');
 
@@ -10779,7 +10779,14 @@
     `;
   }
 
-  window.refreshOverviewIntelligence = async function() {
+  let lastOverviewIntelAt = 0;
+  let overviewIntelInFlight = false;
+  window.refreshOverviewIntelligence = async function(force = false) {
+    const now = Date.now();
+    if (overviewIntelInFlight) return;
+    if (!force && now - lastOverviewIntelAt < 30000) return;
+    overviewIntelInFlight = true;
+    lastOverviewIntelAt = now;
     try {
       const [extRes, keysRes, hooksRes] = await Promise.all([
         fetchJson('/api/admin/extensions'),
@@ -10838,6 +10845,8 @@
       if (apiChip) apiChip.textContent = `API v2: ${keyCount} Key${keyCount === 1 ? '' : 's'} · ${hookCount} Webhook${hookCount === 1 ? '' : 's'}`;
     } catch (_) {
       // Non-fatal overview enrichment
+    } finally {
+      overviewIntelInFlight = false;
     }
   };
 

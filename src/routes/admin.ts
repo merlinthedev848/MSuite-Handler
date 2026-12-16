@@ -129,9 +129,15 @@ const loginFailedAttempts = new Map<string, { count: number; resetAt: number }>(
 const ADMIN_LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const ADMIN_LOGIN_MAX_FAILURES = 5;
 
+const MAX_LOGIN_ATTEMPT_ENTRIES = 5000;
+
 function getAdminFailureRecord(ip: string, now = Date.now()): { count: number; resetAt: number } {
   let attempt = loginFailedAttempts.get(ip);
   if (!attempt || now >= attempt.resetAt) {
+    if (!attempt && loginFailedAttempts.size >= MAX_LOGIN_ATTEMPT_ENTRIES) {
+      const oldestKey = loginFailedAttempts.keys().next().value;
+      if (oldestKey) loginFailedAttempts.delete(oldestKey);
+    }
     attempt = { count: 0, resetAt: now + ADMIN_LOGIN_WINDOW_MS };
     loginFailedAttempts.set(ip, attempt);
   }

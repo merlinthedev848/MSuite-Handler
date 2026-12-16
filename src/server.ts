@@ -27,6 +27,7 @@ import selfServicePinRouter from './routes/selfServicePin';
 import licenseRouter from './routes/licenseRoute';
 import { reconcileFirmwareStorage } from './services/firmwareService';
 import { startPbxSyncDaemon, stopPbxSyncDaemon } from './services/pbxSyncService';
+import { broadcastDeviceLog, stopTelemetryHeartbeat } from './services/telemetryStream';
 
 const app = express();
 const server = http.createServer(app);
@@ -184,6 +185,27 @@ server.listen(PORT, () => {
   console.log(`==============================================================================`);
 });
 
+// 8b. Lightweight Memory & Event-Loop Lag Watchdog (prevents silent RSS creep / CPU stalls)
+let lastWatchdogTick = Date.now();
+const WATCHDOG_INTERVAL_MS = 60_000;
+const resourceWatchdogTimer = setInterval(() => {
+  const now = Date.now();
+  const lagMs = Math.max(0, now - lastWatchdogTick - WATCHDOG_INTERVAL_MS);
+  lastWatchdogTick = now;
+  const mem = process.memoryUsage();
+  const rssMb = Math.round(mem.rss / (1024 * 1024));
+  const heapMb = Math.round(mem.heapUsed / (1024 * 1024));
+
+  if (rssMb >= 256 || lagMs >= 500) {
+    const msg = `[Resource Watchdog] Elevated usage detected: RSS=${rssMb}MB, Heap=${heapMb}MB, EventLoopLag=${lagMs}ms`;
+    console.warn(msg);
+    broadcastDeviceLog('SYSTEM', 'WARN', msg, { metadata: { rssMb, heapMb, lagMs } });
+    try { systemDb.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+    try { vaultDb.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+  }
+}, WATCHDOG_INTERVAL_MS);
+resourceWatchdogTimer.unref();
+
 // 9. Graceful Shutdown (SIGTERM / SIGINT)
 let shuttingDown = false;
 function gracefulShutdown(signal: string) {
@@ -191,6 +213,8 @@ function gracefulShutdown(signal: string) {
   shuttingDown = true;
   console.log(`[CKM Handler] Received ${signal}. Closing background daemons, sockets, and SQLite databases...`);
 
+  clearInterval(resourceWatchdogTimer);
+  stopTelemetryHeartbeat();
   stopRetentionScheduler();
   stopBackupScheduler();
   stopLicenseGuardDaemon();

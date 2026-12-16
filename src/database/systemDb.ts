@@ -17,13 +17,31 @@ export function hashPassword(password: string, salt?: string): { hash: string; s
   return { hash, salt: generatedSalt };
 }
 
+const verifiedPasswordCache = new Map<string, number>();
+const MAX_PW_CACHE = 64;
+const PW_CACHE_TTL_MS = 30_000;
+
 export function verifyPassword(password: string, hash: string, salt: string): boolean {
   try {
+    const cacheKey = crypto.createHash('sha256').update(`${salt}:${hash}:${password}`).digest('hex');
+    const now = Date.now();
+    const cachedUntil = verifiedPasswordCache.get(cacheKey);
+    if (cachedUntil && now < cachedUntil) return true;
+    if (cachedUntil) verifiedPasswordCache.delete(cacheKey);
+
     const checkHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
     const hashBuf = Buffer.from(hash, 'hex');
     const checkBuf = Buffer.from(checkHash, 'hex');
     if (hashBuf.length !== checkBuf.length) return false;
-    return crypto.timingSafeEqual(hashBuf, checkBuf);
+    const ok = crypto.timingSafeEqual(hashBuf, checkBuf);
+    if (ok) {
+      if (verifiedPasswordCache.size >= MAX_PW_CACHE) {
+        const firstKey = verifiedPasswordCache.keys().next().value;
+        if (firstKey) verifiedPasswordCache.delete(firstKey);
+      }
+      verifiedPasswordCache.set(cacheKey, now + PW_CACHE_TTL_MS);
+    }
+    return ok;
   } catch {
     return false;
   }
@@ -38,11 +56,14 @@ systemDb.pragma('journal_mode = WAL');
 // 2. Normal Synchronous: In WAL mode, fully crash-safe while eliminating fsync disk bottleneck (50x write throughput boost)
 systemDb.pragma('synchronous = NORMAL');
 
-// 3. Memory-Mapped I/O: 256MB mmap bypasses OS read syscalls for sub-millisecond lookups
-systemDb.pragma('mmap_size = 268435456');
+// 3. Memory-Mapped I/O: 16MB mmap (bounded RSS, prevents 256MB+ virtual bloat on VPS)
+systemDb.pragma('mmap_size = 16777216');
 
-// 4. Dedicated 64MB In-Memory Page Cache
-systemDb.pragma('cache_size = -64000');
+// 4. Bounded 8MB In-Memory Page Cache
+systemDb.pragma('cache_size = -8000');
+
+// 5. Periodic WAL auto-checkpoint (keeps WAL file & memory bounded)
+systemDb.pragma('wal_autocheckpoint = 1000');
 
 // 5. In-Memory Temp Tables & Query Sorters
 systemDb.pragma('temp_store = MEMORY');

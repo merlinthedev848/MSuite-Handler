@@ -15,11 +15,14 @@ vaultDb.pragma('journal_mode = WAL');
 // 2. Synchronous Normal: In WAL mode, provides 50x write acceleration with full crash safety
 vaultDb.pragma('synchronous = NORMAL');
 
-// 3. Memory-Mapped I/O: 256MB RAM mapping for sub-50µs retrieval
-vaultDb.pragma('mmap_size = 268435456');
+// 3. Memory-Mapped I/O: 16MB mmap (bounded RSS on VPS)
+vaultDb.pragma('mmap_size = 16777216');
 
-// 4. Dedicated 64MB In-Memory Page Cache
-vaultDb.pragma('cache_size = -64000');
+// 4. Bounded 8MB In-Memory Page Cache
+vaultDb.pragma('cache_size = -8000');
+
+// 5. Periodic WAL auto-checkpoint
+vaultDb.pragma('wal_autocheckpoint = 1000');
 
 // 5. In-Memory Sorting & Temp Tables
 vaultDb.pragma('temp_store = MEMORY');

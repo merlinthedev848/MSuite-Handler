@@ -146,6 +146,8 @@ export function clearDeviceLogs(): void {
   broadcastDeviceLog('SYSTEM', 'INFO', 'Device connectivity shell buffer cleared by administrator.');
 }
 
+const MAX_SSE_CLIENTS = 50;
+
 export function registerSseClient(res: Response): void {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
@@ -156,11 +158,26 @@ export function registerSseClient(res: Response): void {
   // Flush initial connection comment
   res.write(`: CKM-Handler Device Shell Stream Connected\n\n`);
 
+  // Prune any dead sockets and cap maximum concurrent SSE streams
+  for (const client of activeSseClients) {
+    if (client.writableEnded || client.destroyed || client.socket?.destroyed) {
+      activeSseClients.delete(client);
+    }
+  }
+  if (activeSseClients.size >= MAX_SSE_CLIENTS) {
+    const oldest = activeSseClients.values().next().value;
+    if (oldest) {
+      activeSseClients.delete(oldest);
+      try { oldest.end(); } catch {}
+    }
+  }
+
   activeSseClients.add(res);
 
-  res.on('close', () => {
-    activeSseClients.delete(res);
-  });
+  const cleanup = () => { activeSseClients.delete(res); };
+  res.on('close', cleanup);
+  res.on('error', cleanup);
+  res.on('finish', cleanup);
 }
 
 // Heartbeat interval to prevent idle proxy/NAT timeouts
@@ -168,6 +185,10 @@ let sseHeartbeatInterval: NodeJS.Timeout | null = setInterval(() => {
   if (activeSseClients.size > 0) {
     const ping = `: heartbeat\n\n`;
     for (const client of activeSseClients) {
+      if (client.writableEnded || client.destroyed || client.socket?.destroyed) {
+        activeSseClients.delete(client);
+        continue;
+      }
       try {
         client.write(ping);
       } catch {

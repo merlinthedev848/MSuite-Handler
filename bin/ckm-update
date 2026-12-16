@@ -145,12 +145,16 @@ trap cleanup EXIT
 restart_services() {
   local restarted=false
   if command -v pm2 >/dev/null 2>&1; then
-    if pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
-      pm2 restart "${SERVICE_NAME}" --update-env
+    if [ -f "${APP_DIR}/ecosystem.config.js" ]; then
+      pm2 startOrReload "${APP_DIR}/ecosystem.config.js" --update-env
+      pm2 save >/dev/null 2>&1 || true
+      restarted=true
+    elif pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
+      pm2 restart "${SERVICE_NAME}" --max-memory-restart 384M --update-env
       pm2 save >/dev/null 2>&1 || true
       restarted=true
     elif pm2 list 2>/dev/null | grep -qE "ckm-handler|MSuite-Handler"; then
-      pm2 restart all --update-env
+      pm2 restart all --max-memory-restart 384M --update-env
       pm2 save >/dev/null 2>&1 || true
       restarted=true
     fi
