@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import Database from 'better-sqlite3';
 import systemDb, { logActivity } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
+import { openSqliteDatabase } from '../database/sqliteAdapter';
 import { BACKUPS_DIR } from '../config';
 import { broadcastDeviceLog } from './telemetryStream';
 
@@ -109,10 +109,10 @@ export function verifyBackupIntegrity(filename: string): { ok: boolean; integrit
   }
   try {
     const stat = fs.statSync(resolved);
-    const db = new Database(resolved, { readonly: true });
+    const db = openSqliteDatabase(resolved, { readonly: true });
     try {
       const rows = db.pragma('integrity_check') as Array<{ integrity_check?: string }>;
-      const status = String(rows?.[0]?.integrity_check || 'unknown');
+      const status = String(Array.isArray(rows) ? rows?.[0]?.integrity_check || 'unknown' : 'unknown');
       const ok = status.toLowerCase() === 'ok';
       return { ok, integrity: status, sizeBytes: stat.size };
     } finally {

@@ -297,7 +297,7 @@ Open the **Device Connectivity Shell** tab, or click **`>_ Shell`** in the navig
 Update the VPS installation from the repository, rebuild and restart PM2:
 
 ### Updating with `ckm-update` (MSuite Nexus)
-`MSuite-Handler` ships with [`bin/ckm-update`](bin/ckm-update) (wired via `package.json` `"bin": { "ckm-update": "./bin/ckm-update" }` and symlinked to `/usr/local/bin/ckm-update` by [`update.sh`](update.sh) and [`install-merlinsip-backend.sh`](install-merlinsip-backend.sh)). It downloads release archives from MSuite Nexus, verifies `tar -tzf` integrity and optional SHA-256 checksums, creates a rollback backup, preserves `.env`, `data/`, `uploads/`, `*.db`, `*.sqlite`, `*.log`, and `node_modules/`, builds TypeScript, and restarts active `pm2`, `systemd`, or `docker compose` services.
+`MSuite-Handler` ships with [`bin/ckm-update`](bin/ckm-update) (wired via `package.json` `"bin": { "ckm-update": "./bin/ckm-update" }` and symlinked to `/usr/local/bin/ckm-update` by [`update.sh`](update.sh) and [`install-merlinsip-backend.sh`](install-merlinsip-backend.sh)). It downloads release archives from MSuite Nexus, verifies `tar -tzf` integrity and optional SHA-256 checksums, creates a rollback backup, preserves `.env`, `data/`, `uploads/`, `*.db`, `*.sqlite`, `*.log`, and `node_modules/`, pauses the service, installs dependencies only when `package-lock.json` changes (low-RAM, timeout protected), builds TypeScript, and restarts active `pm2` (using `ecosystem.config.js` memory limits), `systemd`, or `docker compose` services. A failed build, restart, or health check restores the previous files and service automatically.
 
 ```bash
 # Using MSUITE_NEXUS_KEY from .env or environment
@@ -317,8 +317,9 @@ ckm-update
 | `MSUITE_NEXUS_REF` / `--ref` / `--branch` | `main` | Git branch, tag, or commit ref to download. |
 | `MSUITE_APP_DIR` / `--app-dir` | Repo root or `/var/www/ckm-handler` | Target application directory. |
 | `MSUITE_NEXUS_CHECKSUM` / `--checksum` | `X-MSuite-Checksum` header | Optional SHA-256 hex digest to verify the downloaded archive. |
+| `MSUITE_HEALTH_URL` / `--health-url` | `http://127.0.0.1:${PORT}/api/health` after restart | Post-restart health check URL. If unset, the local health endpoint is checked; failure triggers rollback. |
 
-`update-ckm` and `update-ckm-handler` are aliases. The script pulls the latest archive, preserves `data/` and `.env`, runs `npm install` and `npm run build`, then restarts the PM2 process.
+`update-ckm` and `update-ckm-handler` are aliases. The script pulls the latest archive, preserves `data/` and `.env`, pauses the service before syncing/building, runs dependency install only when the lockfile changes, builds TypeScript, restarts the PM2 process with memory limits, and verifies `/api/health`.
 
 ```bash
 # Check status and logs

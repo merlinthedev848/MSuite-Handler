@@ -16,7 +16,8 @@ services:
       - PORT=3000
       - SERVER_DOMAIN=handler.chriskendall.media
       - ADMIN_USER=admin
-      - ADMIN_PASS=ChangeMeImmediately123!
+      # Leave blank so the app generates and persists a unique password in ./data/.admin_initial_pass
+      - ADMIN_PASS=
       - PBX_SERVER=pbx.chriskendall.media
       - PBX_PORT=5060
       - PBX_TRANSPORT=UDP

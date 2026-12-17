@@ -8,11 +8,21 @@
 set -euo pipefail
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]}"
-while [ -L "${SCRIPT_SOURCE}" ]; do
+SYMLINK_HOPS=0
+while [ -L "${SCRIPT_SOURCE}" ] && [ "${SYMLINK_HOPS}" -lt 10 ]; do
+  SYMLINK_HOPS=$((SYMLINK_HOPS + 1))
   SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SOURCE}")" && pwd)"
-  SCRIPT_SOURCE="$(readlink "${SCRIPT_SOURCE}")"
-  [[ "${SCRIPT_SOURCE}" != /* ]] && SCRIPT_SOURCE="${SCRIPT_DIR}/${SCRIPT_SOURCE}"
+  NEXT_SOURCE="$(readlink "${SCRIPT_SOURCE}")"
+  [[ "${NEXT_SOURCE}" != /* ]] && NEXT_SOURCE="${SCRIPT_DIR}/${NEXT_SOURCE}"
+  if [ "${NEXT_SOURCE}" = "${SCRIPT_SOURCE}" ]; then
+    break
+  fi
+  SCRIPT_SOURCE="${NEXT_SOURCE}"
 done
+if [ -L "${SCRIPT_SOURCE}" ]; then
+  echo "[-] Refusing to follow circular or excessively deep symlink chain: ${BASH_SOURCE[0]}" >&2
+  exit 1
+fi
 SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SOURCE}")" && pwd)"
 
 if [ -x "${SCRIPT_DIR}/bin/ckm-update" ]; then

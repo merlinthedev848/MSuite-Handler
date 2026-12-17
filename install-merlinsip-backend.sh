@@ -23,16 +23,25 @@ LEGACY_DIR="/var/www/merlinsip-backend"
 APP_USER="root"
 APP_PORT=3000
 SERVER_DOMAIN="${SERVER_DOMAIN:-handler.chriskendall.media}"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://${SERVER_DOMAIN}}"
 ADMIN_USER="${ADMIN_USER:-admin}"
-ADMIN_PASS="${ADMIN_PASS:-ChangeMeImmediately123!}"
-APP_SECRET="${APP_SECRET:-UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE}"
+# Leave blank to let the app generate and persist unique secrets under DATA_DIR.
+ADMIN_PASS="${ADMIN_PASS:-}"
+APP_SECRET="${APP_SECRET:-}"
+DATA_ENCRYPTION_KEY="${DATA_ENCRYPTION_KEY:-}"
+ALLOWED_ORIGINS="${ALLOWED_ORIGINS:-}"
+TRUST_PROXY="${TRUST_PROXY:-1}"
 PBX_SERVER="${PBX_SERVER:-pbx.chriskendall.media}"
 PBX_PORT="${PBX_PORT:-5060}"
 PBX_TRANSPORT="${PBX_TRANSPORT:-UDP}"
 LICENSE_KEY="${LICENSE_KEY:-MANAGED-STANDARD}"
+SMTP_ALLOW_SELF_SIGNED="${SMTP_ALLOW_SELF_SIGNED:-false}"
+ALLOW_PLAINTEXT_PIN_RESPONSE="${ALLOW_PLAINTEXT_PIN_RESPONSE:-false}"
+ALLOW_INSECURE_PIN_HTTP="${ALLOW_INSECURE_PIN_HTTP:-false}"
 GIT_BRANCH="${GIT_BRANCH:-main}"
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-https://nexus.chriskendall.media}"
 MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
+MSUITE_HEALTH_URL="${MSUITE_HEALTH_URL:-}"
 NEXUS_REPO="merlinthedev848/MSuite-Handler"
 
 while [[ "$#" -gt 0 ]]; do
@@ -102,6 +111,7 @@ if [ -n "${SCRIPT_DIR}" ] && [ -d "${SCRIPT_DIR}/src" ]; then
   cp -r "${SCRIPT_DIR}/test" "${APP_DIR}/" 2>/dev/null || true
   cp "${SCRIPT_DIR}/package.json" "${SCRIPT_DIR}/tsconfig.json" "${APP_DIR}/"
   cp "${SCRIPT_DIR}/package-lock.json" "${APP_DIR}/" 2>/dev/null || true
+  cp "${SCRIPT_DIR}/ecosystem.config.js" "${APP_DIR}/" 2>/dev/null || true
   cp "${SCRIPT_DIR}/update.sh" "${APP_DIR}/update.sh" 2>/dev/null || true
 else
   if [ -z "${MSUITE_NEXUS_KEY}" ]; then
@@ -127,6 +137,7 @@ else
   cp -r "${TEMP_REPO}/test" "${APP_DIR}/" 2>/dev/null || true
   cp "${TEMP_REPO}/package.json" "${TEMP_REPO}/tsconfig.json" "${APP_DIR}/"
   cp "${TEMP_REPO}/package-lock.json" "${APP_DIR}/" 2>/dev/null || true
+  cp "${TEMP_REPO}/ecosystem.config.js" "${APP_DIR}/" 2>/dev/null || true
   cp "${TEMP_REPO}/update.sh" "${APP_DIR}/update.sh" 2>/dev/null || true
   rm -rf "${TEMP_REPO}"
 fi
@@ -146,22 +157,43 @@ mkdir -p "${APP_DIR}/data/vault/uploads"
 
 # Create / update .env
 ENV_FILE="${APP_DIR}/.env"
+ENV_CREATED=false
+set_env_if_missing() {
+  local key="$1" value="$2"
+  if ! grep -q "^${key}=" "${ENV_FILE}"; then
+    if [ -s "${ENV_FILE}" ] && [ -n "$(tail -c 1 "${ENV_FILE}" 2>/dev/null || true)" ]; then
+      printf '\n' >> "${ENV_FILE}"
+    fi
+    printf '%s=%s\n' "${key}" "${value}" >> "${ENV_FILE}"
+  fi
+}
 if [ ! -f "${ENV_FILE}" ]; then
-  echo "[*] Generating production .env file..."
+  ENV_CREATED=true
+  echo "[*] Generating production .env file (unique secrets will be created on first boot)..."
   cat << EOF > "${ENV_FILE}"
 NODE_ENV=production
 PORT=${APP_PORT}
 SERVER_DOMAIN=${SERVER_DOMAIN}
+PUBLIC_BASE_URL=${PUBLIC_BASE_URL}
 ADMIN_USER=${ADMIN_USER}
 ADMIN_PASS=${ADMIN_PASS}
 APP_SECRET_KEY=${APP_SECRET}
+DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY}
+ALLOWED_ORIGINS=${ALLOWED_ORIGINS}
+TRUST_PROXY=${TRUST_PROXY}
+DATA_DIR=${APP_DIR}/data
+FIRMWARE_DIR=${APP_DIR}/data/firmware
+LICENSE_KEY=${LICENSE_KEY}
 PBX_SERVER=${PBX_SERVER}
 PBX_PORT=${PBX_PORT}
 PBX_TRANSPORT=${PBX_TRANSPORT}
-LICENSE_KEY=${LICENSE_KEY}
-DATA_DIR=${APP_DIR}/data
+SMTP_ALLOW_SELF_SIGNED=${SMTP_ALLOW_SELF_SIGNED}
+ALLOW_PLAINTEXT_PIN_RESPONSE=${ALLOW_PLAINTEXT_PIN_RESPONSE}
+ALLOW_INSECURE_PIN_HTTP=${ALLOW_INSECURE_PIN_HTTP}
 MSUITE_NEXUS_URL=${MSUITE_NEXUS_URL}
 MSUITE_NEXUS_KEY=${MSUITE_NEXUS_KEY}
+MSUITE_NEXUS_REF=${GIT_BRANCH}
+MSUITE_HEALTH_URL=${MSUITE_HEALTH_URL}
 EOF
 else
   # Ensure PORT in existing .env strictly matches APP_PORT for Nginx upstream
@@ -170,19 +202,34 @@ else
   else
     echo "PORT=${APP_PORT}" >> "${ENV_FILE}"
   fi
+  # Add newer safe defaults only when missing; never overwrite operator settings.
+  set_env_if_missing TRUST_PROXY "${TRUST_PROXY}"
+  set_env_if_missing SMTP_ALLOW_SELF_SIGNED "${SMTP_ALLOW_SELF_SIGNED}"
+  set_env_if_missing ALLOW_PLAINTEXT_PIN_RESPONSE "${ALLOW_PLAINTEXT_PIN_RESPONSE}"
+  set_env_if_missing ALLOW_INSECURE_PIN_HTTP "${ALLOW_INSECURE_PIN_HTTP}"
+  if [ -n "${MSUITE_NEXUS_URL}" ]; then
+    set_env_if_missing MSUITE_NEXUS_URL "${MSUITE_NEXUS_URL}"
+  fi
+  if [ -n "${MSUITE_NEXUS_KEY}" ]; then
+    set_env_if_missing MSUITE_NEXUS_KEY "${MSUITE_NEXUS_KEY}"
+  fi
+  if [ -n "${GIT_BRANCH}" ]; then
+    set_env_if_missing MSUITE_NEXUS_REF "${GIT_BRANCH}"
+  fi
 fi
+chmod 600 "${ENV_FILE}" 2>/dev/null || true
 
 echo "[*] Step 3: Installing npm dependencies & compiling TypeScript..."
 cd "${APP_DIR}"
-npm install
-npm run build
+NODE_OPTIONS="--max-old-space-size=384" npm install --no-audit --no-fund
+NODE_OPTIONS="--max-old-space-size=384" npm run build
 
 echo "[*] Step 4: Configuring PM2 auto-restart and systemd daemon..."
 fuser -k "${APP_PORT}/tcp" >/dev/null 2>&1 || true
-if pm2 describe ckm-handler >/dev/null 2>&1; then
-  pm2 restart ckm-handler --update-env
+if [ -f "${APP_DIR}/ecosystem.config.js" ]; then
+  pm2 start "${APP_DIR}/ecosystem.config.js" --update-env
 else
-  pm2 start dist/server.js --name ckm-handler --cwd "${APP_DIR}"
+  pm2 start dist/server.js --name ckm-handler --cwd "${APP_DIR}" --max-memory-restart 384M --node-args="--max-old-space-size=320"
 fi
 pm2 save
 pm2 startup systemd -u "${APP_USER}" --hp "/root" >/dev/null 2>&1 || true
@@ -300,13 +347,24 @@ if [[ "$HEALTH_STATUS" != *"ok"* ]]; then
   exit 1
 fi
 
+DISPLAY_ADMIN_PASS="${ADMIN_PASS}"
+if [ -z "${DISPLAY_ADMIN_PASS}" ] && [ -f "${APP_DIR}/data/.admin_initial_pass" ]; then
+  DISPLAY_ADMIN_PASS="$(cat "${APP_DIR}/data/.admin_initial_pass" 2>/dev/null || true)"
+fi
+
 echo ""
 echo "=============================================================================="
 echo "✅ CKM Handler Successfully Installed & Active on Debian 12!"
 echo "   - Status: Active on 127.0.0.1:${APP_PORT} (PM2: 'ckm-handler')"
 echo "   - Admin Portal: http://${SERVER_DOMAIN}/admin (or http://<SERVER_IP>/admin)"
 echo "   - Admin Username: ${ADMIN_USER}"
-echo "   - Admin Password: ${ADMIN_PASS}"
+if [ -n "${DISPLAY_ADMIN_PASS}" ]; then
+  echo "   - Admin Password: ${DISPLAY_ADMIN_PASS}"
+elif [ "${ENV_CREATED}" = true ]; then
+  echo "   - Admin Password: see ${APP_DIR}/data/.admin_initial_pass"
+else
+  echo "   - Admin Password: see existing ADMIN_PASS in ${ENV_FILE} or ${APP_DIR}/data/.admin_initial_pass"
+fi
 echo "   - Operational DB: ${APP_DIR}/data/system.db (WAL mode)"
 echo "   - GDPR Vault DB:  ${APP_DIR}/data/vault/comms_vault.db (WAL mode)"
 echo "   - Storage Vault:  ${APP_DIR}/data/vault/uploads"

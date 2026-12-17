@@ -10,6 +10,7 @@ set -euo pipefail
 NEXUS_REPO="merlinthedev848/MSuite-Handler"
 SERVICE_NAME="ckm-handler"
 DEFAULT_NEXUS_URL="https://nexus.chriskendall.media"
+PM2_HANDLER_NAMES=("ckm-handler" "MSuite-Handler" "msuite-handler" "merlinsip-backend")
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]}"
 SYMLINK_HOPS=0
@@ -23,6 +24,10 @@ while [ -L "${SCRIPT_SOURCE}" ] && [ "${SYMLINK_HOPS}" -lt 10 ]; do
   fi
   SCRIPT_SOURCE="${NEXT_SOURCE}"
 done
+if [ -L "${SCRIPT_SOURCE}" ]; then
+  echo "[-] Refusing to follow circular or excessively deep symlink chain: ${BASH_SOURCE[0]}" >&2
+  exit 1
+fi
 SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SOURCE}")" && pwd)"
 DEFAULT_APP_DIR="$(cd -P "${SCRIPT_DIR}/.." && pwd)"
 if [ ! -f "${DEFAULT_APP_DIR}/package.json" ] && [ -d "/var/www/ckm-handler" ]; then
@@ -32,7 +37,7 @@ fi
 APP_DIR="${MSUITE_APP_DIR:-${DEFAULT_APP_DIR}}"
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-}"
 MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
-MSUITE_NEXUS_REF="${MSUITE_NEXUS_REF:-${GIT_BRANCH:-main}}"
+MSUITE_NEXUS_REF="${MSUITE_NEXUS_REF:-}"
 EXPECTED_CHECKSUM="${MSUITE_NEXUS_CHECKSUM:-}"
 MSUITE_HEALTH_URL="${MSUITE_HEALTH_URL:-}"
 DRY_RUN=false
@@ -113,7 +118,13 @@ fi
 
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-${DEFAULT_NEXUS_URL}}"
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL%/}"
-MSUITE_NEXUS_REF="${MSUITE_NEXUS_REF:-main}"
+MSUITE_NEXUS_REF="${MSUITE_NEXUS_REF:-${GIT_BRANCH:-main}}"
+
+APP_PORT="${PORT:-}"
+if [ -z "${APP_PORT}" ] && [ -f "${ENV_FILE}" ]; then
+  APP_PORT=$(grep -E '^PORT=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d ' "\r' || true)
+fi
+APP_PORT="${APP_PORT:-3000}"
 
 if [ -z "${MSUITE_NEXUS_KEY}" ]; then
   echo "[-] MSUITE_NEXUS_KEY is required to download ${NEXUS_REPO} from MSuite Nexus (${MSUITE_NEXUS_URL})." >&2
@@ -130,53 +141,94 @@ if [ "${DRY_RUN}" = true ]; then
   echo "[dry-run] App Dir:      ${APP_DIR}"
   echo "[dry-run] Preserved:    .env data/ uploads/ *.db *.sqlite *.log node_modules/"
   echo "[dry-run] Checksum:     ${EXPECTED_CHECKSUM:-<from X-MSuite-Checksum header if present>}"
-  echo "[dry-run] Health URL:   ${MSUITE_HEALTH_URL:-<none>}"
-  echo "[dry-run] Post-sync:    npm ci --no-audit && npm run build && restart active pm2/systemd/docker compose service"
+  echo "[dry-run] Health URL:   ${MSUITE_HEALTH_URL:-http://127.0.0.1:${APP_PORT}/api/health (default after restart)}"
+  echo "[dry-run] Dependencies: npm ci (or npm install when no lockfile) only when package-lock.json changes, low-RAM + timeout protected"
+  echo "[dry-run] Post-sync:    npm run build (timeout protected) && reload active pm2 ecosystem/systemd/docker compose service"
   exit 0
 fi
 
 TMP_ARCHIVE=$(mktemp /tmp/msuite-handler-XXXXXX.tar.gz)
 HEADER_FILE=$(mktemp /tmp/msuite-handler-headers-XXXXXX.txt)
 STAGE_DIR=$(mktemp -d /tmp/msuite-handler-stage-XXXXXX)
-BACKUP_DIR=$(mktemp -d /tmp/msuite-handler-backup-XXXXXX)
+APP_PARENT_DIR="$(dirname "${APP_DIR}")"
+if [ -d "${APP_PARENT_DIR}" ] && [ -w "${APP_PARENT_DIR}" ]; then
+  BACKUP_DIR=$(mktemp -d "${APP_PARENT_DIR}/.msuite-handler-backup-XXXXXX")
+else
+  BACKUP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/msuite-handler-backup-XXXXXX")
+fi
 BACKUP_READY=false
+SERVICE_STOPPED=false
 SERVICE_RESTART_ATTEMPTED=false
+NODE_MODULES_MOVED=false
+NODE_MODULES_CREATED=false
+RESTARTED=false
+NEW_UPDATER=""
 
 cleanup() {
-  rm -f "${TMP_ARCHIVE}" "${HEADER_FILE}"
-  rm -rf "${STAGE_DIR}" "${BACKUP_DIR}"
+  rm -f "${TMP_ARCHIVE}" "${HEADER_FILE}" 2>/dev/null || true
+  rm -rf "${STAGE_DIR}" "${BACKUP_DIR}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
 restart_services() {
   local restarted=false
+  local name
   unset NODE_OPTIONS
   if command -v pm2 >/dev/null 2>&1; then
-    if pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
-      pm2 restart "${SERVICE_NAME}" --update-env
+    if [ -f "${APP_DIR}/ecosystem.config.js" ]; then
+      # Recreate the process from ecosystem.config.js so memory caps and node_args
+      # changes (e.g. max_memory_restart / max-old-space-size) actually take effect.
+      # Also migrate legacy process names to the canonical ecosystem name.
+      for name in "${PM2_HANDLER_NAMES[@]}"; do
+        if pm2 describe "${name}" >/dev/null 2>&1; then
+          pm2 delete "${name}" >/dev/null 2>&1 || true
+        fi
+      done
+      if ! pm2 start "${APP_DIR}/ecosystem.config.js" --update-env; then
+        echo "[-] Failed to start pm2 service from ecosystem.config.js." >&2
+        return 1
+      fi
       pm2 save >/dev/null 2>&1 || true
       restarted=true
-    elif [ -f "${APP_DIR}/ecosystem.config.js" ]; then
-      pm2 start "${APP_DIR}/ecosystem.config.js" --update-env
-      pm2 save >/dev/null 2>&1 || true
-      restarted=true
-    elif pm2 list 2>/dev/null | grep -qE "ckm-handler|MSuite-Handler"; then
-      pm2 restart all --update-env
-      pm2 save >/dev/null 2>&1 || true
-      restarted=true
+    else
+      for name in "${PM2_HANDLER_NAMES[@]}"; do
+        if pm2 describe "${name}" >/dev/null 2>&1; then
+          if ! pm2 restart "${name}" --update-env; then
+            echo "[-] Failed to restart pm2 service ${name}." >&2
+            return 1
+          fi
+          pm2 save >/dev/null 2>&1 || true
+          restarted=true
+          break
+        fi
+      done
+      if [ "${restarted}" = false ] && pm2 list 2>/dev/null | grep -qE "ckm-handler|msuite-handler|merlinsip-backend"; then
+        if ! pm2 restart all --update-env; then
+          echo "[-] Failed to restart pm2 service(s)." >&2
+          return 1
+        fi
+        pm2 save >/dev/null 2>&1 || true
+        restarted=true
+      fi
     fi
   fi
 
   if [ "${restarted}" = false ] && command -v systemctl >/dev/null 2>&1; then
     if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
-      systemctl restart "${SERVICE_NAME}"
+      if ! systemctl restart "${SERVICE_NAME}"; then
+        echo "[-] Failed to restart systemd service ${SERVICE_NAME}." >&2
+        return 1
+      fi
       restarted=true
     fi
   fi
 
   if [ "${restarted}" = false ] && [ -f "${APP_DIR}/docker-compose.yml" ] && command -v docker >/dev/null 2>&1; then
     if docker compose ps --status running 2>/dev/null | grep -q .; then
-      docker compose up -d --build
+      if ! docker compose up -d --build; then
+        echo "[-] Failed to rebuild/restart docker compose service." >&2
+        return 1
+      fi
       restarted=true
     fi
   fi
@@ -187,15 +239,19 @@ restart_services() {
 }
 
 stop_services_for_build() {
+  local name
   if command -v pm2 >/dev/null 2>&1; then
-    if pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
-      pm2 stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
-      SERVICE_RESTART_ATTEMPTED=true
-    fi
-  elif command -v systemctl >/dev/null 2>&1; then
+    for name in "${PM2_HANDLER_NAMES[@]}"; do
+      if pm2 describe "${name}" >/dev/null 2>&1; then
+        pm2 stop "${name}" >/dev/null 2>&1 || true
+        SERVICE_STOPPED=true
+      fi
+    done
+  fi
+  if [ "${SERVICE_STOPPED}" = false ] && command -v systemctl >/dev/null 2>&1; then
     if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
       systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
-      SERVICE_RESTART_ATTEMPTED=true
+      SERVICE_STOPPED=true
     fi
   fi
 }
@@ -208,7 +264,7 @@ verify_health_url() {
 
   echo "[*] Verifying service health at ${url}..."
   while [ "${attempt}" -le "${max_attempts}" ]; do
-    if curl -fsS --max-time 5 "${url}" >/dev/null 2>&1; then
+    if curl -fsS --connect-timeout 3 --max-time 5 "${url}" >/dev/null 2>&1; then
       echo "[+] Health check passed (attempt ${attempt}/${max_attempts})."
       return 0
     fi
@@ -222,23 +278,56 @@ verify_health_url() {
   return 1
 }
 
-rollback_on_error() {
-  local exit_code="$1"
-  local line_no="$2"
-  trap - ERR
-  echo "[-] Update failed at line ${line_no} (exit code ${exit_code})." >&2
+rollback_restore() {
   if [ "${BACKUP_READY}" = true ] && [ -d "${BACKUP_DIR}/app" ]; then
     echo "[!] Restoring previous application files from rollback backup..." >&2
+    if [ "${NODE_MODULES_MOVED}" = true ]; then
+      echo "[!] Restoring previous node_modules..." >&2
+      rm -rf "${APP_DIR}/node_modules"
+      if [ -d "${BACKUP_DIR}/node_modules" ]; then
+        mv "${BACKUP_DIR}/node_modules" "${APP_DIR}/node_modules" || true
+      fi
+      NODE_MODULES_MOVED=false
+    elif [ "${NODE_MODULES_CREATED}" = true ]; then
+      echo "[!] Removing newly installed node_modules from failed update..." >&2
+      rm -rf "${APP_DIR}/node_modules" || true
+      NODE_MODULES_CREATED=false
+    fi
     tar -C "${BACKUP_DIR}/app" -cf - . | tar -C "${APP_DIR}" -xf - || true
-    if [ "${SERVICE_RESTART_ATTEMPTED}" = true ]; then
+    if [ "${SERVICE_STOPPED}" = true ] || [ "${SERVICE_RESTART_ATTEMPTED}" = true ]; then
       echo "[!] Restarting service(s) with restored application files..." >&2
       (cd "${APP_DIR}" && restart_services) || true
     fi
     echo "[!] Rollback restore completed." >&2
+  elif [ "${SERVICE_STOPPED}" = true ]; then
+    echo "[!] Restarting service(s) after aborted update..." >&2
+    (cd "${APP_DIR}" && restart_services) || true
   fi
+}
+
+rollback_on_error() {
+  local exit_code="$1"
+  local line_no="$2"
+  trap - ERR INT TERM
+  echo "[-] Update failed at line ${line_no} (exit code ${exit_code})." >&2
+  rollback_restore
   exit "${exit_code}"
 }
+
+handle_signal() {
+  local signal_name="$1"
+  trap - ERR INT TERM
+  echo "[-] Received ${signal_name}; aborting update..." >&2
+  rollback_restore
+  if [ "${signal_name}" = "INT" ]; then
+    exit 130
+  fi
+  exit 143
+}
+
 trap 'rollback_on_error $? $LINENO' ERR
+trap 'handle_signal INT' INT
+trap 'handle_signal TERM' TERM
 
 compute_sha256() {
   local file="$1"
@@ -254,6 +343,18 @@ compute_sha256() {
   fi
 }
 
+run_with_timeout() {
+  local seconds="$1"
+  shift
+  local status=0
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=15s "${seconds}s" "$@" || status=$?
+  else
+    "$@" || status=$?
+  fi
+  return "${status}"
+}
+
 CURRENT_VERSION=$(node -p "require('${APP_DIR}/package.json').version" 2>/dev/null || echo "${MSUITE_NEXUS_REF}")
 
 echo "=============================================================================="
@@ -261,7 +362,7 @@ echo "[*] Updating ${NEXUS_REPO} from MSuite Nexus (${MSUITE_NEXUS_URL}, ref: ${
 echo "=============================================================================="
 
 echo "[*] Downloading archive..."
-curl -fsSL \
+curl -fsSL --connect-timeout 20 --max-time 300 \
   -D "${HEADER_FILE}" \
   -H "Authorization: Bearer ${MSUITE_NEXUS_KEY}" \
   -H "User-Agent: MSuite-Handler-Updater/1.0" \
@@ -313,12 +414,20 @@ tar -C "${APP_DIR}" \
   -cf - . 2>/dev/null | tar -C "${BACKUP_DIR}/app" -xf -
 BACKUP_READY=true
 
+if [ -f "${STAGE_DIR}/bin/ckm-update" ]; then
+  NEW_UPDATER="${BACKUP_DIR}/ckm-update.new"
+  cp "${STAGE_DIR}/bin/ckm-update" "${NEW_UPDATER}"
+fi
+
 OLD_LOCK_HASH=""
 if [ -f "${APP_DIR}/package-lock.json" ]; then
   OLD_LOCK_HASH=$(compute_sha256 "${APP_DIR}/package-lock.json" 2>/dev/null || true)
 fi
 
-echo "[*] Syncing updated files into ${APP_DIR} (preserving runtime data and .env)..."
+echo "[*] Pausing active service before syncing/building to avoid mixed-version requests and free RAM..."
+stop_services_for_build
+
+echo "[*] Syncing updated files into ${APP_DIR} (preserving runtime data, .env, and running updater)..."
 tar -C "${STAGE_DIR}" \
   --exclude='.env' \
   --exclude='data' \
@@ -327,6 +436,8 @@ tar -C "${STAGE_DIR}" \
   --exclude='*.db' \
   --exclude='*.sqlite' \
   --exclude='*.log' \
+  --exclude='./bin/ckm-update' \
+  --exclude='bin/ckm-update' \
   -cf - . | tar -C "${APP_DIR}" -xf -
 rm -rf "${STAGE_DIR}"
 
@@ -346,18 +457,33 @@ if [ -f "${APP_DIR}/update.sh" ]; then
 fi
 
 cd "${APP_DIR}"
-echo "[*] Pausing active service before build to free RAM..."
-stop_services_for_build
-export NODE_OPTIONS="--max-old-space-size=384"
+export NODE_OPTIONS="--max-old-space-size=320"
+export MAKEFLAGS="-j1"
+export npm_config_jobs=1
+export npm_config_audit=false
+export npm_config_fund=false
+export UV_THREADPOOL_SIZE=1
+
 if [ ! -d "${APP_DIR}/node_modules" ] || [ -z "${OLD_LOCK_HASH}" ] || [ "${OLD_LOCK_HASH}" != "${NEW_LOCK_HASH}" ]; then
-  echo "[*] Installing dependencies (low-RAM mode)..."
-  npm install --no-audit --no-fund --prefer-offline --maxsockets=2 --jobs=1
+  echo "[*] Installing dependencies (low-RAM mode, timeout protected)..."
+  if [ -d "${APP_DIR}/node_modules" ]; then
+    echo "[*] Preserving previous node_modules for rollback..."
+    mv "${APP_DIR}/node_modules" "${BACKUP_DIR}/node_modules"
+    NODE_MODULES_MOVED=true
+  else
+    NODE_MODULES_CREATED=true
+  fi
+  if [ -f "${APP_DIR}/package-lock.json" ]; then
+    run_with_timeout 900 npm ci --include=dev --no-audit --no-fund --prefer-offline --maxsockets=1
+  else
+    run_with_timeout 900 npm install --include=dev --no-audit --no-fund --prefer-offline --maxsockets=1
+  fi
 else
   echo "[*] Dependencies unchanged (package-lock.json match) — skipping npm install."
 fi
-echo "[*] Building TypeScript (low-RAM mode)..."
-npm run build
-unset NODE_OPTIONS
+echo "[*] Building TypeScript (low-RAM mode, timeout protected)..."
+run_with_timeout 300 npm run build
+unset NODE_OPTIONS MAKEFLAGS npm_config_jobs npm_config_audit npm_config_fund UV_THREADPOOL_SIZE
 
 echo "[*] Restarting active service(s)..."
 RESTARTED=false
@@ -370,6 +496,21 @@ fi
 
 if [ -n "${MSUITE_HEALTH_URL}" ]; then
   verify_health_url "${MSUITE_HEALTH_URL}"
+elif [ "${RESTARTED}" = true ]; then
+  DEFAULT_HEALTH_URL="http://127.0.0.1:${APP_PORT}/api/health"
+  echo "[*] MSUITE_HEALTH_URL is not configured; verifying the local health endpoint instead."
+  verify_health_url "${DEFAULT_HEALTH_URL}"
+fi
+
+# Atomically replace the updater script only after the new release is verified.
+# A running bash script keeps reading its original inode, so mv is safe here.
+if [ -n "${NEW_UPDATER}" ] && [ -f "${NEW_UPDATER}" ] && [ -d "${APP_DIR}/bin" ]; then
+  if install -m 755 "${NEW_UPDATER}" "${APP_DIR}/bin/.ckm-update.new" 2>/dev/null || { cp "${NEW_UPDATER}" "${APP_DIR}/bin/.ckm-update.new" && chmod +x "${APP_DIR}/bin/.ckm-update.new"; }; then
+    mv -f "${APP_DIR}/bin/.ckm-update.new" "${APP_DIR}/bin/ckm-update" || echo "[!] Notice: could not replace bin/ckm-update." >&2
+  else
+    rm -f "${APP_DIR}/bin/.ckm-update.new" 2>/dev/null || true
+    echo "[!] Notice: could not stage updated bin/ckm-update." >&2
+  fi
 fi
 
 echo "=============================================================================="

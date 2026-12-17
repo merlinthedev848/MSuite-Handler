@@ -513,3 +513,89 @@ test('self-service PIN portal: responses are uniform to prevent enumeration', ()
   assert.equal(/return res\.status\((404|403)\)/.test(src), false, 'self-service must not reveal matched/unmatched states');
   assert.equal(src.includes('resolvePublicBaseUrl'), true, 'setup links must not derive from the Host header');
 });
+
+test('sqliteAdapter: node:sqlite fallback supports pragma reads, transactions, and backup', async (t) => {
+  let hasNodeSqlite = true;
+  try {
+    require('node:sqlite');
+  } catch {
+    hasNodeSqlite = false;
+  }
+  if (!hasNodeSqlite) {
+    t.skip('node:sqlite is unavailable on this Node.js version');
+    return;
+  }
+
+  const os = require('node:os');
+  const Module = require('node:module');
+  const adapterPath = require.resolve('../dist/database/sqliteAdapter');
+  delete require.cache[adapterPath];
+  const originalLoad = Module._load;
+  let adapter;
+  try {
+    Module._load = function (request, parent, isMain) {
+      if (request === 'better-sqlite3') {
+        throw new Error('simulated native better-sqlite3 load failure');
+      }
+      return originalLoad.call(this, request, parent, isMain);
+    };
+    adapter = require(adapterPath);
+  } finally {
+    Module._load = originalLoad;
+    delete require.cache[adapterPath];
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msuite-adapter-'));
+  const dbPath = path.join(tmpDir, 'test.db');
+  const backupPath = path.join(tmpDir, 'backup.db');
+  const db = adapter.openSqliteDatabase(dbPath);
+  try {
+    db.pragma('journal_mode = WAL');
+    db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)');
+    db.prepare('INSERT INTO items (name) VALUES (?)').run('one');
+    db.transaction(() => {
+      db.prepare('INSERT INTO items (name) VALUES (?)').run('two');
+    })();
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM items').get().count, 2);
+
+    const pageCount = db.pragma('page_count', { simple: true });
+    assert.equal(typeof pageCount, 'number');
+    assert.ok(pageCount > 0, 'simple pragma must return the scalar value');
+
+    const integrity = db.pragma('integrity_check');
+    assert.equal(Array.isArray(integrity), true);
+    assert.equal(integrity[0].integrity_check, 'ok');
+
+    await db.backup(backupPath);
+    assert.equal(fs.existsSync(backupPath), true);
+    assert.ok(fs.statSync(backupPath).size > 0);
+
+    const verified = adapter.openSqliteDatabase(backupPath, { readonly: true });
+    try {
+      const rows = verified.pragma('integrity_check');
+      assert.equal(rows[0].integrity_check, 'ok');
+    } finally {
+      verified.close();
+    }
+  } finally {
+    try { db.close(); } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('backupService: verifyBackupIntegrity validates a real SQLite backup file', async () => {
+  const { verifyBackupIntegrity, resolveBackupPath } = require('../dist/services/backupService');
+  const filename = 'system-20990101-000000.db';
+  const target = path.resolve(__dirname, '../data/backups', filename);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  try {
+    await systemDb.backup(target);
+    assert.ok(resolveBackupPath(filename));
+    const res = verifyBackupIntegrity(filename);
+    assert.equal(res.ok, true);
+    assert.equal(res.integrity, 'ok');
+    assert.ok(res.sizeBytes > 0);
+  } finally {
+    try { fs.unlinkSync(target); } catch {}
+  }
+});
