@@ -663,6 +663,7 @@ export async function syncExtensionsFromAsterisk(
     let collectTimer: NodeJS.Timeout | null = null;
     let completed = false;
     let phase: 'login' | 'list' | 'secrets' = 'login';
+    let listedExtensions: SyncedExtension[] = [];
 
     const fail = (message: string) => {
       if (completed) return;
@@ -724,40 +725,54 @@ export async function syncExtensionsFromAsterisk(
       });
     };
 
+    // Secret phase: parse the per-peer and full-config replies, then store.
+    const finalizeSecrets = () => {
+      if (completed) return;
+      const secrets = parsePeerSecrets(buffer);
+      for (const ext of listedExtensions) {
+        if (!ext.password && secrets.has(ext.extension)) ext.password = secrets.get(ext.extension);
+      }
+      complete(listedExtensions);
+    };
+
     // End of the listing phase. If the PBX did not include secrets in the listing,
-    // ask it per extension (SIPshowpeer / 'sip show peer') before storing.
+    // ask it for every extension (same standard for all) before storing.
     const finishList = () => {
       if (completed || phase !== 'list') return;
-      const found = parseAmiOutput(buffer);
-      const missing = found.filter(ext => !ext.password).slice(0, 150);
+      listedExtensions = parseAmiOutput(buffer);
+      buffer = '';
+      const missing = listedExtensions.filter(ext => !ext.password).slice(0, 150);
       if (missing.length === 0) {
-        complete(found);
+        complete(listedExtensions);
         return;
       }
 
       phase = 'secrets';
-      buffer = '';
       for (const ext of missing) {
+        // chan_sip structured peer + CLI, and PJSIP auth objects
         socket.write(`Action: SIPshowpeer\r\nPeer: ${ext.extension}\r\n\r\n`);
         socket.write(`Action: Command\r\nCommand: sip show peer ${ext.extension}\r\n\r\n`);
+        socket.write(`Action: Command\r\nCommand: pjsip show auth ${ext.extension}\r\n\r\n`);
       }
+      // Whole-config pull: covers PJSIP auths and FreePBX chan_sip regardless of naming
+      socket.write(`Action: GetConfig\r\nFilename: pjsip.auth.conf\r\n\r\n`);
+      socket.write(`Action: GetConfig\r\nFilename: sip_additional.conf\r\n\r\n`);
+      socket.write(`Action: GetConfig\r\nFilename: sip.conf\r\n\r\n`);
 
       if (collectTimer) clearTimeout(collectTimer);
-      collectTimer = setTimeout(() => {
-        const secrets = parsePeerSecrets(buffer);
-        for (const ext of found) {
-          if (!ext.password && secrets.has(ext.extension)) ext.password = secrets.get(ext.extension);
-        }
-        complete(found);
-      }, 3000);
+      collectTimer = setTimeout(finalizeSecrets, 2500);
     };
 
     timeoutTimer = setTimeout(() => {
-      if (!completed) {
-        completed = true;
-        cleanup();
-        resolve({ success: false, count: 0, message: timeoutMessage() });
+      if (completed) return;
+      // The extension listing is already in hand: store it rather than losing it.
+      if (phase === 'secrets') {
+        finalizeSecrets();
+        return;
       }
+      completed = true;
+      cleanup();
+      resolve({ success: false, count: 0, message: timeoutMessage() });
     }, AMI_TIMEOUT_MS);
 
     socket.connect(port, host, () => {
@@ -824,6 +839,12 @@ export async function syncExtensionsFromAsterisk(
           finishList();
         }
       }
+
+      // Secret phase: keep collecting while the PBX is still answering
+      if (phase === 'secrets') {
+        if (collectTimer) clearTimeout(collectTimer);
+        collectTimer = setTimeout(finalizeSecrets, 1500);
+      }
     });
 
     socket.on('error', (err) => {
@@ -837,14 +858,34 @@ export async function syncExtensionsFromAsterisk(
 }
 
 /**
- * Extracts SIP secrets from per-extension AMI replies:
+ * Extracts SIP secrets from per-extension and full-config AMI replies:
  *  - SIPshowpeer / "sip show peer": "Peer: 807" or "* Name : 807" followed by "Secret : ..."
  *  - PJSIP auth listings: "Auth: 807/..." followed by "password: ..."
+ *  - GetConfig replies: "Line-000000-1: [6001]" followed by "Line-000000-4: password=..."
  */
 function parsePeerSecrets(raw: string): Map<string, string> {
   const secrets = new Map<string, string>();
   let current = '';
+
   for (const line of raw.split(/\r?\n/)) {
+    // GetConfig responses are prefixed with a line marker
+    const cfgLine = line.match(/^Line-\d+-\d+:\s?(.*)$/);
+    if (cfgLine) {
+      const content = cfgLine[1].trim();
+      const header = content.match(/^\[(.+)\]$/);
+      if (header) {
+        const digits = header[1].match(/\d{2,8}/);
+        current = digits ? digits[0] : '';
+        continue;
+      }
+      const kv = content.match(/^(?:password|secret)\s*=\s*(.+)$/i);
+      if (kv && current) {
+        const value = kv[1].trim();
+        if (value && !/^<.*>$/.test(value)) secrets.set(current, value);
+      }
+      continue;
+    }
+
     const trimmed = line.trim();
     if (!trimmed) continue;
 

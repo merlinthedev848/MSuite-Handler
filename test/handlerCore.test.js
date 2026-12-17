@@ -655,7 +655,13 @@ async function startFakeAmiServer(username, secret) {
           if (peer) socket.write(`Response: Success\r\nPeer: ${peer}\r\nSecret: pw${peer}\r\n\r\n`);
           continue;
         }
-        if (!listed) {
+        if (/^Action: GetConfig/m.test(action)) {
+          // Whole-config pull, as a PJSIP/FreePBX PBX would answer it.
+          socket.write('Response: Success\r\nActionID: 1\r\n\r\n');
+          socket.write('Line-000000-1: [101]\r\nLine-000000-2: type=auth\r\nLine-000000-3: password=pw101\r\n\r\n');
+          continue;
+        }
+        if (!listed && /^Action: (ExtensionStateList|SIPpeers|PJSIPShowEndpoints)/m.test(action)) {
           listed = true;
           socket.write('Event: EndpointDetail\r\nDescription: Test User\r\nObjectName: 101\r\n\r\n');
           socket.write('Event: EndpointDetailComplete\r\nEventList: Complete\r\n\r\n');
