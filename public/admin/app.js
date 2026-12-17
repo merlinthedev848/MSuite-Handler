@@ -9819,7 +9819,18 @@
 
     if (res && res.ok) {
       window.showToast(id ? `PBX Core [${name}] updated successfully.` : `PBX Core [${name}] registered.`, 'success');
-      closeModal('modalPbxInstance');
+      // Keep the dialog open after saving. After the first save of a new core,
+      // switch the form into edit mode so a second click updates it instead of
+      // creating a duplicate.
+      if (!id && res.instance && res.instance.id) {
+        document.getElementById('pbxInstId').value = res.instance.id;
+        document.getElementById('modalPbxTitle').textContent = `Edit PBX Core: ${res.instance.name}`;
+        const secretEl = document.getElementById('pbxInstApiSecret');
+        if (secretEl) {
+          secretEl.value = '';
+          secretEl.placeholder = 'Saved (leave blank to keep unchanged)';
+        }
+      }
       loadPbxInstances();
       loadOverview();
     } else {
