@@ -23,6 +23,10 @@ COPY src/ ./src/
 # Compile TypeScript to dist/
 RUN npm run build
 
+# Keep only production dependencies; the runtime stage reuses this node_modules
+# so native modules never need to be compiled without build tools.
+RUN npm prune --omit=dev --no-audit --no-fund && npm cache clean --force
+
 # ==============================================================================
 # Production Runtime Stage
 # ==============================================================================
@@ -34,15 +38,14 @@ ENV NODE_ENV=production
 ENV PORT=3000
 ENV DATA_DIR=/data
 
-# Install runtime dependencies for SQLite
+# Install runtime dependencies for healthchecks and TLS
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund --omit=dev && npm cache clean --force
-
+COPY package.json ./
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY public/ ./public/
 

@@ -90,7 +90,13 @@ For development, run `npm run dev` (ts-node) or `npm start` after building. `npm
 docker compose up -d --build
 ```
 
-The container listens on port 3000, persists `/data` as a volume and exposes a `/api/health` healthcheck. Override the example `environment` values in `docker-compose.yml` or point them at a `.env` file before deploying.
+The container listens on port 3000, persists `/data` in the named `handler_data` volume and exposes a `/api/health` healthcheck. On first boot the app generates a unique admin password in `/data/.admin_initial_pass` (and an app secret in `/data/.app_secret_key`):
+
+```bash
+docker compose exec handler cat /data/.admin_initial_pass
+```
+
+Override the example `environment` values in `docker-compose.yml` (domain, PBX, etc.) before deploying. Because the container runs as the non-root `node` user, using the named volume avoids permission failures that can occur with a freshly created host bind mount.
 
 ### Configuration
 

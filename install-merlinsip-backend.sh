@@ -93,9 +93,10 @@ if ! command -v pm2 >/dev/null 2>&1; then
 fi
 
 echo "[*] Step 2: Preparing application files..."
-# Stop existing PM2 instance if running
-pm2 delete ckm-handler >/dev/null 2>&1 || true
-pm2 delete merlinsip-backend >/dev/null 2>&1 || true
+# Stop existing PM2 instances if running (including legacy names)
+for pm2_name in ckm-handler MSuite-Handler msuite-handler merlinsip-backend; do
+  pm2 delete "${pm2_name}" >/dev/null 2>&1 || true
+done
 
 mkdir -p "${APP_DIR}"
 
@@ -221,8 +222,16 @@ chmod 600 "${ENV_FILE}" 2>/dev/null || true
 
 echo "[*] Step 3: Installing npm dependencies & compiling TypeScript..."
 cd "${APP_DIR}"
-NODE_OPTIONS="--max-old-space-size=384" npm install --no-audit --no-fund
-NODE_OPTIONS="--max-old-space-size=384" npm run build
+export NODE_OPTIONS="--max-old-space-size=384"
+export MAKEFLAGS="-j1"
+export UV_THREADPOOL_SIZE=1
+if [ -f "${APP_DIR}/package-lock.json" ]; then
+  npm ci --include=dev --no-audit --no-fund --prefer-offline --maxsockets=2
+else
+  npm install --include=dev --no-audit --no-fund --prefer-offline --maxsockets=2
+fi
+npm run build
+unset NODE_OPTIONS MAKEFLAGS UV_THREADPOOL_SIZE
 
 echo "[*] Step 4: Configuring PM2 auto-restart and systemd daemon..."
 fuser -k "${APP_PORT}/tcp" >/dev/null 2>&1 || true
