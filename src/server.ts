@@ -3,13 +3,13 @@ import path from 'path';
 import fs from 'fs';
 import express from 'express';
 import cors from 'cors';
-import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS, TRUST_PROXY } from './config';
-import systemDb from './database/systemDb';
-import vaultDb from './database/vaultDb';
+import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, TRUST_PROXY, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS } from './config';
 import { initializeSocketService } from './services/socketService';
 import { startRetentionScheduler, stopRetentionScheduler } from './services/retentionService';
 import { licenseGateMiddleware, startLicenseGuardDaemon, stopLicenseGuardDaemon } from './services/licenseGuard';
 import { startBackupScheduler, stopBackupScheduler } from './services/backupService';
+import systemDb from './database/systemDb';
+import vaultDb from './database/vaultDb';
 
 import softphoneProvisionRouter from './routes/softphoneProvision';
 import hardwareProvisionRouter from './routes/hardwareProvision';
@@ -27,7 +27,6 @@ import selfServicePinRouter from './routes/selfServicePin';
 import licenseRouter from './routes/licenseRoute';
 import { reconcileFirmwareStorage } from './services/firmwareService';
 import { startPbxSyncDaemon, stopPbxSyncDaemon } from './services/pbxSyncService';
-import { broadcastDeviceLog, stopTelemetryHeartbeat } from './services/telemetryStream';
 
 const app = express();
 const server = http.createServer(app);
@@ -38,13 +37,38 @@ app.set('trust proxy', TRUST_PROXY);
 
 // 1. Core Middleware & Baseline Security Headers
 app.disable('x-powered-by');
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: https:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'"
+  ].join('; '));
+  if (req.secure) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
-app.use(cors({ origin: ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : '*' }));
+
+// Cross-origin access is denied by default. Deployments that genuinely need a
+// browser client on another origin must list it in ALLOWED_ORIGINS.
+app.use(cors({
+  origin: ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : false,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key', 'X-CKM-Encryption', 'X-CKM-App-Secret'],
+  maxAge: 600
+}));
 app.use(express.text({ type: ['text/*', 'application/xml', 'text/xml', 'application/soap+xml'] }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -166,7 +190,10 @@ if (IS_DEFAULT_ADMIN_PASS) {
   console.warn('[SECURITY WARNING] Running with default ADMIN_PASS. Set a strong ADMIN_PASS in .env for production hardening.');
 }
 if (ALLOWED_ORIGINS.length === 0) {
-  console.warn('[SECURITY WARNING] ALLOWED_ORIGINS is not set; CORS is currently open (*). Set ALLOWED_ORIGINS in .env for production.');
+  console.warn('[SECURITY WARNING] ALLOWED_ORIGINS is not set; cross-origin browser requests are rejected. Set ALLOWED_ORIGINS in .env only if a browser client is hosted on another origin.');
+}
+if (TRUST_PROXY === false) {
+  console.warn('[SECURITY NOTICE] TRUST_PROXY is disabled. If the app runs behind Nginx/Cloudflare, set TRUST_PROXY=1 so client IPs (and IP rate limits) are accurate.');
 }
 
 // 8. Start Server Listener
@@ -185,27 +212,6 @@ server.listen(PORT, () => {
   console.log(`==============================================================================`);
 });
 
-// 8b. Lightweight Memory & Event-Loop Lag Watchdog (prevents silent RSS creep / CPU stalls)
-let lastWatchdogTick = Date.now();
-const WATCHDOG_INTERVAL_MS = 60_000;
-const resourceWatchdogTimer = setInterval(() => {
-  const now = Date.now();
-  const lagMs = Math.max(0, now - lastWatchdogTick - WATCHDOG_INTERVAL_MS);
-  lastWatchdogTick = now;
-  const mem = process.memoryUsage();
-  const rssMb = Math.round(mem.rss / (1024 * 1024));
-  const heapMb = Math.round(mem.heapUsed / (1024 * 1024));
-
-  if (rssMb >= 256 || lagMs >= 500) {
-    const msg = `[Resource Watchdog] Elevated usage detected: RSS=${rssMb}MB, Heap=${heapMb}MB, EventLoopLag=${lagMs}ms`;
-    console.warn(msg);
-    broadcastDeviceLog('SYSTEM', 'WARN', msg, { metadata: { rssMb, heapMb, lagMs } });
-    try { systemDb.pragma('wal_checkpoint(PASSIVE)'); } catch {}
-    try { vaultDb.pragma('wal_checkpoint(PASSIVE)'); } catch {}
-  }
-}, WATCHDOG_INTERVAL_MS);
-resourceWatchdogTimer.unref();
-
 // 9. Graceful Shutdown (SIGTERM / SIGINT)
 let shuttingDown = false;
 function gracefulShutdown(signal: string) {
@@ -213,8 +219,6 @@ function gracefulShutdown(signal: string) {
   shuttingDown = true;
   console.log(`[CKM Handler] Received ${signal}. Closing background daemons, sockets, and SQLite databases...`);
 
-  clearInterval(resourceWatchdogTimer);
-  stopTelemetryHeartbeat();
   stopRetentionScheduler();
   stopBackupScheduler();
   stopLicenseGuardDaemon();

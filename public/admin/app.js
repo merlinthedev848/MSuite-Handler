@@ -114,7 +114,14 @@
 
 
 
-    toast.innerHTML = `<span>${icon}</span> <span>${escapeHtml(message)}</span>`;
+    const iconSpan = document.createElement('span');
+    iconSpan.textContent = icon;
+    const messageSpan = document.createElement('span');
+    messageSpan.textContent = String(message ?? '');
+
+    toast.appendChild(iconSpan);
+    toast.appendChild(document.createTextNode(' '));
+    toast.appendChild(messageSpan);
 
     container.appendChild(toast);
 
@@ -1866,14 +1873,27 @@
         <td><span class="badge ${b.dbType === 'system' ? 'badge-primary' : 'badge-secondary'}">${b.dbType === 'system' ? 'Operational (system.db)' : 'GDPR Vault (comms_vault.db)'}</span></td>
         <td>${(b.sizeBytes / 1024).toFixed(1)} KB</td>
         <td>${escapeHtml(new Date(b.createdAt).toLocaleString())}</td>
-        <td style="text-align: right;"><button type="button" class="btn btn-sm btn-secondary" onclick="window.downloadDbBackup('${jsAttr(b.filename)}')">Download</button></td>
+        <td style="text-align: right; white-space: nowrap;">
+          <button type="button" class="btn btn-sm btn-secondary" onclick="window.verifyDbBackup('${jsAttr(b.filename)}')">Verify</button>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="window.downloadDbBackup('${jsAttr(b.filename)}')">Download</button>
+        </td>
       </tr>
     `).join('');
   }
 
+  window.verifyDbBackup = async function(filename) {
+    window.showToast(`Verifying SQLite integrity for ${filename}...`, 'info');
+    const res = await fetchJson(`/api/admin/backups/${encodeURIComponent(filename)}/verify`, { method: 'POST' });
+    if (res && res.ok) {
+      window.showToast(`${filename}: integrity_check = ${res.integrity} (${(res.sizeBytes / 1024).toFixed(1)} KB)`, 'success');
+    } else {
+      window.showToast(`${filename} verification failed: ${res?.error || res?.integrity || 'error'}`, 'error');
+    }
+  };
+
   window.downloadDbBackup = async function(filename) {
     try {
-      const token = getAuthToken();
+      const token = localStorage.getItem('ckm_admin_token') || '';
       const resp = await fetch(`/api/admin/backups/${encodeURIComponent(filename)}/download`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
@@ -1908,6 +1928,26 @@
       }
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Run Backup Now'; }
+    }
+  });
+
+  document.getElementById('btnBulkIssueLicenses')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btnBulkIssueLicenses');
+    if (btn) { btn.disabled = true; }
+    try {
+      const res = await fetchJson('/api/admin/licenses/bulk-issue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: 'standard', maxDevices: 3 })
+      });
+      if (res && res.ok) {
+        window.showToast(res.message || `Issued ${res.issued} license(s).`, 'success');
+        await loadExtensions();
+      } else {
+        window.showToast(res?.error || 'Failed to bulk-issue licenses.', 'error');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; }
     }
   });
 
@@ -2021,10 +2061,11 @@
       if (keyInput) keyInput.value = ext.license_key;
       if (statusSel) statusSel.value = ext.license_status || 'active';
       if (planSel) planSel.value = ext.license_plan || 'standard';
-      if (maxInput) maxInput.value = String(ext.license_max_devices || 3);
+      const maxDev = Number(ext.license_max_devices ?? 0);
+      if (maxInput) maxInput.value = String(Number.isFinite(maxDev) ? maxDev : 0);
       if (expInput) expInput.value = ext.license_expires_at ? String(ext.license_expires_at).slice(0, 10) : '';
       if (usageRow) usageRow.style.display = 'flex';
-      if (usageText) usageText.textContent = `Active activations: ${ext.license_active_devices || 0} / ${ext.license_max_devices || 3}`;
+      if (usageText) usageText.textContent = `Activations: ${ext.license_active_devices || 0} (Unlimited PIN generation)`;
       if (delBtn) delBtn.classList.remove('hidden');
       if (saveBtn) saveBtn.textContent = 'Save License';
     } else {
@@ -2032,7 +2073,7 @@
       if (keyInput) keyInput.value = '';
       if (statusSel) statusSel.value = 'active';
       if (planSel) planSel.value = 'standard';
-      if (maxInput) maxInput.value = '3';
+      if (maxInput) maxInput.value = '0';
       if (expInput) expInput.value = '';
       if (usageRow) usageRow.style.display = 'none';
       if (delBtn) delBtn.classList.add('hidden');
@@ -2055,7 +2096,7 @@
       extension: extNum,
       status: document.getElementById('licStatusSelect')?.value || 'active',
       plan: document.getElementById('licPlanSelect')?.value || 'standard',
-      maxDevices: parseInt(document.getElementById('licMaxDevices')?.value || '3', 10) || 3,
+      maxDevices: Math.max(0, parseInt(document.getElementById('licMaxDevices')?.value ?? '0', 10) || 0),
       expiresAt: document.getElementById('licExpiresAt')?.value || null,
       notes: document.getElementById('licNotesInput')?.value || '',
       resetDevices: Boolean(document.getElementById('licResetDevices')?.checked)
@@ -2248,11 +2289,10 @@
 
     const issueLicense = document.getElementById('addExtIssueLicense')?.checked !== false;
     const licensePlan = document.getElementById('addExtLicensePlan')?.value || 'standard';
-    const maxMap = { standard: 3, pro: 5, enterprise: 10 };
     const res = await fetchJson('/api/admin/extensions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ extension: ext, displayName: name, username: user, password: pass, email: email, pbx_id: pbxId, issueLicense, licensePlan, licenseMaxDevices: maxMap[licensePlan] || 3 })
+      body: JSON.stringify({ extension: ext, displayName: name, username: user, password: pass, email: email, pbx_id: pbxId, issueLicense, licensePlan, licenseMaxDevices: 0 })
     });
 
 
@@ -4470,7 +4510,7 @@
               <button class="btn btn-sm btn-secondary" onclick="window.viewDeviceLogs('${jsAttr(cleanMac)}', 'handset', { mac: '${jsAttr(cleanMac.toUpperCase())}', brand: '${jsAttr(h.brand)}', model: '${jsAttr(h.model || '')}', ext: '${jsAttr(h.extension)}', ip: '${jsAttr(h.ip_address || '')}' })" title="Live Telemetry & Logs">Logs</button>
               <button class="btn btn-sm btn-secondary" onclick="window.editHandsetBlf('${cleanMac}')">BLF</button>
               <button class="btn btn-sm btn-secondary" onclick="editHandsetConfig('${cleanMac}')">Edit Config</button>
-              <a class="btn btn-sm btn-secondary" href="${provUrl}" target="_blank" rel="noopener noreferrer" title="Test Fetch Profile">Test</a>
+              <a class="btn btn-sm btn-secondary" href="${escapeHtml(provUrl)}" target="_blank" rel="noopener noreferrer" title="Test Fetch Profile">Test</a>
               ${canManage ? `
                 <button class="btn btn-sm btn-ghost-danger" onclick="deleteHandset('${cleanMac}')">Remove</button>
               ` : ''}
@@ -4576,7 +4616,7 @@
 
 
 
-    document.getElementById('editHandsetTitle').textContent = `Edit Provisioning Profile — ${res.brand.toUpperCase()} ${res.model || ''}`;
+    document.getElementById('editHandsetTitle').textContent = `Edit Provisioning Profile &mdash; ${res.brand.toUpperCase()} ${res.model || ''}`;
 
     document.getElementById('editHandsetSub').textContent = `Device MAC: ${mac.toUpperCase()} | Assigned to Extension ${res.extension} (${res.displayName})`;
 
@@ -5106,7 +5146,7 @@
 
 
 
-    document.getElementById('editRouterTitle').textContent = `Edit VoIP Script — ${res.siteName} (${res.brand.toUpperCase()} ${res.model || ''})`;
+    document.getElementById('editRouterTitle').textContent = `Edit VoIP Script &mdash; ${res.siteName} (${res.brand.toUpperCase()} ${res.model || ''})`;
 
     document.getElementById('editRouterSub').textContent = `Target Platform: ${res.brand.toUpperCase()} | File: ${res.filename}`;
 
@@ -6209,7 +6249,7 @@
 
       const perms = isSuper ? ['Full Superadmin Access'] : (u.permissions || []);
 
-      const permPills = perms.map(p => `<span class="tag" style="margin: 2px 2px 2px 0;">${escapeHtml(p)}</span>`).join('');
+      const permPills = perms.map(p => `<span class="tag" style="margin: 2px 2px 2px 0;">${escapeHtml(String(p))}</span>`).join('');
 
       const isSelf = currentUser && currentUser.id === u.id;
 
@@ -6219,23 +6259,23 @@
 
         <tr>
 
-          <td style="font-weight: 500;">${escapeHtml(u.username)} ${isSelf ? '<span class="badge badge-secondary" style="font-size:10px;">YOU</span>' : ''}</td>
+          <td style="font-weight: 500; white-space: nowrap;">${escapeHtml(u.username)} ${isSelf ? '<span class="badge badge-secondary" style="font-size:10px; margin-left: 6px; vertical-align: middle;">YOU</span>' : ''}</td>
 
           <td>${escapeHtml(u.display_name)}</td>
 
-          <td><span class="badge ${isSuper ? 'badge-primary' : 'badge-secondary'}">${escapeHtml((u.role || '').toUpperCase())}</span></td>
+          <td><span class="badge ${isSuper ? 'badge-primary' : 'badge-secondary'}">${escapeHtml(String(u.role).toUpperCase())}</span></td>
 
           <td style="max-width: 280px;">${permPills}</td>
 
           <td><span class="badge ${u.is_active ? 'badge-primary' : 'badge-secondary'}">${u.is_active ? 'Active' : 'Disabled'}</span></td>
 
-          <td>${u.last_login_at ? escapeHtml(new Date(u.last_login_at).toLocaleString()) : '<span class="muted">Never logged in</span>'}</td>
+          <td>${u.last_login_at ? new Date(u.last_login_at).toLocaleString() : '<span class="muted">Never logged in</span>'}</td>
 
           <td>
 
-            <button class="btn btn-sm btn-secondary" onclick="editUser(${Number(u.id)})">Edit</button>
+            <button class="btn btn-sm btn-secondary" onclick="editUser(${u.id})">Edit</button>
 
-            ${!isSelf ? `<button class="btn btn-sm btn-danger" onclick="deleteUser(${Number(u.id)}, '${jsAttr(u.username)}')">Delete</button>` : ''}
+            ${!isSelf ? `<button class="btn btn-sm btn-danger" onclick="deleteUser(${u.id}, '${jsAttr(u.username)}')">Delete</button>` : ''}
 
           </td>
 
@@ -6861,11 +6901,11 @@
 
       const time = `${hours}:${minutes}:${seconds}.${ms}`;
 
-      const catClass = `shell-cat-${escapeHtml((item.category || 'system').toLowerCase().replace(/[^a-z0-9_-]/g, ''))}`;
+      const catClass = `shell-cat-${(item.category || 'system').toLowerCase()}`;
 
-      const lvlClass = `shell-lvl-${escapeHtml((item.level || 'INFO').replace(/[^A-Za-z0-9_-]/g, ''))}`;
+      const lvlClass = `shell-lvl-${item.level || 'INFO'}`;
 
-      const devBadge = item.deviceIdentifier ? `<span class="shell-dev">[${escapeHtml(item.deviceIdentifier)}]</span> ` : '';
+      const devBadge = item.deviceIdentifier ? `<span class="shell-dev">[${item.deviceIdentifier}]</span> ` : '';
 
 
 
@@ -6873,13 +6913,13 @@
 
         <div class="shell-entry">
 
-          <span class="shell-time">${escapeHtml(time)}</span>
+          <span class="shell-time">${time}</span>
 
-          <span class="shell-cat ${catClass}">${escapeHtml(item.category)}</span>
+          <span class="shell-cat ${catClass}">${item.category}</span>
 
-          <span class="shell-msg ${lvlClass}">${devBadge}${escapeHtml(item.message)}</span>
+          <span class="shell-msg ${lvlClass}">${devBadge}${item.message}</span>
 
-          <span class="shell-ip">${escapeHtml(item.ipAddress || '')}</span>
+          <span class="shell-ip">${item.ipAddress || ''}</span>
 
         </div>
 
@@ -7704,7 +7744,7 @@
 
           id: e.extension,
 
-          title: `Ext ${e.extension} — ${e.display_name || 'Extension'}`,
+          title: `Ext ${e.extension} &mdash; ${e.display_name || 'Extension'}`,
 
           tag: 'Extension',
 
@@ -7804,13 +7844,13 @@
 
         <div class="palette-item-left">
 
-          <span class="palette-item-icon">${escapeHtml(item.icon)}</span>
+          <span class="palette-item-icon">${item.icon}</span>
 
-          <span>${escapeHtml(item.title)}</span>
+          <span>${item.title}</span>
 
         </div>
 
-        <span class="palette-item-tag">${escapeHtml(item.tag)}</span>
+        <span class="palette-item-tag">${item.tag}</span>
 
       </div>
 
@@ -8180,7 +8220,7 @@
 
       l.id,
 
-      l.event_type || l.action || '',
+      l.action,
 
       l.details || '',
 
@@ -8216,7 +8256,7 @@
 
       telemetryTimer = setInterval(() => {
 
-        if (!getAuthToken() || document.hidden) return;
+        if (!getAuthToken()) return;
 
         const activeBtn = document.querySelector('.nav-btn.active');
 
@@ -8438,7 +8478,7 @@
 
           <td><span class="badge" style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a;">Pending Adoption</span></td>
 
-          <td>${escapeHtml(new Date(d.last_seen_at).toLocaleTimeString())}</td>
+          <td>${new Date(d.last_seen_at).toLocaleTimeString()}</td>
 
           <td style="text-align: right;">
 
@@ -10537,7 +10577,7 @@
   };
 
   // ============================================================================
-  // Master API Key Mask Toggle + Scoped API Keys + Signed Webhooks UI
+  // v2.3.0: Master API Key Mask Toggle + Scoped API Keys + Signed Webhooks UI
   // ============================================================================
   document.getElementById('btnToggleApiKey')?.addEventListener('click', () => {
     const input = document.getElementById('cfgApiKey');
@@ -10564,7 +10604,7 @@
     tbody.innerHTML = keys.map(k => {
       const scopes = Array.isArray(k.scopes) ? k.scopes : [];
       const scopeHtml = scopes.map(s => `<span class="tag" style="margin: 2px 3px 2px 0;">${escapeHtml(s)}</span>`).join('');
-      const lastUsed = k.last_used_at ? escapeHtml(new Date(k.last_used_at).toLocaleString()) : '<span class="muted">Never</span>';
+      const lastUsed = k.last_used_at ? new Date(k.last_used_at).toLocaleString() : '<span class="muted">Never</span>';
       return `
         <tr>
           <td style="font-weight: 500;">${escapeHtml(k.name)}</td>
@@ -10698,13 +10738,14 @@
     }
   });
 
+  // Auto-load API v2 keys & webhooks when opening Access Control & Webhooks subtab
   document.querySelector('[data-subtab="settings-security"]')?.addEventListener('click', () => {
     loadScopedApiKeys();
     loadWebhooksList();
   });
 
   // ============================================================================
-  // Midnight NOC Theme Toggle + Live Fleet Analytics & RTT Sparkline
+  // v2.4.0: Midnight NOC Theme Toggle + Live Fleet Analytics & RTT Sparkline
   // ============================================================================
   function syncThemeToggleIcon() {
     const iconWrap = document.getElementById('themeToggleIcon');
@@ -10728,6 +10769,7 @@
     syncThemeToggleIcon();
   });
 
+  // Real-time PBX RTT Sparkline
   const pbxLatencyHistory = [];
   window.recordPbxLatencySample = function(msVal) {
     const v = Number(msVal);
@@ -10779,14 +10821,8 @@
     `;
   }
 
-  let lastOverviewIntelAt = 0;
-  let overviewIntelInFlight = false;
-  window.refreshOverviewIntelligence = async function(force = false) {
-    const now = Date.now();
-    if (overviewIntelInFlight) return;
-    if (!force && now - lastOverviewIntelAt < 30000) return;
-    overviewIntelInFlight = true;
-    lastOverviewIntelAt = now;
+  // Real-time Fleet Health & API v2 Intelligence Widget
+  window.refreshOverviewIntelligence = async function() {
     try {
       const [extRes, keysRes, hooksRes] = await Promise.all([
         fetchJson('/api/admin/extensions'),
@@ -10808,7 +10844,7 @@
       const pctLicensed = total > 0 ? Math.round((licensed / total) * 100) : 0;
       const pctSecrets = total > 0 ? Math.round((secretsReady / total) * 100) : 0;
 
-      const C = 289.03;
+      const C = 289.03; // 2 * pi * 46
       const arcOnline = document.getElementById('fleetDonutOnline');
       const arcLicensed = document.getElementById('fleetDonutLicensed');
       if (arcOnline) arcOnline.setAttribute('stroke-dasharray', `${((pctOnline / 100) * C).toFixed(1)} ${C}`);
@@ -10845,8 +10881,6 @@
       if (apiChip) apiChip.textContent = `API v2: ${keyCount} Key${keyCount === 1 ? '' : 's'} · ${hookCount} Webhook${hookCount === 1 ? '' : 's'}`;
     } catch (_) {
       // Non-fatal overview enrichment
-    } finally {
-      overviewIntelInFlight = false;
     }
   };
 

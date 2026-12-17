@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import Database from 'better-sqlite3';
 import systemDb, { logActivity } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
 import { BACKUPS_DIR } from '../config';
@@ -101,6 +102,39 @@ export function resolveBackupPath(filename: string): string | null {
   return fs.existsSync(full) ? full : null;
 }
 
+export function verifyBackupIntegrity(filename: string): { ok: boolean; integrity: string; sizeBytes: number; error?: string } {
+  const resolved = resolveBackupPath(filename);
+  if (!resolved) {
+    return { ok: false, integrity: 'not_found', sizeBytes: 0, error: 'Backup file not found.' };
+  }
+  try {
+    const stat = fs.statSync(resolved);
+    const db = new Database(resolved, { readonly: true });
+    try {
+      const rows = db.pragma('integrity_check') as Array<{ integrity_check?: string }>;
+      const status = String(rows?.[0]?.integrity_check || 'unknown');
+      const ok = status.toLowerCase() === 'ok';
+      return { ok, integrity: status, sizeBytes: stat.size };
+    } finally {
+      db.close();
+    }
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      integrity: 'error',
+      sizeBytes: 0,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+export function stopBackupScheduler(): void {
+  if (backupTimer) {
+    clearInterval(backupTimer);
+    backupTimer = null;
+  }
+}
+
 export function startBackupScheduler(): void {
   if (backupTimer) return;
   // Run an initial backup 90 seconds after startup if no backup exists from the last 12 hours
@@ -118,11 +152,4 @@ export function startBackupScheduler(): void {
     runDatabaseBackup('daily-cron').catch(() => {});
   }, 24 * 3600 * 1000);
   backupTimer.unref();
-}
-
-export function stopBackupScheduler(): void {
-  if (backupTimer) {
-    clearInterval(backupTimer);
-    backupTimer = null;
-  }
 }

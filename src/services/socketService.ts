@@ -6,6 +6,7 @@ import systemDb from '../database/systemDb';
 import { VaultStore } from '../database/vaultDb';
 import { broadcastDeviceLog } from './telemetryStream';
 import { decryptSecret } from './credentialCrypto';
+import { dispatchWebhookEvent } from './webhookService';
 import {
   getPresence,
   setPresence,
@@ -69,6 +70,18 @@ export function broadcastToSoftphones(eventName: string, payload: Record<string,
 export function emitPresenceChanged(state: PresenceState): void {
   if (!activeIo) return;
   activeIo.emit('presence_changed', state);
+}
+
+function emitPresenceSnapshotToSocket(socket: Socket, selfExt: string): void {
+  try {
+    const activePresences = listAllPresences(true);
+    socket.emit('presence_snapshot', { presences: activePresences });
+    for (const p of activePresences) {
+      if (p.extension !== selfExt) {
+        socket.emit('presence_changed', p);
+      }
+    }
+  } catch {}
 }
 
 export function initializeSocketService(httpServer: HttpServer): SocketIOServer {
@@ -164,15 +177,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
     // Auto-join personal inbox room & push initial live presence snapshot to newly connected softphone
     if (initExt) {
       socket.join(`ext_${initExt}`);
-      try {
-        const activePresences = listAllPresences(true);
-        socket.emit('presence_snapshot', { presences: activePresences });
-        for (const p of activePresences) {
-          if (p.extension !== initExt) {
-            socket.emit('presence_changed', p);
-          }
-        }
-      } catch {}
+      emitPresenceSnapshotToSocket(socket, initExt);
     }
 
     // Softphone fleet telemetry registration & heartbeat
@@ -211,15 +216,7 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
           deviceIdentifier: `Ext ${boundExt}`,
           ipAddress: clientIp
         });
-        try {
-          const activePresences = listAllPresences(true);
-          socket.emit('presence_snapshot', { presences: activePresences });
-          for (const p of activePresences) {
-            if (p.extension !== boundExt) {
-              socket.emit('presence_changed', p);
-            }
-          }
-        } catch {}
+        emitPresenceSnapshotToSocket(socket, boundExt);
       }
     });
 
@@ -405,6 +402,17 @@ export function initializeSocketService(httpServer: HttpServer): SocketIOServer 
         const peerExt = getDirectConversationPeer(cleanConv, effectiveSenderId);
         if (peerExt) {
           io.to(room).to(`ext_${peerExt}`).to(`ext_${effectiveSenderId}`).emit('receive_message', broadcastPayload);
+          const peerOnline = Array.from(connectedSoftphones.values()).some((c) => c.extension === peerExt);
+          if (!peerOnline) {
+            dispatchWebhookEvent('chat.offline_message', {
+              conversation_id: cleanConv,
+              sender_id: effectiveSenderId,
+              recipient_extension: peerExt,
+              message_id: newRow.id,
+              message_type: newRow.message_type,
+              timestamp: newRow.timestamp
+            }).catch(() => {});
+          }
         } else {
           io.to(room).emit('receive_message', broadcastPayload);
         }

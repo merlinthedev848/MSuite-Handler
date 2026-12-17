@@ -23,7 +23,7 @@ export function substituteTemplateVariables(raw: string, config: Partial<ServerC
   const pbxPort = String(config?.pbx_port || 5060);
   const pbxTransport = String(config?.pbx_transport || 'UDP');
 
-  const extVal = accountCfg?.extension || '';
+    const extVal = accountCfg?.extension || '';
   const userVal = accountCfg?.username || extVal;
   const passVal = accountCfg?.password || '';
   const displayVal = accountCfg?.displayName || `Ext ${extVal}`;
@@ -210,8 +210,32 @@ function recordFailedMacAttempt(ip: string): boolean {
   return cur.count <= 20;
 }
 
+/**
+ * Optional IP / deployment-token gate for hardware provisioning endpoints.
+ * Controlled via PROVISION_ALLOWED_IPS (comma-separated IPs/prefixes) and/or PROVISION_SECRET.
+ */
+function checkHardwareProvisionAccess(req: Request): boolean {
+  const allowedIps = (process.env.PROVISION_ALLOWED_IPS || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (allowedIps.length > 0) {
+    const clientIp = String(req.ip || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    const ipOk = allowedIps.some(rule => clientIp === rule || clientIp.startsWith(rule));
+    if (!ipOk) return false;
+  }
+
+  const provSecret = (process.env.PROVISION_SECRET || '').trim();
+  if (provSecret) {
+    const supplied = String(req.headers['x-provision-secret'] || req.query.secret || '').trim();
+    if (supplied !== provSecret) return false;
+  }
+
+  return true;
+}
+
 // Hardware Deskphone Provisioning Handler
 router.get('/provision/:filename', (req: Request, res: Response) => {
+  if (!checkHardwareProvisionAccess(req)) {
+    return res.status(403).send('# Error: Provisioning access denied by IP/secret policy.');
+  }
   const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   const curLimit = failedMacAttempts.get(clientIp);
   if (curLimit && Date.now() < curLimit.resetAt && curLimit.count > 20) {
@@ -414,6 +438,9 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
 // Router & VoIP Gateway Automated Fetch
 // Example: GET /provision/router/1.rsc or GET /provision/router/001565112233.sh
 router.get('/provision/router/:identifier', (req: Request, res: Response) => {
+  if (!checkHardwareProvisionAccess(req)) {
+    return res.status(403).send('# Error: Router provisioning access denied by IP/secret policy.');
+  }
   const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   const curLimit = failedMacAttempts.get(clientIp);
   if (curLimit && Date.now() < curLimit.resetAt && curLimit.count > 20) {

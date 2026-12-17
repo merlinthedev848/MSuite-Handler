@@ -90,22 +90,18 @@ export async function evaluateOfflineTransitions(snapshots: ExtensionStatusSnaps
     });
     logActivity('OFFLINE_ALERT', `${newlyOffline.length} extension(s) went offline: ${newlyOffline.map(e => e.extension).join(', ')}`, '127.0.0.1');
 
-    const dispatches: Promise<unknown>[] = [];
-
     const webhookUrl = String(cfg.alert_webhook_url || '').trim();
     if (webhookUrl) {
       // Compatible with Slack, Discord, Microsoft Teams, and generic JSON webhooks
-      dispatches.push(
-        postJsonWebhook(webhookUrl, {
-          text: bodyText,
-          content: bodyText,
-          title: headline,
-          event: 'extensions_offline',
-          count: newlyOffline.length,
-          extensions: newlyOffline,
-          timestamp: new Date().toISOString()
-        })
-      );
+      await postJsonWebhook(webhookUrl, {
+        text: bodyText,
+        content: bodyText,
+        title: headline,
+        event: 'extensions_offline',
+        count: newlyOffline.length,
+        extensions: newlyOffline,
+        timestamp: new Date().toISOString()
+      });
     }
 
     const alertEmail = String(cfg.alert_email || '').trim();
@@ -118,22 +114,16 @@ export async function evaluateOfflineTransitions(snapshots: ExtensionStatusSnaps
         pass: decryptSecret(String(cfg.smtp_pass || '')),
         from: String(cfg.smtp_from || `MSuite Alerts <no-reply@${cfg.pbx_server || 'localhost'}>`)
       };
-      dispatches.push(
-        sendEmail(smtpCfg, {
-          to: alertEmail,
-          subject: headline,
-          text: bodyText,
-          html: `<div style="font-family:sans-serif;padding:16px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;">
-            <h3 style="color:#c2410c;margin-top:0;">${headline}</h3>
-            <ul>${summaryLines.map(l => `<li>${l}</li>`).join('')}</ul>
-            <p style="font-size:12px;color:#64748b;">Detected at ${new Date().toUTCString()}</p>
-          </div>`
-        })
-      );
-    }
-
-    if (dispatches.length > 0) {
-      await Promise.allSettled(dispatches);
+      await sendEmail(smtpCfg, {
+        to: alertEmail,
+        subject: headline,
+        text: bodyText,
+        html: `<div style="font-family:sans-serif;padding:16px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;">
+          <h3 style="color:#c2410c;margin-top:0;">${headline}</h3>
+          <ul>${summaryLines.map(l => `<li>${l}</li>`).join('')}</ul>
+          <p style="font-size:12px;color:#64748b;">Detected at ${new Date().toUTCString()}</p>
+        </div>`
+      });
     }
   } catch (err) {
     console.warn('[AlertService] Notice dispatching offline alert:', err);

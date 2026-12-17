@@ -867,7 +867,7 @@ export function startPbxSyncDaemon(): void {
   const mins = config?.auto_sync_interval_mins || 5;
   const isEnabled = config?.auto_sync_enabled !== 0;
 
-  setTimeout(runAutoPbxSync, 15000).unref();
+  setTimeout(runAutoPbxSync, 15000);
   if (isEnabled) {
     pbxSyncTimer = setInterval(runAutoPbxSync, mins * 60 * 1000);
     pbxSyncTimer.unref();
@@ -894,14 +894,7 @@ export function updatePbxSyncSchedule(intervalMins?: number, enabled?: boolean):
   }
 }
 
-let isAutoPbxSyncRunning = false;
-
 export async function runAutoPbxSync(): Promise<void> {
-  if (isAutoPbxSyncRunning) {
-    console.log('[PBX Sync Engine] Skipping overlapping auto-sync cycle (previous sync still in progress).');
-    return;
-  }
-  isAutoPbxSyncRunning = true;
   try {
     const activeInstances = systemDb.prepare(`
       SELECT * FROM pbx_instances WHERE is_active = 1 AND auto_sync_enabled = 1
@@ -1003,8 +996,6 @@ export async function runAutoPbxSync(): Promise<void> {
     broadcastDeviceLog('PBX', 'ERROR', `Autonomous PBX sync failed: ${err instanceof Error ? err.message : 'Connection error'}`, {
       deviceIdentifier: 'PBX Core'
     });
-  } finally {
-    isAutoPbxSyncRunning = false;
   }
 }
 

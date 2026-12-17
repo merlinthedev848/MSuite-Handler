@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/admin/style.css?v=2.7.0">
+  <link rel="stylesheet" href="/admin/style.css?v=2.6.0">
   <script>
     // Apply saved theme immediately before paint to avoid flash
     (function() {
@@ -85,7 +85,7 @@
           <span class="status-dot" id="sidebarHealthDot"></span>
           <span id="sidebarHealthText">PBX: not probed</span>
         </div>
-        <span class="muted" style="font-size: 11px;">v2.7.2</span>
+        <span class="muted" style="font-size: 11px;">v2.6.1</span>
       </div>
     </aside>
 
@@ -151,12 +151,11 @@
         </div>
       </header>
 
+      <!-- TAB 1: OVERVIEW -->
       <div id="securityWarningBanner" class="alert alert-warning hidden" role="alert" style="margin: 12px 24px 0; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
         <span id="securityWarningText">Security notice: default credentials or encryption keys are active.</span>
         <button type="button" class="btn btn-xs btn-secondary" onclick="document.getElementById('securityWarningBanner')?.classList.add('hidden')">Dismiss</button>
       </div>
-
-      <!-- TAB 1: OVERVIEW -->
       <section class="tab-pane active" id="pane-overview">
         <!-- Executive NOC Command Hero -->
         <div class="system-pulse-banner noc-hero-banner">
@@ -565,6 +564,9 @@
               <option value="unlicensed">Unlicensed</option>
               <option value="inactive">Revoked / Suspended</option>
             </select>
+            <button class="btn btn-sm btn-secondary" id="btnBulkIssueLicenses" title="Issue active per-user licenses to all unlicensed extensions" style="white-space: nowrap;">
+              <span>🔑 Issue Missing Licenses</span>
+            </button>
             <button class="btn btn-sm btn-secondary" id="btnExportExtCsv" title="Export Extensions to CSV" style="white-space: nowrap;">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
               <span>Export CSV</span>
@@ -1198,7 +1200,7 @@
                 <div class="form-group">
                   <label>Company Logo Image</label>
                   <div style="display: flex; gap: 8px; align-items: center;">
-                    <input type="file" id="logoFileInput" accept="image/png,image/jpeg,image/x-icon,image/webp" style="display: none;">
+                    <input type="file" id="logoFileInput" accept="image/png,image/jpeg,image/webp,image/x-icon" style="display: none;">
                     <button type="button" class="btn btn-secondary" id="btnUploadLogo">Choose Logo File...</button>
                     <span id="logoFileName" class="muted" style="font-size: 12px;">No file selected</span>
                   </div>
@@ -2056,26 +2058,26 @@
             <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: #64748b;">
               Active PBX Profile (From Global Settings)
             </div>
-            <button type="button" id="linkEditGlobalPbx" style="background: none; border: none; padding: 0; cursor: pointer; font-size: 12px; color: #2563eb; text-decoration: none; font-weight: 600;">
+            <a href="#" id="linkEditGlobalPbx" style="font-size: 12px; color: #2563eb; text-decoration: none; font-weight: 600;">
               Manage in Global Settings
-            </button>
+            </a>
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12.5px;">
             <div>
               <span class="muted" style="font-size: 11px;">PBX Target:</span><br>
-              <span id="syncCardHost" style="color: #0f172a; font-weight: 500;">pbx.chriskendall.media</span>
+              <span id="syncCardHost" style="color: #0f172a; font-weight: 500;">pbx.chriskendall.media</strong>
             </div>
             <div>
               <span class="muted" style="font-size: 11px;">Integration Engine:</span><br>
-              <span id="syncCardEngine" style="color: #0f172a; font-weight: 500;">Yeastar REST API (Port 8260)</span>
+              <span id="syncCardEngine" style="color: #0f172a; font-weight: 500;">Yeastar REST API (Port 8260)</strong>
             </div>
             <div>
               <span class="muted" style="font-size: 11px;">API / AMI Account:</span><br>
-              <span id="syncCardUser" style="color: #0f172a; font-weight: 500;">perfexapi</span>
+              <span id="syncCardUser" style="color: #0f172a; font-weight: 500;">perfexapi</strong>
             </div>
             <div>
               <span class="muted" style="font-size: 11px;">Connection Security:</span><br>
-              <span id="syncCardSecurity" style="color: #0f172a; font-weight: 500;">HTTPS (Encrypted)</span>
+              <span id="syncCardSecurity" style="color: #0f172a; font-weight: 500;">HTTPS (Encrypted)</strong>
             </div>
           </div>
         </div>
@@ -2782,7 +2784,7 @@
             <input type="file" id="abCsvFileInput" accept=".csv,text/csv,text/plain" class="form-control" style="padding: 8px;">
             <small class="muted" style="display: block; margin-top: 4px;">
               Supported columns: <code>Name, Number, Extension, Mobile, Email, Company, Department, Notes</code>
-              (<button type="button" id="linkModalDownloadSampleCsv" style="background: none; border: none; padding: 0; cursor: pointer; font-size: inherit; color: #2563eb; text-decoration: underline;">Download sample CSV</button>)
+              (<a href="#" id="linkModalDownloadSampleCsv" style="color: #2563eb; text-decoration: underline;">Download sample CSV</a>)
             </small>
           </div>
 
@@ -2937,8 +2939,8 @@
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
-              <label for="licMaxDevices">Max Devices</label>
-              <input type="number" id="licMaxDevices" min="1" max="100" value="3">
+              <label for="licMaxDevices">Max Devices (0 = Unlimited)</label>
+              <input type="number" id="licMaxDevices" min="0" max="1000" value="0">
             </div>
             <div class="form-group">
               <label for="licExpiresAt">Expiration Date (Optional)</label>
@@ -2990,6 +2992,6 @@
     </div>
   </div>
 
-  <script src="/admin/app.js?v=2.7.1"></script>
+  <script src="/admin/app.js?v=2.6.0"></script>
 </body>
 </html>

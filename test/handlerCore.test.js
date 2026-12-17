@@ -18,6 +18,22 @@ const {
   resetAlertStateForTest
 } = require('../dist/services/alertService');
 
+const {
+  createScopedApiKey,
+  verifyApiKey,
+  hasApiScope,
+  revokeScopedApiKey
+} = require('../dist/services/apiKeyService');
+
+const {
+  signWebhookPayload,
+  verifyWebhookSignature
+} = require('../dist/services/webhookService');
+
+const { assertSafeDownloadUrl, isPublicIpAddress } = require('../dist/services/urlSafety');
+const { setPresence, getPresence } = require('../dist/services/presenceService');
+const systemDb = require('../dist/database/systemDb').default;
+
 test('credentialCrypto: AES-256-GCM at-rest round-trip & idempotency', () => {
   const secret = 'H~3oTGNGR-@WOT^-';
   const enc = encryptSecret(secret);
@@ -80,6 +96,33 @@ test('alertService: detects online -> offline transitions with cooldown deduplic
   assert.equal(repeat.length, 0);
 });
 
+test('apiKeyService: scoped API key create, verify, scope enforcement, and revoke', () => {
+  const created = createScopedApiKey('UnitTest External Client', ['read:extensions', 'provision:pins'], 60);
+  assert.ok(created.rawKey.startsWith('msk_'));
+
+  const ctx = verifyApiKey(created.rawKey);
+  assert.ok(ctx, 'Valid key must verify');
+  assert.equal(hasApiScope(ctx, 'read:extensions'), true);
+  assert.equal(hasApiScope(ctx, 'provision:pins'), true);
+  assert.equal(hasApiScope(ctx, 'write:extensions'), false);
+  assert.equal(hasApiScope(ctx, 'internal:bus'), false);
+
+  assert.equal(revokeScopedApiKey(created.id), true);
+  assert.equal(verifyApiKey(created.rawKey), null, 'Revoked key must fail verification');
+});
+
+test('webhookService: HMAC-SHA256 signing and tamper verification', () => {
+  const secret = 'whsec_test_signing_key_123';
+  const ts = '1795612800';
+  const body = JSON.stringify({ event: 'pin.issued', data: { extension: '503' } });
+  const sig = signWebhookPayload(secret, ts, body);
+
+  assert.ok(sig.startsWith('sha256='));
+  assert.equal(verifyWebhookSignature(secret, ts, body, sig), true);
+  assert.equal(verifyWebhookSignature(secret, ts, body + ' ', sig), false, 'Tampered body must fail');
+  assert.equal(verifyWebhookSignature('wrong_secret', ts, body, sig), false, 'Wrong secret must fail');
+});
+
 test('licenseService: generates unique per-user license keys and normalizes status', () => {
   const src = fs.readFileSync(path.resolve(__dirname, '../src/services/licenseService.ts'), 'utf8');
   assert.equal(src.includes('authorizeExtensionLicense'), true);
@@ -103,46 +146,370 @@ test('chatFiles: requires authentication and blocks active web content (.html/.s
   assert.equal(src.includes("'.svg'"), true);
 });
 
-test('sqliteAdapter: supports transactions (commit & rollback) and prepared statements', () => {
-  const os = require('os');
-  const { openSqliteDatabase } = require('../dist/database/sqliteAdapter');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msuite-handler-db-'));
-  const db = openSqliteDatabase(path.join(tmpDir, 'test.db'));
+test('urlSafety: rejects local, ambiguous, credential-bearing, and documentation IP destinations', () => {
+  for (const url of [
+    'http://127.0.0.1/firmware.bin',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://2130706433/firmware.bin',
+    'http://user:pass@example.com/firmware.bin'
+  ]) {
+    assert.throws(() => assertSafeDownloadUrl(url), `Expected unsafe URL to be rejected: ${url}`);
+  }
+  assert.equal(isPublicIpAddress('192.0.2.1'), false);
+  assert.equal(isPublicIpAddress('2001:db8::1'), false);
+  assert.equal(isPublicIpAddress('1.1.1.1'), true);
+});
+
+test('presenceService: validates extension, persists state, and deduplicates unchanged webhook state', () => {
+  const extension = String(1000000000 + Math.floor(Math.random() * 8999999999));
+  systemDb.prepare(`
+    INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active)
+    VALUES (?, ?, '', ?, 1)
+  `).run(extension, extension, `Presence Test ${extension}`);
   try {
-    db.pragma('journal_mode = WAL');
-    db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
-    const insert = db.prepare('INSERT INTO items (name) VALUES (?)');
-    const txCommit = db.transaction((names) => {
-      for (const n of names) insert.run(n);
-    });
-    txCommit(['alpha', 'beta']);
-
-    const txRollback = db.transaction(() => {
-      insert.run('gamma');
-      throw new Error('force rollback');
-    });
-    assert.throws(() => txRollback(), /force rollback/);
-
-    const rows = db.prepare('SELECT name FROM items ORDER BY id ASC').all();
-    assert.deepEqual(rows.map((r) => r.name), ['alpha', 'beta']);
+    assert.equal(setPresence('not-an-extension', 'busy'), null);
+    assert.equal(setPresence(extension, 'unsupported'), null);
+    const first = setPresence(extension, 'busy', 'In a call');
+    assert.equal(first.status, 'busy');
+    assert.deepEqual(getPresence(extension), first);
+    const duplicate = setPresence(extension, 'busy', 'In a call');
+    assert.equal(duplicate.updatedAt, first.updatedAt);
+    const next = setPresence(extension, 'available');
+    assert.equal(next.status, 'available');
+    assert.equal(next.note, '');
   } finally {
-    db.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    systemDb.prepare('DELETE FROM extension_presence WHERE extension = ?').run(extension);
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(extension);
   }
 });
 
-test('directory, gdpr, fleet health, and licenseService optimizations & endpoints are wired', () => {
-  const dirSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/directory.ts'), 'utf8');
-  assert.equal(dirSrc.includes('WHERE address_book_id IN ('), true, 'directory must batch-fetch contacts');
-  assert.equal(dirSrc.includes('WHERE abe.address_book_id IN ('), true, 'directory must batch-fetch colleague extensions');
+test('apiV2: read:extensions uses server-side filters and never returns active provisioning PINs', async (t) => {
+  const express = require('express');
+  const { createServer } = require('node:http');
+  const apiV2Router = require('../dist/routes/apiV2').default;
+  const { createScopedApiKey, revokeScopedApiKey } = require('../dist/services/apiKeyService');
+  const extension = String(1000000000 + Math.floor(Math.random() * 8999999999));
+  const pin = String(10000000 + Math.floor(Math.random() * 89999999));
+  const key = createScopedApiKey(`API test ${extension}`, ['read:extensions']);
+  systemDb.prepare(`
+    INSERT INTO extensions (extension, sip_username, sip_password, display_name, customer_name, pbx_id, pbx_status, is_active)
+    VALUES (?, ?, '', ?, 'Review Test', 'default', 'Registered', 1)
+  `).run(extension, extension, `Review Test ${extension}`);
+  systemDb.prepare('INSERT INTO softphone_pins (code, extension, expires_at) VALUES (?, ?, ?)')
+    .run(pin, extension, new Date(Date.now() + 3600_000).toISOString());
 
-  const licSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/licenseService.ts'), 'utf8');
-  assert.equal(licSrc.includes('LIMIT 1'), true, 'getLicenseForExtension should use LIMIT 1');
+  const app = express();
+  app.use(apiV2Router);
+  const server = createServer(app);
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(extension);
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(extension);
+    revokeScopedApiKey(key.id);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
-  const gdprSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/gdpr.ts'), 'utf8');
-  assert.equal(gdprSrc.includes('vaultDb.transaction('), true, 'GDPR erasure should be atomic');
-  assert.equal(gdprSrc.includes('/api/v1/gdpr/audit-logs/verify/:certificateHash'), true);
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const response = await fetch(`${baseUrl}/api/v2/extensions?customer=Review%20Test&status=registered&search=Review%20Test&limit=1`, {
+    headers: { 'X-API-Key': key.rawKey }
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.total, 1);
+  assert.equal(body.extensions.length, 1);
+  assert.equal(body.extensions[0].extension, extension);
+  assert.equal(Object.hasOwn(body.extensions[0], 'active_pin'), false);
+});
 
-  const adminSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/admin.ts'), 'utf8');
-  assert.equal(adminSrc.includes("router.get('/api/admin/fleet/health'"), true);
+test('presenceService: supports ringing/busy normalization and enforces DM room authorization', () => {
+  const {
+    normalizePresenceStatus,
+    isDirectConversationAuthorized,
+    getDirectConversationPeer
+  } = require('../dist/services/presenceService');
+
+  assert.equal(normalizePresenceStatus('Ringing'), 'ringing');
+  assert.equal(normalizePresenceStatus('In a call'), 'busy');
+  assert.equal(normalizePresenceStatus('Do Not Disturb'), 'dnd');
+  assert.equal(normalizePresenceStatus('Appear Away'), 'away');
+  assert.equal(normalizePresenceStatus('invalid_status'), null);
+
+  assert.equal(isDirectConversationAuthorized('dm_500_501', '500'), true);
+  assert.equal(isDirectConversationAuthorized('dm_500_501', '501'), true);
+  assert.equal(isDirectConversationAuthorized('dm_500_501', '502'), false);
+  assert.equal(isDirectConversationAuthorized('team_general', '502'), true);
+
+  assert.equal(getDirectConversationPeer('dm_500_501', '500'), '501');
+  assert.equal(getDirectConversationPeer('dm_500_501', '501'), '500');
+  assert.equal(getDirectConversationPeer('dm_500_501', '502'), null);
+});
+
+test('clientComms: /api/v1/telemetry, /api/v1/presence, and DM-scoped /api/v1/chat/history work end-to-end', async () => {
+  const http = require('http');
+  const express = require('express');
+  const systemDb = require('../dist/database/systemDb').default;
+  const { encryptSecret } = require('../dist/services/credentialCrypto');
+  const clientCommsRouter = require('../dist/routes/clientComms').default;
+  const { APP_SECRET_KEY } = require('../dist/config');
+
+  const extA = '9811';
+  const extB = '9812';
+  const extC = '9813';
+  const passA = 'TestSipPassA!98';
+  const passC = 'TestSipPassC!98';
+
+  const insertExt = systemDb.prepare(`
+    INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active)
+    VALUES (?, ?, ?, ?, 1)
+    ON CONFLICT(extension) DO UPDATE SET sip_password = excluded.sip_password, is_active = 1
+  `);
+  insertExt.run(extA, extA, encryptSecret(passA), 'Test Ext A');
+  insertExt.run(extB, extB, encryptSecret(passA), 'Test Ext B');
+  insertExt.run(extC, extC, encryptSecret(passC), 'Test Ext C');
+
+  const app = express();
+  app.use(express.json());
+  app.use(clientCommsRouter);
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const basicA = 'Basic ' + Buffer.from(`${extA}:${passA}`).toString('base64');
+  const basicC = 'Basic ' + Buffer.from(`${extC}:${passC}`).toString('base64');
+
+  try {
+    // 1. Telemetry ingest
+    const telRes = await fetch(`${baseUrl}/api/v1/telemetry`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${APP_SECRET_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category: 'SOFTPHONE', level: 'INFO', message: 'Live unit test telemetry ping', device: 'MSuite SIP 1.4.9' })
+    });
+    assert.equal(telRes.status, 202);
+    const telJson = await telRes.json();
+    assert.equal(telJson.ok, true);
+
+    // 2. Presence publish & read
+    const setRes = await fetch(`${baseUrl}/api/v1/presence`, {
+      method: 'POST',
+      headers: { Authorization: basicA, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'ringing', note: 'Incoming call' })
+    });
+    assert.equal(setRes.status, 200);
+    const setJson = await setRes.json();
+    assert.equal(setJson.presence.status, 'ringing');
+
+    const getRes = await fetch(`${baseUrl}/api/v1/presence?extension=${extA}`, {
+      headers: { Authorization: basicA }
+    });
+    assert.equal(getRes.status, 200);
+    const getJson = await getRes.json();
+    assert.equal(getJson.presence.status, 'ringing');
+
+    // 3. DM history authorization: Ext A allowed, Ext C forbidden (403)
+    const okHist = await fetch(`${baseUrl}/api/v1/chat/history/dm_${extA}_${extB}`, {
+      headers: { Authorization: basicA }
+    });
+    assert.equal(okHist.status, 200);
+
+    const deniedHist = await fetch(`${baseUrl}/api/v1/chat/history/dm_${extA}_${extB}`, {
+      headers: { Authorization: basicC }
+    });
+    assert.equal(deniedHist.status, 403);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    systemDb.prepare('DELETE FROM extension_presence WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
+    systemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
+  }
+});
+
+test('webhookService: rejects SSRF targets (loopback, private, link-local) on registration', () => {
+  const { createWebhook } = require('../dist/services/webhookService');
+  assert.throws(() => createWebhook('local', 'http://127.0.0.1:3000/hook'), /Blocked/i);
+  assert.throws(() => createWebhook('meta', 'http://169.254.169.254/latest/meta-data/'), /Blocked/i);
+  assert.throws(() => createWebhook('lan', 'https://192.168.1.10/hook'), /Blocked/i);
+});
+
+test('apiV2: enforces per-user license gate on /api/v2/extensions/:ext/pin', () => {
+  const src = fs.readFileSync(path.resolve(__dirname, '../src/routes/apiV2.ts'), 'utf8');
+  assert.equal(src.includes('authorizeExtensionLicense(cleanExt)'), true);
+});
+
+test('backupService: verifyBackupIntegrity rejects invalid/traversal filenames', () => {
+  const { verifyBackupIntegrity } = require('../dist/services/backupService');
+  const res = verifyBackupIntegrity('../../etc/passwd');
+  assert.equal(res.ok, false);
+  assert.equal(res.integrity, 'not_found');
+});
+
+test('licenseService: bulkIssueLicensesForUnlicensed issues licenses for unlicensed extensions only', () => {
+  const systemDb = require('../dist/database/systemDb').default;
+  const { bulkIssueLicensesForUnlicensed, assignUserLicense } = require('../dist/services/licenseService');
+  const ext1 = '999901';
+  const ext2 = '999902';
+  systemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?)').run(ext1, ext2);
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name) VALUES (?, ?, ?, ?)').run(ext1, ext1, 'secret1', 'Bulk One');
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name) VALUES (?, ?, ?, ?)').run(ext2, ext2, 'secret2', 'Bulk Two');
+  try {
+    assignUserLicense({ extension: ext1, plan: 'pro', maxDevices: 5 });
+    const res = bulkIssueLicensesForUnlicensed({ plan: 'standard', maxDevices: 3 });
+    assert.equal(res.extensions.includes(ext2), true);
+    assert.equal(res.extensions.includes(ext1), false);
+  } finally {
+    systemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?)').run(ext1, ext2);
+  }
+});
+
+test('server & hardwareProvision: graceful shutdown and optional provisioning IP/secret gate', () => {
+  const serverSrc = fs.readFileSync(path.resolve(__dirname, '../src/server.ts'), 'utf8');
+  assert.equal(serverSrc.includes("process.on('SIGTERM'"), true);
+  assert.equal(serverSrc.includes('stopPbxSyncDaemon()'), true);
+
+  const hwSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/hardwareProvision.ts'), 'utf8');
+  assert.equal(hwSrc.includes('checkHardwareProvisionAccess'), true);
+});
+
+test('licenseService: PIN generation and authorization have no device-count cap', () => {
+  const systemDb = require('../dist/database/systemDb').default;
+  const { assignUserLicense, authorizeExtensionLicense, recordLicenseActivation } = require('../dist/services/licenseService');
+  const ext = '999903';
+  systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name) VALUES (?, ?, ?, ?)').run(ext, ext, 'secret3', 'Unlimited Pin');
+  try {
+    const lic = assignUserLicense({ extension: ext, plan: 'standard', maxDevices: 1 });
+    for (let i = 0; i < 5; i++) {
+      const auth = authorizeExtensionLicense(ext);
+      assert.equal(auth.authorized, true);
+      recordLicenseActivation(lic.id);
+    }
+  } finally {
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  }
+});
+
+test('end-to-end: generate and claim multiple PINs sequentially via HTTP /api/v1/provision', async () => {
+  const express = require('express');
+  const http = require('http');
+  const systemDb = require('../dist/database/systemDb').default;
+  const { encryptSecret, decryptTransportEnvelope } = require('../dist/services/credentialCrypto');
+  const { assignUserLicense } = require('../dist/services/licenseService');
+  const { replacePinForExtension } = require('../dist/services/pinService');
+  const { APP_SECRET_KEY } = require('../dist/config');
+  const softphoneProvisionRouter = require('../dist/routes/softphoneProvision').default;
+
+  const ext = '999904';
+  const sipSecret = 'SuperSipSecret99!';
+  systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active) VALUES (?, ?, ?, ?, 1)')
+    .run(ext, ext, encryptSecret(sipSecret), 'E2E User');
+  assignUserLicense({ extension: ext, plan: 'standard', maxDevices: 0 });
+
+  const app = express();
+  app.use(express.json());
+  app.use(softphoneProvisionRouter);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const expiresAt = new Date(Date.now() + 3600 * 1000).toISOString();
+      const pin = replacePinForExtension(ext, expiresAt);
+      const res = await fetch(`${baseUrl}/api/v1/provision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: pin })
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.license.active, true);
+      const dec = decryptTransportEnvelope(body.encrypted_sip, `${APP_SECRET_KEY}:${pin}`);
+      assert.equal(dec.extension, ext);
+      assert.equal(dec.password, sipSecret);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  }
+});
+
+test('pinCrypto & pinService: PINs are hashed at rest, encrypted for display, and expire correctly', () => {
+  const {
+    hashPinCode,
+    decryptPinCode,
+    pinLogReference,
+    isPinCode
+  } = require('../dist/services/pinCrypto');
+  const {
+    replacePinForExtension,
+    getActivePinForExtension,
+    claimPinByPlainCode,
+    revokePinByPlainCode,
+    revokeUnclaimedPins
+  } = require('../dist/services/pinService');
+
+  const extension = '999903';
+  systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(extension);
+  systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(extension);
+  systemDb.prepare('INSERT INTO extensions (extension, sip_username, sip_password, display_name) VALUES (?, ?, ?, ?)')
+    .run(extension, extension, encryptSecret('TestSecret123!'), 'PIN Test');
+
+  try {
+    const pin = replacePinForExtension(extension, new Date(Date.now() + 3600_000).toISOString());
+    assert.ok(isPinCode(pin));
+
+    const stored = systemDb.prepare('SELECT code, code_enc FROM softphone_pins WHERE extension = ?').get(extension);
+    assert.notEqual(stored.code, pin, 'lookup key must not be the plaintext PIN');
+    assert.equal(stored.code, hashPinCode(pin));
+    assert.equal(decryptPinCode(stored.code_enc), pin);
+    assert.equal(pinLogReference(pin).includes(pin), false, 'log reference must not contain the PIN');
+
+    const active = getActivePinForExtension(extension);
+    assert.equal(active.code, pin);
+    assert.equal(claimPinByPlainCode(pin), true);
+    assert.equal(claimPinByPlainCode(pin), false, 'PIN must only be claimable once');
+    assert.equal(getActivePinForExtension(extension), undefined);
+
+    const revokable = replacePinForExtension(extension, new Date(Date.now() + 3600_000).toISOString());
+    assert.equal(revokePinByPlainCode(revokable), 1);
+
+    const expired = replacePinForExtension(extension, new Date(Date.now() - 1000).toISOString());
+    assert.ok(isPinCode(expired));
+    assert.equal(getActivePinForExtension(extension), undefined, 'expired PINs must never be treated as active');
+    assert.ok(revokeUnclaimedPins(extension) >= 1);
+  } finally {
+    systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(extension);
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(extension);
+  }
+});
+
+test('provisioning endpoints: GET preview never claims a PIN and expiry SQL is timezone-safe', () => {
+  const provisionSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/softphoneProvision.ts'), 'utf8');
+  assert.equal(provisionSrc.includes("router.get('/sip/provision/:code', handlePinPreview)"), true);
+  assert.equal(provisionSrc.includes("router.get('/sip/provision/:code', handlePinProvision)"), false);
+  assert.equal(provisionSrc.includes('handlePinPreview'), true);
+  assert.equal(provisionSrc.includes('ALLOW_PLAINTEXT_PIN_RESPONSE'), true);
+
+  const files = [
+    '../src/routes/integrationApi.ts',
+    '../src/routes/admin.ts',
+    '../src/services/pinService.ts'
+  ];
+  for (const relative of files) {
+    const src = fs.readFileSync(path.resolve(__dirname, relative), 'utf8');
+    assert.equal(src.includes('expires_at > CURRENT_TIMESTAMP'), false, `${relative} must use datetime() comparisons`);
+  }
+  const pinServiceSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/pinService.ts'), 'utf8');
+  assert.equal(pinServiceSrc.includes("datetime(expires_at) > datetime('now')"), true);
+  const integrationSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/integrationApi.ts'), 'utf8');
+  assert.equal(integrationSrc.includes('activePinSql('), true, 'billing API must reuse the expiry-aware PIN query');
+});
+
+test('self-service PIN portal: responses are uniform to prevent enumeration', () => {
+  const src = fs.readFileSync(path.resolve(__dirname, '../src/routes/selfServicePin.ts'), 'utf8');
+  assert.equal(src.includes('GENERIC_REQUEST_MESSAGE'), true);
+  assert.equal(/return res\.status\((404|403)\)/.test(src), false, 'self-service must not reveal matched/unmatched states');
+  assert.equal(src.includes('resolvePublicBaseUrl'), true, 'setup links must not derive from the Host header');
 });

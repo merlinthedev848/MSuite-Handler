@@ -57,10 +57,13 @@ function createNodeSqliteWrapper(dbPath: string): SqliteDatabaseLike {
           };
         },
         get(...params: unknown[]) {
-          return stmt.get(...params);
+          const row = stmt.get(...params);
+          return row && typeof row === 'object' ? { ...(row as Record<string, unknown>) } : row;
         },
         all(...params: unknown[]) {
-          return stmt.all(...params);
+          return stmt.all(...params).map((row) =>
+            row && typeof row === 'object' ? { ...(row as Record<string, unknown>) } : row
+          );
         }
       };
     },
