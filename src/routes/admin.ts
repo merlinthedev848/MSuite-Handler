@@ -752,7 +752,7 @@ router.post('/api/admin/pbx-instances', adminAuth, requirePermission('manage_set
   const {
     name, host, sip_port, sip_transport, pbx_type,
     api_host, api_port, api_protocol, api_path, api_user, api_secret,
-    verify_ssl, is_active, auto_sync_enabled, auto_sync_interval_mins
+    verify_ssl, is_active, is_default, auto_sync_enabled, auto_sync_interval_mins
   } = req.body || {};
 
   if (!name || !host) {
@@ -764,7 +764,12 @@ router.post('/api/admin/pbx-instances', adminAuth, requirePermission('manage_set
   const port = parseInt(String(sip_port || 5060), 10);
   const transport = String(sip_transport || 'UDP').toUpperCase();
   const type = String(pbx_type || 'yeastar_api');
+  const makeDefault = is_default === 1 || is_default === true || String(is_default) === '1';
   const id = `pbx_${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 16)}_${crypto.randomBytes(3).toString('hex')}`;
+
+  if (makeDefault) {
+    systemDb.prepare('UPDATE pbx_instances SET is_default = 0').run();
+  }
 
   systemDb.prepare(`
     INSERT INTO pbx_instances (
@@ -775,7 +780,7 @@ router.post('/api/admin/pbx-instances', adminAuth, requirePermission('manage_set
     ) VALUES (
       ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?,
-      ?, ?, 0, ?, ?,
+      ?, ?, ?, ?, ?,
       ?, ?
     )
   `).run(
@@ -783,7 +788,7 @@ router.post('/api/admin/pbx-instances', adminAuth, requirePermission('manage_set
     String(api_host || '').trim(), resolvePbxSyncPort(type, api_port),
     String(api_protocol || 'https'), String(api_path || 'api/v2.0.0'),
     String(api_user || '').trim(), encryptSecret(String(api_secret || '').trim()),
-    verify_ssl ? 1 : 0, is_active !== false ? 1 : 0,
+    verify_ssl ? 1 : 0, is_active !== false ? 1 : 0, makeDefault ? 1 : 0,
     auto_sync_enabled !== false ? 1 : 0, parseInt(String(auto_sync_interval_mins || 5), 10),
     sanitizeTimezone(req.body?.timezone), sanitizeDialPlan(req.body?.dial_plan)
   );
@@ -894,22 +899,48 @@ router.delete('/api/admin/pbx-instances/:id', adminAuth, requirePermission('mana
     return res.status(404).json({ ok: false, error: 'PBX instance not found.' });
   }
 
-  if (target.is_default || id === 'default') {
-    return res.status(400).json({ ok: false, error: 'Cannot delete the Primary / Default PBX instance.' });
-  }
+  // Any core, including the primary/default one, can be deleted. Extensions keep
+  // working: they are reassigned to the remaining default core, or fall back to
+  // the Global Settings values when no core is left.
+  const remaining = systemDb.prepare(`
+    SELECT * FROM pbx_instances WHERE id != ?
+    ORDER BY is_default DESC, is_active DESC, name ASC
+  `).all(id) as PbxInstanceRow[];
+  const nextDefault = remaining[0] || null;
 
-  const totalPbxCount = (systemDb.prepare('SELECT COUNT(*) as count FROM pbx_instances').get() as { count: number }).count;
-  if (totalPbxCount <= 1) {
-    return res.status(400).json({ ok: false, error: 'Cannot delete the only remaining PBX instance.' });
-  }
+  systemDb.transaction(() => {
+    if (nextDefault) {
+      systemDb.prepare('UPDATE extensions SET pbx_id = ? WHERE pbx_id = ?').run(nextDefault.id, id);
+    } else if (id !== 'default') {
+      systemDb.prepare("UPDATE extensions SET pbx_id = 'default' WHERE pbx_id = ?").run(id);
+    }
 
-  // Reassign any extensions using this PBX to 'default'
-  systemDb.prepare("UPDATE extensions SET pbx_id = 'default' WHERE pbx_id = ?").run(id);
+    systemDb.prepare('DELETE FROM pbx_instances WHERE id = ?').run(id);
 
-  systemDb.prepare('DELETE FROM pbx_instances WHERE id = ?').run(id);
+    if (target.is_default && nextDefault) {
+      systemDb.prepare('UPDATE pbx_instances SET is_default = 1 WHERE id = ?').run(nextDefault.id);
+      // Keep the Global Settings mirror in step with the promoted core.
+      systemDb.prepare(`
+        UPDATE server_config SET
+          pbx_server = ?, pbx_port = ?, pbx_transport = ?, pbx_type = ?,
+          api_host = ?, api_port = ?, api_protocol = ?, api_path = ?, api_user = ?, verify_ssl = ?
+        WHERE id = 1
+      `).run(
+        nextDefault.host, nextDefault.sip_port, nextDefault.sip_transport, nextDefault.pbx_type,
+        nextDefault.api_host || '', nextDefault.api_port || 0, nextDefault.api_protocol || 'https',
+        nextDefault.api_path || '', nextDefault.api_user || '', nextDefault.verify_ssl || 0
+      );
+    }
+  })();
+
   logActivity('PBX_INSTANCE_DELETED', `Deleted PBX instance [${target.name}] (${target.host})`, req.ip);
 
-  return res.json({ ok: true, message: `PBX instance [${target.name}] deleted. Any assigned extensions were reassigned to the default PBX core.` });
+  return res.json({
+    ok: true,
+    message: nextDefault
+      ? `PBX instance [${target.name}] deleted. Assigned extensions were moved to [${nextDefault.name}].`
+      : `PBX instance [${target.name}] deleted. Global Settings values are now used for provisioning.`
+  });
 });
 
 router.post('/api/admin/pbx-instances/:id/sync', adminAuth, requirePermission('manage_settings'), async (req: Request, res: Response) => {
@@ -1168,7 +1199,7 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
     SELECT e.extension, e.sip_username, e.sip_password, e.display_name, e.email, e.is_active, e.created_at,
            e.last_registered_at, e.last_ip, e.user_agent, e.pbx_id,
            e.caller_id, e.register_name, e.mobile, e.pbx_status, e.max_registrations, e.has_voicemail, e.customer_name,
-           COALESCE(p.name, 'Primary PBX Core') as pbx_name,
+           COALESCE(p.name, 'Global Settings') as pbx_name,
            COALESCE(p.host, (SELECT pbx_server FROM server_config WHERE id = 1), '') as pbx_host,
            COALESCE(p.sip_port, 5060) as pbx_port,
            COALESCE(p.sip_transport, 'UDP') as pbx_transport,
@@ -2289,8 +2320,8 @@ router.post('/api/admin/pbx/sync', adminAuth, requirePermission('manage_pbx'), a
     });
   }
 
-  // If saveAsDefault requested OR credentials provided, automatically persist to both server_config and default pbx_instance (encrypted at rest)
-  if (saveAsDefault || (amiHost && amiUser)) {
+  // Persist only when explicitly requested (a connection test must never overwrite working settings)
+  if (saveAsDefault) {
     try {
       const encSecret = encryptSecret(effectiveSecret);
       systemDb.transaction(() => {

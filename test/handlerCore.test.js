@@ -634,6 +634,7 @@ async function startFakeAmiServer(username, secret) {
   const actions = [];
   const server = net.createServer((socket) => {
     sockets.add(socket);
+    socket.on('error', () => {});
     socket.on('close', () => sockets.delete(socket));
     socket.write('Asterisk Call Manager/1.1\r\n');
     // Like Asterisk, the extension list is only sent once a listing action is received.
@@ -701,6 +702,7 @@ test('pbxSyncService: AMI sync fails fast when the port answers with HTTP instea
   // Mimics a web/API port: it replies to anything that connects, but never with an AMI banner.
   const server = net.createServer((socket) => {
     sockets.add(socket);
+    socket.on('error', () => {});
     socket.on('close', () => sockets.delete(socket));
     socket.write('HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n');
   });

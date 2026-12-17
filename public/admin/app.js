@@ -3,7 +3,7 @@
   // Central State Registers (Declared at top of initApp to avoid any TDZ / hoisting issues)
   let cachedExtensions = [];
   let cachedPbxInstances = [];
-  let selectedPbxId = "default";
+  let selectedPbxId = "";
   let cachedPbxConfig = null;
   let cachedHandsets = [];
   let cachedRouters = [];
@@ -1468,7 +1468,7 @@
 
   cachedExtensions = [];
   cachedPbxInstances = [];
-  selectedPbxId = "default";
+  selectedPbxId = "";
 
 
 
@@ -5837,11 +5837,11 @@
 
       apiHost: document.getElementById('cfgApiHost')?.value?.trim() || document.getElementById('cfgPbxServer').value.trim(),
 
-      apiPort: parseInt(document.getElementById('cfgApiPort')?.value || '8088', 10),
+      apiPort: (() => { const v = document.getElementById('cfgApiPort')?.value.trim(); return v ? parseInt(v, 10) : undefined; })(),
 
       apiProtocol: document.getElementById('cfgApiProtocol')?.value || 'https',
 
-      apiPath: document.getElementById('cfgApiPath')?.value?.trim() || 'api/v2.0.0',
+      apiPath: document.getElementById('cfgApiPath')?.value?.trim() || undefined,
 
       apiUser: document.getElementById('cfgApiUser')?.value?.trim() || '',
 
@@ -5997,9 +5997,7 @@
 
       apiPath: document.getElementById('cfgApiPath')?.value?.trim() || 'api/v2.0.0',
 
-      verifySsl: document.getElementById('cfgVerifySsl')?.checked ? 1 : 0,
-
-      saveAsDefault: true
+      verifySsl: document.getElementById('cfgVerifySsl')?.checked ? 1 : 0
 
     };
 
@@ -9612,7 +9610,7 @@
               <button type="button" class="btn btn-sm btn-light" onclick="window.pingPbxInstance('${p.id}')" title="Test SIP latency probe">Ping</button>
               <button type="button" class="btn btn-sm btn-light" onclick="window.syncPbxInstance('${p.id}')" title="Synchronize extensions from PBX">Sync</button>
               <button type="button" class="btn btn-sm btn-secondary" onclick="window.openPbxModal('${p.id}')" title="Edit PBX settings">Edit</button>
-              ${!isDef ? `<button type="button" class="btn btn-sm btn-danger" onclick="window.deletePbxInstance('${p.id}')" title="Delete PBX core">Delete</button>` : ''}
+              <button type="button" class="btn btn-sm btn-danger" onclick="window.deletePbxInstance('${p.id}')" title="Delete PBX core">Delete</button>
             </div>
           </td>
         </tr>
@@ -9655,9 +9653,9 @@
         document.getElementById('pbxInstPort').value = inst.sip_port || 5060;
         document.getElementById('pbxInstTransport').value = inst.sip_transport || 'UDP';
         document.getElementById('pbxInstApiHost').value = inst.api_host || '';
-        document.getElementById('pbxInstApiPort').value = inst.api_port || (inst.pbx_type === 'yeastar_api' ? 8260 : 5038);
+        document.getElementById('pbxInstApiPort').value = inst.api_port || '';
         document.getElementById('pbxInstApiProtocol').value = inst.api_protocol || 'https';
-        document.getElementById('pbxInstApiPath').value = inst.api_path || 'api/v2.0.0';
+        document.getElementById('pbxInstApiPath').value = inst.api_path || '';
         document.getElementById('pbxInstApiUser').value = inst.api_user || '';
         document.getElementById('pbxInstApiSecret').value = '';
         document.getElementById('pbxInstVerifySsl').checked = !!inst.verify_ssl;
@@ -9665,25 +9663,13 @@
         document.getElementById('pbxInstInterval').value = inst.auto_sync_interval_mins || 5;
         document.getElementById('pbxInstIsDefault').checked = !!inst.is_default;
         const tz = document.getElementById('pbxInstTimezone');
-        if (tz) tz.value = inst.timezone || 'Europe/London';
+        if (tz) tz.value = inst.timezone || '';
         const dial = document.getElementById('pbxInstDialPlan');
-        if (dial) dial.value = inst.dial_plan || '999|112|911|[0-9*#+].T';
+        if (dial) dial.value = inst.dial_plan || '';
       }
     } else {
       document.getElementById('modalPbxTitle').textContent = '+ Connect New PBX Core';
       document.getElementById('pbxInstId').value = '';
-      document.getElementById('pbxInstPort').value = '5060';
-      document.getElementById('pbxInstTransport').value = 'UDP';
-      document.getElementById('pbxInstApiPort').value = '8260';
-      document.getElementById('pbxInstApiProtocol').value = 'https';
-      document.getElementById('pbxInstApiPath').value = 'api/v2.0.0';
-      document.getElementById('pbxInstAutoSync').checked = true;
-      document.getElementById('pbxInstInterval').value = '5';
-      document.getElementById('pbxInstIsDefault').checked = false;
-      const tz = document.getElementById('pbxInstTimezone');
-      if (tz) tz.value = 'Europe/London';
-      const dial = document.getElementById('pbxInstDialPlan');
-      if (dial) dial.value = '999|112|911|[0-9*#+].T';
     }
 
     syncPbxInstTypeFields(false);
@@ -9707,12 +9693,12 @@
 
   document.getElementById('btnOpenAddPbxModal')?.addEventListener('click', () => window.openPbxModal());
 
-  // Test PBX Connection in Modal
+  // Test PBX Connection in Modal: SIP reachability + a real API/AMI login probe (nothing is saved)
   document.getElementById('btnTestPbxInstance')?.addEventListener('click', async () => {
     const btn = document.getElementById('btnTestPbxInstance');
     const out = document.getElementById('pbxInstTestOutput');
     const host = document.getElementById('pbxInstHost')?.value.trim();
-    const port = document.getElementById('pbxInstPort')?.value.trim() || 5060;
+    const port = document.getElementById('pbxInstPort')?.value.trim();
     const transport = document.getElementById('pbxInstTransport')?.value || 'UDP';
 
     if (!host) {
@@ -9724,32 +9710,67 @@
     btn.textContent = 'Testing...';
     out.classList.remove('hidden');
     out.style.background = '#f8fafc';
-    out.textContent = `Dispatching test SIP OPTIONS probe to ${host}:${port} (${transport})...`;
+    out.style.borderColor = '#cbd5e1';
+    out.textContent = `Testing ${host}...`;
 
+    const lines = [];
+    let anySuccess = false;
+
+    // 1. SIP OPTIONS probe on the SIP signalling port
     try {
       const res = await fetchJson('/api/admin/pbx/ping', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host, port, transport })
+        body: JSON.stringify({ host, port: port ? parseInt(port, 10) : 5060, transport })
       });
-
       if (res && res.reachable) {
-        out.style.background = '#f0fdf4';
-        out.style.borderColor = '#86efac';
-        out.textContent = `SUCCESS: Connection verified in ${res.latencyMs}ms.\n${res.message}`;
+        anySuccess = true;
+        lines.push(`SIP ${transport} ${host}:${port || 5060} - OK (${res.latencyMs}ms)\n  ${res.message}`);
       } else {
-        out.style.background = '#fef2f2';
-        out.style.borderColor = '#fca5a5';
-        out.textContent = `FAILED: Could not reach ${host}:${port}.\n${res?.error || res?.message || 'Connection timeout'}`;
+        lines.push(`SIP ${transport} ${host}:${port || 5060} - FAILED\n  ${res?.error || res?.message || 'No SIP response'}`);
       }
     } catch (err) {
-      out.style.background = '#fef2f2';
-      out.style.borderColor = '#fca5a5';
-      out.textContent = 'Network error dispatching probe: ' + (err.message || 'Unknown');
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Test Connection';
+      lines.push(`SIP probe error: ${err.message || err}`);
     }
+
+    // 2. API / AMI login probe using the values currently in the form
+    const engine = document.getElementById('pbxInstType')?.value || 'yeastar_api';
+    const apiHost = document.getElementById('pbxInstApiHost')?.value.trim() || host;
+    const apiPort = document.getElementById('pbxInstApiPort')?.value.trim();
+    const apiUser = document.getElementById('pbxInstApiUser')?.value.trim();
+    const apiSecret = document.getElementById('pbxInstApiSecret')?.value;
+    const engineLabel = engine === 'yeastar_api' ? 'REST API' : 'AMI';
+    try {
+      const syncRes = await fetchJson('/api/admin/pbx/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pbxType: engine,
+          amiHost: apiHost,
+          amiPort: apiPort ? parseInt(apiPort, 10) : undefined,
+          amiUser: apiUser,
+          amiSecret: apiSecret,
+          apiProtocol: document.getElementById('pbxInstApiProtocol')?.value || 'https',
+          apiPath: document.getElementById('pbxInstApiPath')?.value.trim() || undefined,
+          verifySsl: document.getElementById('pbxInstVerifySsl')?.checked ? 1 : 0
+        })
+      });
+      if (syncRes && syncRes.ok) {
+        anySuccess = true;
+        lines.push(`${engineLabel} ${apiHost}${apiPort ? ':' + apiPort : ''} - OK\n  ${syncRes.message}`);
+      } else {
+        lines.push(`${engineLabel} ${apiHost}${apiPort ? ':' + apiPort : ''} - FAILED\n  ${syncRes?.error || 'No response from the PBX'}`);
+      }
+    } catch (err) {
+      lines.push(`${engineLabel} probe error: ${err.message || err}`);
+    }
+
+    out.style.background = anySuccess ? '#f0fdf4' : '#fef2f2';
+    out.style.borderColor = anySuccess ? '#86efac' : '#fca5a5';
+    out.textContent = lines.join('\n\n');
+
+    btn.disabled = false;
+    btn.textContent = 'Test Connection';
   });
 
   // Save PBX Instance Form
@@ -9762,9 +9783,9 @@
     const transport = document.getElementById('pbxInstTransport')?.value || 'UDP';
     const type = document.getElementById('pbxInstType')?.value || 'yeastar_api';
     const apiHost = document.getElementById('pbxInstApiHost')?.value.trim();
-    const apiPort = parseInt(document.getElementById('pbxInstApiPort')?.value || '8260', 10);
+    const apiPortRaw = document.getElementById('pbxInstApiPort')?.value.trim();
     const apiProto = document.getElementById('pbxInstApiProtocol')?.value || 'https';
-    const apiPath = document.getElementById('pbxInstApiPath')?.value.trim() || 'api/v2.0.0';
+    const apiPathRaw = document.getElementById('pbxInstApiPath')?.value.trim();
     const apiUser = document.getElementById('pbxInstApiUser')?.value.trim();
     const apiSecret = document.getElementById('pbxInstApiSecret')?.value;
     const verifySsl = document.getElementById('pbxInstVerifySsl')?.checked;
@@ -9774,12 +9795,17 @@
 
     const payload = {
       name, host, sip_port: port, sip_transport: transport, pbx_type: type,
-      api_host: apiHost, api_port: apiPort, api_protocol: apiProto, api_path: apiPath,
-      api_user: apiUser, verify_ssl: verifySsl,       auto_sync_enabled: autoSync,
-      auto_sync_interval_mins: interval, is_default: isDef,
-      timezone: document.getElementById('pbxInstTimezone')?.value || 'Europe/London',
-      dial_plan: document.getElementById('pbxInstDialPlan')?.value || ''
+      api_host: apiHost, api_protocol: apiProto,
+      api_user: apiUser, verify_ssl: verifySsl, auto_sync_enabled: autoSync,
+      auto_sync_interval_mins: interval, is_default: isDef
     };
+    // Only send values the user actually set; the server resolves the rest per engine.
+    if (apiPortRaw) payload.api_port = parseInt(apiPortRaw, 10);
+    if (apiPathRaw) payload.api_path = apiPathRaw;
+    const tzVal = document.getElementById('pbxInstTimezone')?.value;
+    const dialVal = document.getElementById('pbxInstDialPlan')?.value.trim();
+    if (tzVal) payload.timezone = tzVal;
+    if (dialVal) payload.dial_plan = dialVal;
     if (apiSecret) payload.api_secret = apiSecret;
 
     const url = id ? `/api/admin/pbx-instances/${encodeURIComponent(id)}` : '/api/admin/pbx-instances';
@@ -9829,13 +9855,13 @@
   window.deletePbxInstance = async (id) => {
     const inst = cachedPbxInstances.find(p => p.id === id);
     const name = inst ? inst.name : id;
-    if (!confirm(`Are you sure you want to delete PBX core [${name}]?\n\nAny extensions currently mapped to this PBX will be reassigned to the default PBX core.`)) {
+    if (!confirm(`Are you sure you want to delete PBX core [${name}]?\n\nExtensions mapped to this PBX will be moved to the remaining default core, or to Global Settings if none is left.`)) {
       return;
     }
     const res = await fetchJson(`/api/admin/pbx-instances/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (res && res.ok) {
       window.showToast(res.message || 'PBX instance deleted.', 'success');
-      if (selectedPbxId === id) selectedPbxId = 'default';
+      if (selectedPbxId === id) selectedPbxId = '';
       loadPbxInstances();
       loadExtensions();
       loadOverview();

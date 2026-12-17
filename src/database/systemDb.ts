@@ -425,52 +425,31 @@ try {
   `);
 } catch {}
 
-// Ensure default PBX instance exists and mirrors server_config
+// Defensive auto-healing: ensure port 5080 is migrated to active SIP standard 5060
 try {
-  // Defensive auto-healing: ensure port 5080 is migrated to active SIP standard 5060
   systemDb.prepare("UPDATE server_config SET pbx_port = 5060 WHERE pbx_port = 5080").run();
   systemDb.prepare("UPDATE pbx_instances SET sip_port = 5060 WHERE sip_port = 5080").run();
 } catch {}
 
+// No PBX core is created automatically: an empty list means the Global Settings
+// (server_config) values are used until an administrator connects a core.
+// Older releases seeded an untouched "default" core; remove that fake default.
 try {
-  const pbxCount = (systemDb.prepare('SELECT COUNT(*) as count FROM pbx_instances').get() as { count: number }).count;
-  if (pbxCount === 0) {
-    const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
-    const defHost = cfg?.pbx_server || DEFAULT_PBX_SERVER;
-    const defPort = cfg?.pbx_port || DEFAULT_PBX_PORT || 5060;
-    const defTransport = cfg?.pbx_transport || DEFAULT_PBX_TRANSPORT || 'UDP';
-    const defType = cfg?.pbx_type || 'yeastar_api';
-    const defApiHost = cfg?.api_host || '';
-    const defApiPort = cfg?.api_port || (defType === 'yeastar_api' ? 8260 : 5038);
-    const defApiProto = cfg?.api_protocol || 'https';
-    const defApiPath = cfg?.api_path || 'api/v2.0.0';
-    const defApiUser = cfg?.api_user || '';
-    const defApiSecret = cfg?.api_secret || '';
-    const defVerifySsl = cfg?.verify_ssl || 0;
-    const defAutoSync = cfg?.auto_sync_enabled !== undefined ? cfg?.auto_sync_enabled : 1;
-    const defInterval = cfg?.auto_sync_interval_mins || 5;
-
-    systemDb.prepare(`
-      INSERT INTO pbx_instances (
-        id, name, host, sip_port, sip_transport, pbx_type,
-        api_host, api_port, api_protocol, api_path, api_user, api_secret,
-        verify_ssl, is_active, is_default, auto_sync_enabled, auto_sync_interval_mins,
-        last_sync_at, last_sync_status
-      ) VALUES (
-        'default', 'Primary Asterisk / FreePBX Core', ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, 1, 1, ?, ?,
-        ?, ?
-      )
-    `).run(
-      defHost, defPort, defTransport, defType,
-      defApiHost, defApiPort, defApiProto, defApiPath, defApiUser, defApiSecret,
-      defVerifySsl, defAutoSync, defInterval,
-      cfg?.last_sync_at || null, cfg?.last_sync_status || 'IDLE'
-    );
+  const seeded = systemDb.prepare(`
+    SELECT id FROM pbx_instances
+    WHERE id = 'default'
+      AND name = 'Primary Asterisk / FreePBX Core'
+      AND COALESCE(host, '') = ''
+      AND COALESCE(api_host, '') = ''
+      AND COALESCE(api_user, '') = ''
+      AND COALESCE(api_secret, '') = ''
+  `).get() as { id: string } | undefined;
+  if (seeded) {
+    systemDb.prepare('DELETE FROM pbx_instances WHERE id = ?').run(seeded.id);
+    console.log('[SystemDB Migration] Removed the unconfigured auto-seeded default PBX core.');
   }
 } catch (err: unknown) {
-  console.warn('[SystemDB Migration] Notice seeding default PBX instance:', err);
+  console.warn('[SystemDB Migration] Notice cleaning up the default PBX instance:', err);
 }
 
 // Generate default secure API key if not set

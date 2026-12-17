@@ -940,7 +940,7 @@
                 <div class="form-row">
                   <div class="form-group">
                     <label>SIP Signaling Port (<code>{$sipPort}</code>) *</label>
-                    <input type="number" id="cfgPbxPort" required value="5060">
+                    <input type="number" id="cfgPbxPort" required placeholder="5060">
                   </div>
                   <div class="form-group">
                     <label>Signaling Transport (<code>{$sipTransport}</code>) *</label>
@@ -988,7 +988,7 @@
                   </div>
                   <div class="form-group" style="flex: 1;">
                     <label id="lblCfgApiPort">API / AMI Port</label>
-                    <input type="number" id="cfgApiPort" value="8088">
+                    <input type="number" id="cfgApiPort" placeholder="5038 (AMI) or 8088 (REST)">
                   </div>
                 </div>
 
@@ -1002,7 +1002,7 @@
                   </div>
                   <div class="form-group" style="flex: 1;">
                     <label>API Path Prefix</label>
-                    <input type="text" id="cfgApiPath" value="api/v2.0.0" placeholder="api/v2.0.0">
+                    <input type="text" id="cfgApiPath" placeholder="api/v2.0.0">
                   </div>
                 </div>
 
@@ -1722,7 +1722,7 @@
             </div>
             <div class="form-group" style="flex: 1;">
               <label for="pbxInstPort">SIP Port *</label>
-              <input type="number" id="pbxInstPort" value="5060" required>
+              <input type="number" id="pbxInstPort" placeholder="e.g. 5060" required>
             </div>
             <div class="form-group" style="flex: 1;">
               <label for="pbxInstTransport">Transport *</label>
@@ -1743,7 +1743,7 @@
               </div>
               <div class="form-group" style="flex: 1;">
                 <label for="pbxInstApiPort">API Port</label>
-                <input type="number" id="pbxInstApiPort" value="8260">
+                <input type="number" id="pbxInstApiPort" placeholder="5038 (AMI) or 8088 (REST)">
               </div>
             </div>
 
@@ -1757,7 +1757,7 @@
               </div>
               <div class="form-group" style="flex: 1;">
                 <label for="pbxInstApiPath">API Path Prefix</label>
-                <input type="text" id="pbxInstApiPath" value="api/v2.0.0">
+                <input type="text" id="pbxInstApiPath" placeholder="api/v2.0.0">
               </div>
             </div>
 
@@ -1792,7 +1792,8 @@
             <div class="form-group" style="flex: 1;">
               <label for="pbxInstTimezone">Handset timezone</label>
               <select id="pbxInstTimezone" class="form-select">
-                <option value="Europe/London" selected>Europe/London</option>
+                <option value="">Server default</option>
+                <option value="Europe/London">Europe/London</option>
                 <option value="Europe/Dublin">Europe/Dublin</option>
                 <option value="UTC">UTC</option>
                 <option value="Europe/Paris">Europe/Paris</option>
@@ -1807,7 +1808,7 @@
             </div>
             <div class="form-group" style="flex: 2;">
               <label for="pbxInstDialPlan">Dial plan written into phone profiles</label>
-              <input type="text" id="pbxInstDialPlan" value="999|112|911|[0-9*#+].T" style="font-family: monospace;">
+              <input type="text" id="pbxInstDialPlan" placeholder="e.g. 999|112|911|[0-9*#+].T" style="font-family: monospace;">
             </div>
             <div class="form-group" style="flex: 1;">
               <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer; font-size: 13px;">
