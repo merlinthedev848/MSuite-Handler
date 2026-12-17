@@ -1394,7 +1394,7 @@ router.delete('/api/admin/extensions/:ext', adminAuth, requirePermission('manage
 
 // 3. Generate 8-Digit Softphone PIN (requires active per-user license)
 router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions'), async (req: Request, res: Response) => {
-  const { extension, expiryHours, issueLicense } = req.body;
+  const { extension, expiryHours, issueLicense, provisionSecret } = req.body;
   const cleanExt = String(extension || '').trim();
   if (!EXTENSION_RE.test(cleanExt)) {
     return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
@@ -1426,10 +1426,59 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
   let secretAutoProvisioned = false;
 
   if (isMissingOrInvalidSecret) {
-    // NEVER silently rotate/overwrite passwords on a live PBX — that disconnects existing physical deskphones!
-    return res.status(400).json({
-      ok: false,
-      error: `Extension ${cleanExt} has no SIP secret stored in CKM Handler. To avoid disconnecting existing phones, CKM Handler will NOT modify passwords on the PBX automatically. Please set the extension's existing SIP password (or sync via read-only AMI port 5038).`
+    // The PBX does not reveal SIP passwords (Yeastar returns hashes), so the secret
+    // can only come from the admin. A new secret is written to the PBX for THIS ONE
+    // extension only - never in bulk - and only after an explicit confirmation.
+    const pbxId = owned.pbx_id || 'default';
+    const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(pbxId) as PbxInstanceRow | undefined;
+    const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+    const pbxType = String(inst?.pbx_type || cfg?.pbx_type || '');
+    const apiHost = String(inst?.api_host || inst?.host || cfg?.api_host || cfg?.pbx_server || '').trim();
+    const apiUser = String(inst?.api_user || cfg?.api_user || '').trim();
+    const apiSecret = decryptSecret(inst?.api_secret || cfg?.api_secret || '').trim();
+    const canProvision = pbxType === 'yeastar_api' && Boolean(apiHost && apiUser && apiSecret);
+
+    const confirmed = provisionSecret === true || provisionSecret === 1 || String(provisionSecret) === 'true';
+    if (!confirmed || !canProvision) {
+      return res.status(400).json({
+        ok: false,
+        code: 'SIP_SECRET_MISSING',
+        canProvision,
+        error: canProvision
+          ? `Extension ${cleanExt} has no SIP secret stored in CKM Handler because the PBX does not reveal passwords. Confirm to set a new SIP secret on the PBX for this extension only - phones using it must be reprovisioned afterwards.`
+          : `Extension ${cleanExt} has no SIP secret stored in CKM Handler. Enter the extension's existing SIP password in its settings, or configure Yeastar REST API credentials so the handler can set one.`
+      });
+    }
+
+    const generatedSecret = generateStrongSipSecret();
+    const pushRes = await pushExtensionSecretToYeastar(
+      {
+        pbxId,
+        type: 'yeastar_api',
+        host: apiHost,
+        port: resolvePbxSyncPort(pbxType, inst?.api_port ?? cfg?.api_port, { type: inst?.pbx_type ?? cfg?.pbx_type, port: inst?.api_port ?? cfg?.api_port }),
+        username: apiUser,
+        secret: apiSecret,
+        protocol: ((inst?.api_protocol || cfg?.api_protocol || 'https') === 'http' ? 'http' : 'https'),
+        apiPath: (inst?.api_path || cfg?.api_path || undefined),
+        verifySsl: Boolean(inst?.verify_ssl ?? cfg?.verify_ssl ?? 0)
+      },
+      cleanExt,
+      generatedSecret
+    );
+    if (!pushRes.ok) {
+      return res.status(400).json({
+        ok: false,
+        code: 'SIP_SECRET_PROVISION_FAILED',
+        error: `Could not set a new SIP secret for Ext ${cleanExt} on the PBX: ${pushRes.error}`
+      });
+    }
+    systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(encryptSecret(generatedSecret), cleanExt);
+    extPass = generatedSecret;
+    secretAutoProvisioned = true;
+    broadcastDeviceLog('PBX', 'SUCCESS', `[Secret Provisioned] New SIP secret set on the PBX for Ext ${cleanExt} (single extension, confirmed by admin).`, {
+      deviceIdentifier: `Ext ${cleanExt}`,
+      ipAddress: req.ip
     });
   }
 
@@ -1443,7 +1492,7 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
   const pin = replacePinForExtension(cleanExt, expiresAt);
   const pinRef = pinLogReference(pin);
 
-  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[PIN Generated] 8-digit setup PIN ref ${pinRef} issued for Ext ${cleanExt}${secretAutoProvisioned ? ' (SIP secret auto-provisioned on Yeastar)' : ''}`, {
+  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[PIN Generated] 8-digit setup PIN ref ${pinRef} issued for Ext ${cleanExt}${secretAutoProvisioned ? ' (new SIP secret set on the PBX for this extension)' : ''}`, {
     deviceIdentifier: `Ext ${cleanExt}`,
     ipAddress: req.ip,
     metadata: { pinRef, expiresAt, secretAutoProvisioned }
@@ -1456,7 +1505,7 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
     expiresAt,
     secretAutoProvisioned,
     message: secretAutoProvisioned
-      ? `8-digit PIN ${pin} generated for extension ${cleanExt} (SIP secret automatically provisioned on Yeastar PBX).`
+      ? `8-digit PIN ${pin} generated for extension ${cleanExt} (a new SIP secret was set on the PBX for this extension - reprovision its phones).`
       : `8-digit PIN ${pin} generated for extension ${cleanExt}.`
   });
 });
