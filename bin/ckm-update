@@ -150,17 +150,18 @@ trap cleanup EXIT
 
 restart_services() {
   local restarted=false
+  unset NODE_OPTIONS
   if command -v pm2 >/dev/null 2>&1; then
-    if [ -f "${APP_DIR}/ecosystem.config.js" ]; then
-      pm2 startOrReload "${APP_DIR}/ecosystem.config.js" --update-env
+    if pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
+      pm2 restart "${SERVICE_NAME}" --update-env
       pm2 save >/dev/null 2>&1 || true
       restarted=true
-    elif pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
-      pm2 restart "${SERVICE_NAME}" --max-memory-restart 384M --update-env
+    elif [ -f "${APP_DIR}/ecosystem.config.js" ]; then
+      pm2 start "${APP_DIR}/ecosystem.config.js" --update-env
       pm2 save >/dev/null 2>&1 || true
       restarted=true
     elif pm2 list 2>/dev/null | grep -qE "ckm-handler|MSuite-Handler"; then
-      pm2 restart all --max-memory-restart 384M --update-env
+      pm2 restart all --update-env
       pm2 save >/dev/null 2>&1 || true
       restarted=true
     fi
@@ -182,6 +183,20 @@ restart_services() {
 
   if [ "${restarted}" = true ]; then
     RESTARTED=true
+  fi
+}
+
+stop_services_for_build() {
+  if command -v pm2 >/dev/null 2>&1; then
+    if pm2 describe "${SERVICE_NAME}" >/dev/null 2>&1; then
+      pm2 stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
+      SERVICE_RESTART_ATTEMPTED=true
+    fi
+  elif command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+      systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
+      SERVICE_RESTART_ATTEMPTED=true
+    fi
   fi
 }
 
@@ -277,6 +292,7 @@ fi
 
 echo "[*] Extracting archive to staging directory..."
 tar -xzf "${TMP_ARCHIVE}" --strip-components=1 -C "${STAGE_DIR}"
+rm -f "${TMP_ARCHIVE}" "${HEADER_FILE}"
 
 if [ ! -f "${STAGE_DIR}/package.json" ]; then
   echo "[-] Staged archive does not contain package.json; aborting." >&2
@@ -312,6 +328,7 @@ tar -C "${STAGE_DIR}" \
   --exclude='*.sqlite' \
   --exclude='*.log' \
   -cf - . | tar -C "${APP_DIR}" -xf -
+rm -rf "${STAGE_DIR}"
 
 NEW_LOCK_HASH=""
 if [ -f "${APP_DIR}/package-lock.json" ]; then
@@ -329,6 +346,8 @@ if [ -f "${APP_DIR}/update.sh" ]; then
 fi
 
 cd "${APP_DIR}"
+echo "[*] Pausing active service before build to free RAM..."
+stop_services_for_build
 export NODE_OPTIONS="--max-old-space-size=384"
 if [ ! -d "${APP_DIR}/node_modules" ] || [ -z "${OLD_LOCK_HASH}" ] || [ "${OLD_LOCK_HASH}" != "${NEW_LOCK_HASH}" ]; then
   echo "[*] Installing dependencies (low-RAM mode)..."
@@ -338,6 +357,7 @@ else
 fi
 echo "[*] Building TypeScript (low-RAM mode)..."
 npm run build
+unset NODE_OPTIONS
 
 echo "[*] Restarting active service(s)..."
 RESTARTED=false
