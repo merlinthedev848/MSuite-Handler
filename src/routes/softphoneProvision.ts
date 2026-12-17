@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
-import { ServerConfigRow, SoftphonePinRow, ExtensionRow } from '../types/models';
+import { ServerConfigRow, SoftphonePinRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { APP_SECRET_KEY, APP_VERSION, ALLOW_PLAINTEXT_PIN_RESPONSE, ALLOW_INSECURE_PIN_HTTP } from '../config';
 import { decryptSecret, encryptTransportEnvelope, isWebSha256Hash } from '../services/credentialCrypto';
 import { authorizeExtensionLicense, recordLicenseActivation } from '../services/licenseService';
@@ -13,20 +13,6 @@ import { broadcastDeviceLog } from '../services/telemetryStream';
 const router = Router();
 
 const GENERIC_PIN_ERROR = 'Invalid or expired provisioning PIN.';
-
-const defaultServerConfig: ServerConfigRow = {
-  id: 1,
-  pbx_server: '127.0.0.1',
-  pbx_port: 5060,
-  pbx_transport: 'UDP',
-  data_handler_url: 'https://handler.chriskendall.media',
-  license_key: null,
-  api_key: null,
-  brand_name: 'MerlinSIP',
-  primary_color: '#2563EB',
-  accent_color: '#38BDF8',
-  logo_url: ''
-};
 
 function escapeHtml(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => {
@@ -164,7 +150,7 @@ const handlePinProvision = (req: Request, res: Response) => {
 
   // Decrypt at-rest AES-256-GCM secret and guard against missing secrets or 64-character SHA-256 web hashes
   const cleanPassword = decryptSecret(pinRecord.sip_password || '').trim();
-  if (!cleanPassword || cleanPassword === 'ExtPassword123!' || isWebSha256Hash(cleanPassword)) {
+  if (!cleanPassword || isWebSha256Hash(cleanPassword)) {
     recordFailedAttempt(clientIp, now);
     return rejectPinAttempt(res, clientIp, pinRef, 'no valid SIP registration secret stored');
   }
@@ -233,7 +219,7 @@ const handlePinProvision = (req: Request, res: Response) => {
     pbxPort = 5060;
   }
 
-  const companyName = config.brand_name || 'Chris Kendall Media Services';
+  const companyName = config.brand_name || 'Licensed Deployment';
   const userLicense = licenseAuth.license;
   const effectiveLicenseKey = userLicense.license_key;
   const localKey = `CKM-LOCAL-PIN-${pinRef}-${Date.now().toString(36).toUpperCase()}`;

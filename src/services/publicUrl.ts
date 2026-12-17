@@ -21,14 +21,26 @@ export function resolvePublicBaseUrl(configuredUrl?: string | null): string {
       // Ignore malformed values and fall through to the next candidate.
     }
   }
-  return `https://${SERVER_DOMAIN}`;
+  return SERVER_DOMAIN ? `https://${SERVER_DOMAIN}` : '';
 }
 
 /** Extract a safe hostname for use in a generated From: address. */
 export function resolvePublicHostname(configuredUrl?: string | null): string {
-  try {
-    return new URL(resolvePublicBaseUrl(configuredUrl)).hostname || SERVER_DOMAIN;
-  } catch {
-    return SERVER_DOMAIN;
+  const baseUrl = resolvePublicBaseUrl(configuredUrl);
+  if (baseUrl) {
+    try {
+      return new URL(baseUrl).hostname || SERVER_DOMAIN;
+    } catch {
+      // Fall through to the configured domain.
+    }
   }
+  return SERVER_DOMAIN;
+}
+
+/**
+ * Hostname for a generated "no-reply@" sender address. Falls back to
+ * "localhost" (matching the alert mailer) when no public URL is configured.
+ */
+export function resolveNoReplyHostname(configuredUrl?: string | null): string {
+  return resolvePublicHostname(configuredUrl) || 'localhost';
 }

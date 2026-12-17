@@ -354,7 +354,7 @@
             <div class="pbx-diag-matrix">
               <div class="diag-metric-box">
                 <span class="diag-label">Target PBX Core</span>
-                <span class="diag-val" id="pingPbxTarget">pbx.chriskendall.media:5060 (UDP)</span>
+                <span class="diag-val" id="pingPbxTarget">Not configured</span>
               </div>
               <div class="diag-metric-box">
                 <span class="diag-label">Probe Status</span>
@@ -933,7 +933,7 @@
               <div class="mt-4">
                 <div class="form-group">
                   <label>Target PBX Server Hostname / IP (<code>{$PbxAddress}</code>) *</label>
-                  <input type="text" id="cfgPbxServer" required placeholder="pbx.chriskendall.media">
+                  <input type="text" id="cfgPbxServer" required placeholder="e.g. pbx.example.com">
                   <small>Hostname or IP of your primary Yeastar / Asterisk PBX core.</small>
                 </div>
 
@@ -954,7 +954,7 @@
 
                 <div class="form-group">
                   <label>Public Provisioning & Data Handler URL (<code>{$domain}</code>) *</label>
-                  <input type="text" id="cfgDataHandlerUrl" required placeholder="https://handler.chriskendall.media">
+                  <input type="text" id="cfgDataHandlerUrl" required placeholder="https://handler.example.com">
                   <small>Public URL for Option 66 deskphone files, softphone PINs, chat, and directory sync.</small>
                 </div>
 
@@ -983,7 +983,7 @@
                 <div class="form-row">
                   <div class="form-group" style="flex: 2;">
                     <label id="lblCfgApiHost">API / AMI Hostname or IP</label>
-                    <input type="text" id="cfgApiHost" placeholder="pbx.chriskendall.media">
+                    <input type="text" id="cfgApiHost" placeholder="Defaults to the PBX server above">
                     <small>Defaults to Core PBX Server if left blank.</small>
                   </div>
                   <div class="form-group" style="flex: 1;">
@@ -1009,7 +1009,7 @@
                 <div class="form-row">
                   <div class="form-group">
                     <label id="lblCfgApiUser">API / AMI Username *</label>
-                    <input type="text" id="cfgApiUser" value="perfexapi" placeholder="e.g. perfexapi">
+                    <input type="text" id="cfgApiUser" placeholder="PBX API / AMI account name">
                   </div>
                   <div class="form-group">
                     <label id="lblCfgApiSecret">API / AMI Secret / Password *</label>
@@ -1061,11 +1061,11 @@
                 <div class="form-row">
                   <div class="form-group" style="flex: 1;">
                     <label>Sender Address (From)</label>
-                    <input type="text" id="cfgSmtpFrom" placeholder="e.g. MSuite Telephony &lt;no-reply@chriskendall.media&gt;">
+                    <input type="text" id="cfgSmtpFrom" placeholder="e.g. Telephony &lt;no-reply@example.com&gt;">
                   </div>
                   <div class="form-group" style="flex: 1;">
                     <label>SMTP Username / Account</label>
-                    <input type="text" id="cfgSmtpUser" placeholder="e.g. alerts@chriskendall.media">
+                    <input type="text" id="cfgSmtpUser" placeholder="e.g. alerts@example.com">
                   </div>
                   <div class="form-group" style="flex: 1;">
                     <label>SMTP Password</label>
@@ -1154,7 +1154,7 @@
                 </div>
                 <div class="form-group" style="flex: 1;">
                   <label>Alert Notification Email (uses Outbound SMTP)</label>
-                  <input type="email" id="cfgAlertEmail" placeholder="noc@chriskendall.media">
+                  <input type="email" id="cfgAlertEmail" placeholder="e.g. noc@example.com">
                 </div>
               </div>
               <div style="display: flex; justify-content: flex-end; margin-top: 12px;">
@@ -1559,7 +1559,7 @@
           <div class="shell-header">
             <div class="shell-title">
               <span class="status-pulse" style="background: #22c55e;"></span>
-              <span>ckm-handler@handler.chriskendall.media: ~/device-connectivity-logs</span>
+              <span>ckm-handler@localhost: ~/device-connectivity-logs</span>
             </div>
             <div class="shell-filters">
               <button class="shell-filter-btn active" data-filter="ALL">ALL</button>
@@ -1764,7 +1764,7 @@
             <div class="form-row">
               <div class="form-group" style="flex: 1;">
                 <label for="pbxInstApiUser">API / AMI Username</label>
-                <input type="text" id="pbxInstApiUser" placeholder="e.g. perfexapi or admin">
+                <input type="text" id="pbxInstApiUser" placeholder="e.g. admin">
               </div>
               <div class="form-group" style="flex: 1;">
                 <label for="pbxInstApiSecret">API / AMI Secret / Password</label>
@@ -2065,7 +2065,7 @@
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12.5px;">
             <div>
               <span class="muted" style="font-size: 11px;">PBX Target:</span><br>
-              <span id="syncCardHost" style="color: #0f172a; font-weight: 500;">pbx.chriskendall.media</strong>
+              <span id="syncCardHost" style="color: #0f172a; font-weight: 500;">Not configured</span>
             </div>
             <div>
               <span class="muted" style="font-size: 11px;">Integration Engine:</span><br>
@@ -2073,7 +2073,7 @@
             </div>
             <div>
               <span class="muted" style="font-size: 11px;">API / AMI Account:</span><br>
-              <span id="syncCardUser" style="color: #0f172a; font-weight: 500;">perfexapi</strong>
+              <span id="syncCardUser" style="color: #0f172a; font-weight: 500;">Not configured</span>
             </div>
             <div>
               <span class="muted" style="font-size: 11px;">Connection Security:</span><br>
@@ -2889,7 +2889,7 @@
           </div>
           <div class="form-group">
             <label for="importExtCsvText">CSV or Pipe-Delimited List</label>
-            <textarea id="importExtCsvText" rows="8" style="width:100%; font-family: ui-monospace, monospace; font-size: 12px; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px;" placeholder="500 | Chris Kendall | MySecretPassword&#10;501 | CKM Mobile | AnotherPassword"></textarea>
+            <textarea id="importExtCsvText" rows="8" style="width:100%; font-family: ui-monospace, monospace; font-size: 12px; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px;" placeholder="500 | Jane Doe | SipSecretForExt500&#10;501 | Front Desk | SipSecretForExt501"></textarea>
           </div>
           <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;">
             <button type="button" class="btn btn-secondary" onclick="closeModal('modalImportExtCsv')">Cancel</button>

@@ -8,7 +8,7 @@ import { decryptSecret } from '../services/credentialCrypto';
 import { authorizeExtensionLicense } from '../services/licenseService';
 import { replacePinForExtension, revokePinByPlainCode } from '../services/pinService';
 import { pinLogReference } from '../services/pinCrypto';
-import { resolvePublicBaseUrl, resolvePublicHostname } from '../services/publicUrl';
+import { resolvePublicBaseUrl, resolveNoReplyHostname } from '../services/publicUrl';
 
 function escapeHtml(value: string): string {
   return String(value || '').replace(/[&<>"']/g, (ch) => {
@@ -116,11 +116,14 @@ async function issuePinAndEmail(
   const brandName = config.brand_name || 'MerlinSIP';
   const baseUrl = resolvePublicBaseUrl(config.data_handler_url);
   const primaryColor = /^#[0-9a-fA-F]{3,8}$/.test(config.primary_color || '') ? config.primary_color! : '#2563EB';
-  const supportEmail = config.support_email || 'support@merlinsip.com';
+  const supportEmail = String(config.support_email || '').trim();
   const safeBrand = escapeHtml(brandName);
   const safeDisplay = escapeHtml(target.display_name || `Extension ${target.extension}`);
   const safeExt = escapeHtml(target.extension);
   const safeSupport = escapeHtml(supportEmail);
+  const supportNotice = supportEmail
+    ? ` You can report unauthorized requests to <a href="mailto:${safeSupport}" style="color: #64748b;">${safeSupport}</a>.`
+    : '';
 
   const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString(); // 24-hour validity
   const pin = replacePinForExtension(target.extension, expiresAt);
@@ -132,7 +135,7 @@ async function issuePinAndEmail(
     secure: config.smtp_secure === 1,
     user: config.smtp_user || '',
     pass: decryptSecret(config.smtp_pass || ''),
-    from: config.smtp_from || `${brandName} Telephony <no-reply@${resolvePublicHostname(config.data_handler_url)}>`
+    from: config.smtp_from || `${brandName} Telephony <no-reply@${resolveNoReplyHostname(config.data_handler_url)}>`
   };
 
   const formattedPin = `${pin.substring(0, 4)} ${pin.substring(4)}`;
@@ -182,7 +185,7 @@ async function issuePinAndEmail(
       </div>
 
       <div style="border-top: 1px solid #e2e8f0; padding-top: 18px; margin-top: 25px; font-size: 12px; color: #94a3b8; line-height: 1.5;">
-        <p style="margin: 0 0 6px 0;"><strong>Security Notice:</strong> If you did not request this PIN, no action is needed. Your existing configuration remains active. You can report unauthorized requests to <a href="mailto:${safeSupport}" style="color: #64748b;">${safeSupport}</a>.</p>
+        <p style="margin: 0 0 6px 0;"><strong>Security Notice:</strong> If you did not request this PIN, no action is needed. Your existing configuration remains active.${supportNotice}</p>
       </div>
     </div>
   </div>

@@ -3,7 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import express from 'express';
 import cors from 'cors';
-import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, TRUST_PROXY, IS_DEFAULT_SECRET, IS_DEFAULT_ADMIN_PASS } from './config';
+import { PORT, SERVER_DOMAIN, APP_VERSION, ALLOWED_ORIGINS, TRUST_PROXY } from './config';
 import { initializeSocketService } from './services/socketService';
 import { startRetentionScheduler, stopRetentionScheduler } from './services/retentionService';
 import { licenseGateMiddleware, startLicenseGuardDaemon, stopLicenseGuardDaemon } from './services/licenseGuard';
@@ -130,7 +130,12 @@ const handleUpdateManifest = (req: express.Request, res: express.Response) => {
       return res.sendFile(p);
     }
   }
-  res.redirect(302, 'https://updates.chriskendall.media/merlin-sip/latest.json');
+  // No bundled manifest: optionally forward to a manifest hosted elsewhere.
+  const externalManifestUrl = (process.env.UPDATE_MANIFEST_URL || '').trim();
+  if (externalManifestUrl) {
+    return res.redirect(302, externalManifestUrl);
+  }
+  return res.status(404).json({ ok: false, error: 'No update manifest is available on this server.' });
 };
 
 app.get(['/updates/merlin-sip/latest.json', '/updates/merlin-sip/update.json', '/api/updates/latest.json'], handleUpdateManifest);
@@ -183,12 +188,6 @@ startLicenseGuardDaemon();
 reconcileFirmwareStorage();
 startPbxSyncDaemon();
 
-if (IS_DEFAULT_SECRET) {
-  console.warn('[SECURITY WARNING] Running with default APP_SECRET_KEY. Set DATA_ENCRYPTION_KEY or a unique APP_SECRET_KEY in .env for production hardening.');
-}
-if (IS_DEFAULT_ADMIN_PASS) {
-  console.warn('[SECURITY WARNING] Running with default ADMIN_PASS. Set a strong ADMIN_PASS in .env for production hardening.');
-}
 if (ALLOWED_ORIGINS.length === 0) {
   console.warn('[SECURITY WARNING] ALLOWED_ORIGINS is not set; cross-origin browser requests are rejected. Set ALLOWED_ORIGINS in .env only if a browser client is hosted on another origin.');
 }
@@ -200,7 +199,7 @@ if (TRUST_PROXY === false) {
 server.listen(PORT, () => {
   console.log(`==============================================================================`);
   console.log(`[CKM Handler] Unified Communications & Provisioning Gateway`);
-  console.log(`[Status] Active on port ${PORT} | Domain: https://${SERVER_DOMAIN}`);
+  console.log(`[Status] Active on port ${PORT} | Domain: ${SERVER_DOMAIN ? `https://${SERVER_DOMAIN}` : 'not configured (set SERVER_DOMAIN in .env)'}`);
   console.log(`[Admin Portal] Access at: http://localhost:${PORT}/admin`);
   console.log(`[Engines Loaded]`);
   console.log(`  - Real-Time Chat & Media Vault (Socket.io + Files)`);

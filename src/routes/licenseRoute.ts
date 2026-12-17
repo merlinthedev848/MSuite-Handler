@@ -1,25 +1,11 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
-import { ServerConfigRow } from '../types/models';
+import { ServerConfigRow, defaultServerConfig } from '../types/models';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { verifyUserLicenseKey } from '../services/licenseService';
 
 const router = Router();
-
-const defaultServerConfig: ServerConfigRow = {
-  id: 1,
-  pbx_server: '127.0.0.1',
-  pbx_port: 5060,
-  pbx_transport: 'UDP',
-  data_handler_url: 'https://handler.chriskendall.media',
-  license_key: null,
-  api_key: null,
-  brand_name: 'MerlinSIP',
-  primary_color: '#2563EB',
-  accent_color: '#38BDF8',
-  logo_url: ''
-};
 
 const getServerConfigStmt = systemDb.prepare(`
   SELECT * FROM server_config WHERE id = 1
@@ -27,7 +13,6 @@ const getServerConfigStmt = systemDb.prepare(`
 
 /**
  * Validates, activates, or verifies client and softphone licenses
- * Replaces legacy accounts.chriskendall.media endpoints
  */
 const handleLicenseCheck = (req: Request, res: Response) => {
   const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
@@ -97,8 +82,9 @@ const handleLicenseCheck = (req: Request, res: Response) => {
     });
   }
 
-  const baseHandlerUrl = (config.data_handler_url || 'https://handler.chriskendall.media').trim().replace(/\/$/, '');
-  const companyName = config.brand_name || 'Chris Kendall Media Services';
+  const baseHandlerUrl = (config.data_handler_url || '').trim().replace(/\/$/, '');
+  const companyName = config.brand_name || 'Licensed Deployment';
+  const supportEmail = String(config.support_email || '').trim();
   const generatedLocalKey = localKey || `CKM-LOCAL-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
   logActivity('LICENSE_VERIFIED', `License [${key || 'MANAGED'}] verified for ${productId} (v${softwareVersion}) from ${clientIp}`, clientIp);
@@ -114,10 +100,10 @@ const handleLicenseCheck = (req: Request, res: Response) => {
     requires_activation: false,
     local_key: generatedLocalKey,
     buyer: companyName,
-    buyer_email: 'support@chriskendall.media',
+    buyer_email: supportEmail,
     licensee: {
       name: companyName,
-      email: 'support@chriskendall.media',
+      email: supportEmail,
       company: companyName
     },
     contractor_profile: {
@@ -130,7 +116,7 @@ const handleLicenseCheck = (req: Request, res: Response) => {
   });
 };
 
-// Mount endpoints matching legacy accounts.chriskendall.media
+// License verification endpoints (all aliases share the same handler)
 router.post('/license/verify', handleLicenseCheck);
 router.get('/license/verify', handleLicenseCheck);
 

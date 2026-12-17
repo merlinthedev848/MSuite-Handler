@@ -1004,18 +1004,6 @@
 
     const s = data.stats;
 
-    const secBanner = document.getElementById('securityWarningBanner');
-    const secText = document.getElementById('securityWarningText');
-    if (secBanner && secText && (data.isDefaultSecret || data.isDefaultAdminPass)) {
-      const issues = [];
-      if (data.isDefaultSecret) issues.push('default APP_SECRET_KEY / DATA_ENCRYPTION_KEY');
-      if (data.isDefaultAdminPass) issues.push('default ADMIN_PASS');
-      secText.textContent = `Security warning: Running with ${issues.join(' and ')}. Set unique values in .env before production use.`;
-      secBanner.classList.remove('hidden');
-    } else if (secBanner) {
-      secBanner.classList.add('hidden');
-    }
-
     if (document.getElementById('statExt')) document.getElementById('statExt').textContent = s.extensions ?? 0;
 
     if (document.getElementById('statHandsets')) document.getElementById('statHandsets').textContent = s.handsets ?? 0;
@@ -1036,7 +1024,7 @@
 
 
 
-    const rawPbx = (s.pbxServer || 'pbx.chriskendall.media').trim();
+    const rawPbx = String(s.pbxServer || '').trim();
 
     const cleanPbxHost = rawPbx.replace(/:\d+.*$/, '').replace(/\s*\(.*\)$/, '').trim();
 
@@ -1044,7 +1032,7 @@
 
     const pbxTransport = s.pbxTransport || 'UDP';
 
-    const formattedPbx = `${cleanPbxHost}:${pbxPort} (${pbxTransport})`;
+    const formattedPbx = cleanPbxHost ? `${cleanPbxHost}:${pbxPort} (${pbxTransport})` : 'Not configured';
 
     if (s.activePbxCount && s.activePbxCount > 1) {
       document.getElementById('pbxBadge').textContent = `PBX Cluster: ${s.activePbxCount} Cores Active`;
@@ -2345,13 +2333,13 @@
 
 
 
-    const host = c.api_host || c.pbx_server || 'pbx.chriskendall.media';
+    const host = c.api_host || c.pbx_server || 'Not configured';
 
     const pbxType = c.pbx_type || 'yeastar_api';
 
     const port = c.api_port || (pbxType === 'yeastar_api' ? 8260 : 5038);
 
-    const user = c.api_user || 'perfexapi';
+    const user = c.api_user || 'Not configured';
 
     const proto = (c.api_protocol || 'https').toUpperCase();
 
@@ -5710,6 +5698,10 @@
 
 
 
+    // Ports served by the Yeastar REST API / web stack. AMI never runs on them,
+    // so they are replaced whenever an AMI engine is selected.
+    const REST_API_PORTS = ['443', '8088', '8260'];
+
     if (pbxType === 'yeastar_api') {
 
       if (portInput && (!portInput.value || portInput.value === '5038')) portInput.value = '8088';
@@ -5724,7 +5716,7 @@
 
     } else {
 
-      if (portInput && (!portInput.value || portInput.value === '8260')) portInput.value = '5038';
+      if (portInput && (!portInput.value || REST_API_PORTS.includes(portInput.value))) portInput.value = '5038';
 
       if (lblPort) lblPort.textContent = 'AMI Port';
 
@@ -5785,7 +5777,7 @@
 
     if (document.getElementById('cfgApiPath')) document.getElementById('cfgApiPath').value = c.api_path || 'api/v2.0.0';
 
-    if (document.getElementById('cfgApiUser')) document.getElementById('cfgApiUser').value = c.api_user || 'perfexapi';
+    if (document.getElementById('cfgApiUser')) document.getElementById('cfgApiUser').value = c.api_user || '';
 
     const apiSecretEl = document.getElementById('cfgApiSecret');
     if (apiSecretEl) {
@@ -5985,15 +5977,19 @@
 
 
 
+    const pbxType = document.getElementById('cfgPbxType')?.value || 'yeastar_api';
+
+    const formPort = parseInt(document.getElementById('cfgApiPort')?.value || '', 10);
+
     const payload = {
 
-      pbxType: document.getElementById('cfgPbxType')?.value || 'yeastar_api',
+      pbxType: pbxType,
 
-      amiHost: document.getElementById('cfgApiHost')?.value?.trim() || document.getElementById('cfgPbxServer')?.value?.trim() || 'pbx.chriskendall.media',
+      amiHost: document.getElementById('cfgApiHost')?.value?.trim() || document.getElementById('cfgPbxServer')?.value?.trim() || '',
 
-      amiPort: parseInt(document.getElementById('cfgApiPort')?.value || '8260', 10),
+      amiPort: Number.isFinite(formPort) && formPort > 0 ? formPort : (pbxType === 'yeastar_api' ? 8260 : 5038),
 
-      amiUser: document.getElementById('cfgApiUser')?.value?.trim() || 'perfexapi',
+      amiUser: document.getElementById('cfgApiUser')?.value?.trim() || '',
 
       amiSecret: document.getElementById('cfgApiSecret')?.value || '',
 
@@ -9703,7 +9699,7 @@
     if (updatePortDefault && portInput) {
       const cur = String(portInput.value || '').trim();
       if (isRest && (cur === '' || cur === '5038')) portInput.value = '8088';
-      if (!isRest && (cur === '' || cur === '8088' || cur === '8260')) portInput.value = '5038';
+      if (!isRest && (cur === '' || cur === '443' || cur === '8088' || cur === '8260')) portInput.value = '5038';
     }
   }
 

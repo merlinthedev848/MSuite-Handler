@@ -22,8 +22,8 @@ APP_DIR="/var/www/ckm-handler"
 LEGACY_DIR="/var/www/merlinsip-backend"
 APP_USER="root"
 APP_PORT=3000
-SERVER_DOMAIN="${SERVER_DOMAIN:-handler.chriskendall.media}"
-PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://${SERVER_DOMAIN}}"
+SERVER_DOMAIN="${SERVER_DOMAIN:-}"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 # Leave blank to let the app generate and persist unique secrets under DATA_DIR.
 ADMIN_PASS="${ADMIN_PASS:-}"
@@ -31,15 +31,15 @@ APP_SECRET="${APP_SECRET:-}"
 DATA_ENCRYPTION_KEY="${DATA_ENCRYPTION_KEY:-}"
 ALLOWED_ORIGINS="${ALLOWED_ORIGINS:-}"
 TRUST_PROXY="${TRUST_PROXY:-1}"
-PBX_SERVER="${PBX_SERVER:-pbx.chriskendall.media}"
+PBX_SERVER="${PBX_SERVER:-}"
 PBX_PORT="${PBX_PORT:-5060}"
 PBX_TRANSPORT="${PBX_TRANSPORT:-UDP}"
-LICENSE_KEY="${LICENSE_KEY:-MANAGED-STANDARD}"
+LICENSE_KEY="${LICENSE_KEY:-}"
 SMTP_ALLOW_SELF_SIGNED="${SMTP_ALLOW_SELF_SIGNED:-false}"
 ALLOW_PLAINTEXT_PIN_RESPONSE="${ALLOW_PLAINTEXT_PIN_RESPONSE:-false}"
 ALLOW_INSECURE_PIN_HTTP="${ALLOW_INSECURE_PIN_HTTP:-false}"
 GIT_BRANCH="${GIT_BRANCH:-main}"
-MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-https://nexus.chriskendall.media}"
+MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-}"
 MSUITE_NEXUS_KEY="${MSUITE_NEXUS_KEY:-}"
 MSUITE_HEALTH_URL="${MSUITE_HEALTH_URL:-}"
 NEXUS_REPO="merlinthedev848/MSuite-Handler"
@@ -53,6 +53,17 @@ while [[ "$#" -gt 0 ]]; do
   esac
 done
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL%/}"
+
+# The public domain is required (Nginx server_name and TLS). Ask for it when
+# it was not supplied. /dev/tty is used so a piped script is never consumed as input.
+if [ -z "${SERVER_DOMAIN}" ]; then
+  read -r -p "Public domain for the handler (e.g. handler.example.com): " SERVER_DOMAIN </dev/tty || SERVER_DOMAIN=""
+fi
+if [ -z "${SERVER_DOMAIN}" ]; then
+  echo "[-] SERVER_DOMAIN is required. Export it before running the installer (SERVER_DOMAIN=handler.example.com bash $0)." >&2
+  exit 1
+fi
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://${SERVER_DOMAIN}}"
 
 echo "=============================================================================="
 echo "🚀 Starting CKM Handler One-Click Installation on Debian 12"
@@ -116,8 +127,13 @@ if [ -n "${SCRIPT_DIR}" ] && [ -d "${SCRIPT_DIR}/src" ]; then
   cp "${SCRIPT_DIR}/update.sh" "${APP_DIR}/update.sh" 2>/dev/null || true
 else
   if [ -z "${MSUITE_NEXUS_KEY}" ]; then
-    echo "[-] MSUITE_NEXUS_KEY is required to download MSuite-Handler from MSuite Nexus (${MSUITE_NEXUS_URL})." >&2
+    echo "[-] MSUITE_NEXUS_KEY is required to download MSuite-Handler from MSuite Nexus (${MSUITE_NEXUS_URL:-not set})." >&2
     echo "    Set MSUITE_NEXUS_KEY or pass --nexus-key <key>." >&2
+    exit 1
+  fi
+  if [ -z "${MSUITE_NEXUS_URL}" ]; then
+    echo "[-] MSUITE_NEXUS_URL is required to download MSuite-Handler from MSuite Nexus." >&2
+    echo "    Export MSUITE_NEXUS_URL or pass --nexus-url <url>." >&2
     exit 1
   fi
   echo "[*] Downloading latest MSuite-Handler (${GIT_BRANCH}) from MSuite Nexus (${MSUITE_NEXUS_URL})..."

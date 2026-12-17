@@ -595,8 +595,8 @@ export function generateRouterConfig(
       brand: brandId,
       voiceVlanId: 20,
       voiceSubnet: '10.20.0.1/24',
-      pbxServer: 'pbx.chriskendall.media',
-      dataHandlerUrl: 'https://handler.chriskendall.media'
+      pbxServer: '',
+      dataHandlerUrl: ''
     };
   } else {
     cfg = brandOrCfg;

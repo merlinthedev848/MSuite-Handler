@@ -8,18 +8,17 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
 export const PORT = parseInt(process.env.PORT || '3000', 10);
-export const SERVER_DOMAIN = process.env.SERVER_DOMAIN || 'handler.chriskendall.media';
+export const SERVER_DOMAIN = (process.env.SERVER_DOMAIN || '').trim();
 
 // Base Data Directories (GDPR Segregation)
 // Strictly anchor to app root data directory regardless of PM2 working directory
 export const DATA_DIR = process.env.DATA_DIR || path.resolve(__dirname, '../data');
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
-// The historic hard-coded production secret is kept only so that existing
-// installations can still decrypt data written before this release. It is never
-// used as a default for new deployments.
-const LEGACY_DEFAULT_APP_SECRET = 'UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE';
-export const LEGACY_APP_SECRET_KEY = LEGACY_DEFAULT_APP_SECRET;
+// Optional: the previous APP_SECRET_KEY / DATA_ENCRYPTION_KEY of an installation
+// that rotated its key. It is only used to read rows encrypted with the old key;
+// there is no built-in value and it is never used for new writes.
+export const LEGACY_APP_SECRET_KEY = (process.env.LEGACY_APP_SECRET_KEY || '').trim();
 
 function resolveAppSecretKey(): string {
   const fromEnv = (process.env.APP_SECRET_KEY || process.env.DATA_ENCRYPTION_KEY || '').trim();
@@ -43,7 +42,6 @@ function resolveAppSecretKey(): string {
 }
 
 export const APP_SECRET_KEY = resolveAppSecretKey();
-export const IS_DEFAULT_SECRET = APP_SECRET_KEY === LEGACY_DEFAULT_APP_SECRET;
 
 export const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
 export const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
@@ -96,13 +94,9 @@ function resolveAdminPass(): string {
 
 export const ADMIN_PASS = resolveAdminPass();
 export const ADMIN_PASS_FILE = path.join(DATA_DIR, '.admin_initial_pass');
-export const LEGACY_DEFAULT_ADMIN_PASS = 'MerlinAdmin2026!';
-export const IS_DEFAULT_ADMIN_PASS = ADMIN_PASS === LEGACY_DEFAULT_ADMIN_PASS;
 
 if (process.env.NODE_ENV === 'production') {
   const insecureDefaults: string[] = [];
-  if (IS_DEFAULT_SECRET) insecureDefaults.push('APP_SECRET_KEY (set to the historic default)');
-  if (IS_DEFAULT_ADMIN_PASS) insecureDefaults.push('ADMIN_PASS (set to the historic default)');
   if (ALLOWED_ORIGINS.length === 0) insecureDefaults.push('ALLOWED_ORIGINS (CORS will reject cross-origin requests)');
   if (insecureDefaults.length > 0) {
     console.warn(`[SECURITY WARNING] Production startup detected: ${insecureDefaults.join(', ')}. Configure them in .env.`);
@@ -174,8 +168,9 @@ try {
   console.warn('[Auto-Recovery] Notice checking legacy DB locations:', err);
 }
 
-// PBX Defaults
-export const DEFAULT_PBX_SERVER = process.env.PBX_SERVER || 'pbx.chriskendall.media';
+// PBX defaults. Only the neutral protocol defaults are built in; the host and
+// license key must come from the environment or the admin UI.
+export const DEFAULT_PBX_SERVER = (process.env.PBX_SERVER || '').trim();
 export const DEFAULT_PBX_PORT = parseInt(process.env.PBX_PORT || '5060', 10);
 export const DEFAULT_PBX_TRANSPORT = process.env.PBX_TRANSPORT || 'UDP';
-export const LICENSE_KEY = process.env.LICENSE_KEY || 'MANAGED-STANDARD';
+export const LICENSE_KEY = (process.env.LICENSE_KEY || '').trim();

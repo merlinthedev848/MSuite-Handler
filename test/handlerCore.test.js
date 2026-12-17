@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 
 const {
@@ -46,7 +47,7 @@ test('credentialCrypto: AES-256-GCM at-rest round-trip & idempotency', () => {
 
 test('credentialCrypto: CKM-ENC-V1 transport envelope round-trip & tamper rejection', () => {
   const payload = {
-    server: 'pbx.chriskendall.media',
+    server: 'pbx.example.com',
     port: 5060,
     extension: '503',
     username: '503',
@@ -598,4 +599,147 @@ test('backupService: verifyBackupIntegrity validates a real SQLite backup file',
   } finally {
     try { fs.unlinkSync(target); } catch {}
   }
+});
+
+// ==============================================================================
+// PBX sync: engine/port consistency and AMI diagnostics
+// ==============================================================================
+
+test('pbxSyncService: resolvePbxSyncPort never pairs an engine with a port of the other engine', () => {
+  const { resolvePbxSyncPort } = require('../dist/services/pbxSyncService');
+
+  // AMI engines must not dial the Yeastar REST/web ports (the cause of the 10s AMI timeouts)
+  assert.equal(resolvePbxSyncPort('asterisk_ami', 8088), 5038);
+  assert.equal(resolvePbxSyncPort('yeastar_ami', undefined, { type: 'yeastar_ami', port: 8260 }), 5038);
+  assert.equal(resolvePbxSyncPort('freepbx_ami', undefined, { type: 'yeastar_api', port: 8088 }), 5038);
+
+  // Valid AMI ports are kept
+  assert.equal(resolvePbxSyncPort('asterisk_ami', 5038), 5038);
+  assert.equal(resolvePbxSyncPort('asterisk_ami', 5039), 5039);
+  assert.equal(resolvePbxSyncPort('asterisk_ami', undefined, { type: 'asterisk_ami', port: 5039 }), 5039);
+
+  // The REST engine must not dial the AMI port
+  assert.equal(resolvePbxSyncPort('yeastar_api', undefined, { type: 'yeastar_api', port: 5038 }), 8260);
+  assert.equal(resolvePbxSyncPort('yeastar_api', 8088), 8088);
+  assert.equal(resolvePbxSyncPort('yeastar_api', undefined, { type: 'asterisk_ami', port: 5038 }), 8260);
+
+  // Invalid or missing input falls back to the engine default
+  assert.equal(resolvePbxSyncPort('asterisk_ami', 'not-a-port', { type: 'asterisk_ami', port: 0 }), 5038);
+  assert.equal(resolvePbxSyncPort('yeastar_api'), 8260);
+});
+
+/** Starts a TCP server that speaks just enough of the Asterisk Manager Interface for a sync. */
+async function startFakeAmiServer(username, secret) {
+  const sockets = new Set();
+  const actions = [];
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.write('Asterisk Call Manager/1.1\r\n');
+    // Like Asterisk, the extension list is only sent once a listing action is received.
+    socket.on('data', (chunk) => {
+      let listed = false;
+      for (const action of chunk.toString('utf-8').split('\r\n\r\n').filter(Boolean)) {
+        actions.push(action);
+        if (/^Action: Login/m.test(action)) {
+          const accepted = action.includes(`Username: ${username}`) && action.includes(`Secret: ${secret}`);
+          socket.write(accepted
+            ? 'Response: Success\r\nMessage: Authentication accepted\r\n\r\n'
+            : 'Response: Error\r\nMessage: Authentication failed\r\n\r\n');
+          continue;
+        }
+        if (!listed) {
+          listed = true;
+          socket.write('Event: EndpointDetail\r\nDescription: Test User\r\nSecret: pw101\r\nObjectName: 101\r\n\r\n');
+          socket.write('Event: EndpointDetailComplete\r\nEventList: Complete\r\n\r\n');
+        }
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const stop = () => new Promise((resolve) => {
+    for (const socket of sockets) socket.destroy();
+    server.close(() => resolve());
+  });
+  return { port: server.address().port, actions, stop };
+}
+
+test('pbxSyncService: AMI sync reports unconfigured credentials instead of timing out', async () => {
+  const { syncExtensionsFromAsterisk } = require('../dist/services/pbxSyncService');
+  const res = await syncExtensionsFromAsterisk({ host: '', port: 5038, username: '', secret: '' });
+  assert.equal(res.success, false);
+  assert.match(res.message, /not all configured/);
+});
+
+test('pbxSyncService: AMI sync logs in over the Asterisk Manager Interface and imports extensions', async () => {
+  const { syncExtensionsFromAsterisk } = require('../dist/services/pbxSyncService');
+  const server = await startFakeAmiServer('admin', 's3cret');
+  try {
+    const rejected = await syncExtensionsFromAsterisk({ host: '127.0.0.1', port: server.port, username: 'admin', secret: 'wrong' });
+    assert.equal(rejected.success, false);
+    assert.match(rejected.message, /Authentication failed for user "admin"/);
+
+    const res = await syncExtensionsFromAsterisk({ host: '127.0.0.1', port: server.port, username: 'admin', secret: 's3cret', pbxId: 'default' });
+    assert.equal(res.success, true, res.message);
+    assert.equal(res.count, 1);
+
+    const row = systemDb.prepare('SELECT extension, display_name, sip_password FROM extensions WHERE extension = ?').get('101');
+    assert.ok(row, 'extension 101 should be stored');
+    assert.equal(row.display_name, 'Test User');
+    assert.equal(decryptSecret(row.sip_password), 'pw101', 'the SIP secret must be stored encrypted at rest');
+
+    assert.ok(server.actions.some((action) => /^Action: Login\r\nUsername: admin/m.test(action)), 'a Login action must be sent');
+  } finally {
+    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run('101');
+    await server.stop();
+  }
+});
+
+test('pbxSyncService: AMI sync fails fast when the port answers with HTTP instead of AMI', async () => {
+  const { syncExtensionsFromAsterisk } = require('../dist/services/pbxSyncService');
+  const sockets = new Set();
+  // Mimics a web/API port: it replies to anything that connects, but never with an AMI banner.
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.write('HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const startedAt = Date.now();
+    const res = await syncExtensionsFromAsterisk({ host: '127.0.0.1', port: server.address().port, username: 'admin', secret: 's3cret' });
+    assert.equal(res.success, false);
+    assert.match(res.message, /non-AMI response/);
+    assert.ok(Date.now() - startedAt < 8000, 'must not wait for the 10 second timeout');
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('pbxSyncService: AMI sync names the target and a hint when the connection is refused', async () => {
+  const { syncExtensionsFromAsterisk } = require('../dist/services/pbxSyncService');
+  // Reserve a free port and release it again so nothing is listening there.
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+
+  const res = await syncExtensionsFromAsterisk({ host: '127.0.0.1', port, username: 'admin', secret: 's3cret' });
+  assert.equal(res.success, false);
+  assert.ok(res.message.includes(`127.0.0.1:${port}`), 'the message must name host:port');
+  assert.match(res.message, /AMI port/);
+});
+
+test('config: deployment values come from the environment only (no built-in host, account or license key)', () => {
+  const cfg = require('../dist/config');
+  assert.equal(cfg.SERVER_DOMAIN, (process.env.SERVER_DOMAIN || '').trim());
+  assert.equal(cfg.DEFAULT_PBX_SERVER, (process.env.PBX_SERVER || '').trim());
+  assert.equal(cfg.LICENSE_KEY, (process.env.LICENSE_KEY || '').trim());
+
+  const { defaultServerConfig } = require('../dist/types/models');
+  assert.equal(defaultServerConfig.pbx_server, '');
+  assert.equal(defaultServerConfig.data_handler_url, '');
+  assert.equal(defaultServerConfig.api_host, '');
+  assert.equal(defaultServerConfig.api_user, '');
 });

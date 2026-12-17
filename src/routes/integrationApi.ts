@@ -1,4 +1,4 @@
-import { ServerConfigRow, ExtensionRow, PbxInstanceRow } from '../types/models';
+import { ServerConfigRow, ExtensionRow, PbxInstanceRow, defaultServerConfig } from '../types/models';
 import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
@@ -17,7 +17,7 @@ import {
   revokeUnclaimedPins
 } from '../services/pinService';
 import { decryptPinCode, pinLogReference } from '../services/pinCrypto';
-import { resolvePublicBaseUrl, resolvePublicHostname } from '../services/publicUrl';
+import { resolvePublicBaseUrl, resolveNoReplyHostname } from '../services/publicUrl';
 
 function escapeHtml(value: string): string {
   return String(value || '').replace(/[&<>"']/g, (ch) => {
@@ -33,20 +33,6 @@ function escapeHtml(value: string): string {
 }
 
 const router = Router();
-
-const defaultServerConfig: ServerConfigRow = {
-  id: 1,
-  pbx_server: '127.0.0.1',
-  pbx_port: 5060,
-  pbx_transport: 'UDP',
-  data_handler_url: 'https://handler.chriskendall.media',
-  license_key: null,
-  api_key: null,
-  brand_name: 'MerlinSIP',
-  primary_color: '#2563EB',
-  accent_color: '#38BDF8',
-  logo_url: ''
-};
 
 // ==============================================================================
 // Secure API Key Validation Middleware
@@ -124,16 +110,19 @@ async function dispatchPinResetEmail(
       secure: serverCfg.smtp_secure === 1,
       user: serverCfg.smtp_user || '',
       pass: decryptSecret(serverCfg.smtp_pass || ''),
-      from: serverCfg.smtp_from || `${serverCfg.brand_name || 'MerlinSIP'} Telephony <no-reply@${resolvePublicHostname(serverCfg.data_handler_url)}>`
+      from: serverCfg.smtp_from || `${serverCfg.brand_name || 'MerlinSIP'} Telephony <no-reply@${resolveNoReplyHostname(serverCfg.data_handler_url)}>`
     };
 
     const brandName = serverCfg.brand_name || 'MerlinSIP';
     const primaryColor = /^#[0-9a-fA-F]{3,8}$/.test(serverCfg.primary_color || '') ? serverCfg.primary_color! : '#2563EB';
-    const supportEmail = serverCfg.support_email || 'support@merlinsip.com';
+    const supportEmail = String(serverCfg.support_email || '').trim();
     const safeBrand = escapeHtml(brandName);
     const safeDisplay = escapeHtml(displayName);
     const safeExt = escapeHtml(extension);
     const safeSupport = escapeHtml(supportEmail);
+    const supportLine = supportEmail
+      ? ` · Need help? Contact <a href="mailto:${safeSupport}" style="color: ${primaryColor};">${safeSupport}</a>`
+      : '';
 
     const expiryFormatted = new Date(expiresAt).toUTCString();
 
@@ -169,7 +158,7 @@ async function dispatchPinResetEmail(
       </div>
     </div>
     <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 14px; text-align: center; font-size: 11.5px; color: #94a3b8;">
-      © ${new Date().getFullYear()} ${safeBrand} · Need help? Contact <a href="mailto:${safeSupport}" style="color: ${primaryColor};">${safeSupport}</a>
+      © ${new Date().getFullYear()} ${safeBrand}${supportLine}
     </div>
   </div>
 </body>

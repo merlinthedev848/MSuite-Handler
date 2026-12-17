@@ -37,6 +37,49 @@ export interface SyncedExtension {
   hasVoicemail?: number;
 }
 
+// Standard Asterisk Manager Interface port and the timeout budget for one AMI sync.
+export const DEFAULT_AMI_PORT = 5038;
+export const DEFAULT_REST_API_PORT = 8260;
+const AMI_TIMEOUT_MS = 10000;
+// Ports served by the Yeastar REST API / web stack. They never speak AMI, so an
+// AMI engine pointed at one of them connects and then times out waiting for a banner.
+const REST_API_PORTS = new Set([443, 8088, 8260]);
+
+/** Every engine except the Yeastar REST API is spoken over the Asterisk Manager Interface. */
+export function isAmiPbxType(type?: string | null): boolean {
+  return String(type || '').trim() !== 'yeastar_api';
+}
+
+/**
+ * Picks the port used to reach a PBX for the selected engine.
+ * An explicit port wins, then the port saved for the same engine, then the
+ * engine default. A port that belongs to the other engine (for example a REST
+ * port saved for an AMI engine) is never used.
+ */
+export function resolvePbxSyncPort(
+  type?: string | null,
+  explicitPort?: number | string | null,
+  saved?: { type?: string | null; port?: number | string | null }
+): number {
+  const ami = isAmiPbxType(type);
+  const belongsToOtherEngine = (port: number): boolean =>
+    ami ? REST_API_PORTS.has(port) : port === DEFAULT_AMI_PORT;
+
+  const toPort = (value: unknown): number => {
+    const parsed = parseInt(String(value ?? '').trim(), 10);
+    return Number.isFinite(parsed) && parsed > 0 && parsed <= 65535 ? parsed : 0;
+  };
+
+  const candidates = [toPort(explicitPort)];
+  if (saved && String(saved.type || '').trim() === String(type || '').trim()) {
+    candidates.push(toPort(saved.port));
+  }
+  for (const port of candidates) {
+    if (port && !belongsToOtherEngine(port)) return port;
+  }
+  return ami ? DEFAULT_AMI_PORT : DEFAULT_REST_API_PORT;
+}
+
 /**
  * Universal PBX Extension Synchronization Dispatcher
  */
@@ -254,10 +297,10 @@ export async function syncExtensionsFromYeastarApi(
     return { success: true, count: 0, message: 'Connected to Yeastar PBX via REST API, but no extensions were returned.' };
   }
 
-  // Helper to sanitize SIP secret: rejects empty, placeholder, and 64-char SHA-256 web hashes
+  // Helper to sanitize SIP secret: rejects empty and 64-char SHA-256 web hashes
   const cleanAndDecode = (val: string): string => {
     const trimmed = (val || '').trim();
-    if (!trimmed || trimmed === 'ExtPassword123!') return '';
+    if (!trimmed) return '';
     // Reject 64-char hexadecimal SHA-256 hashes (Yeastar web portal user_password)
     if (trimmed.length === 64 && /^[a-f0-9]{64}$/i.test(trimmed)) return '';
     // Only Base64-decode if explicitly padded with '=' and decodes cleanly to printable ASCII
@@ -309,7 +352,7 @@ export async function syncExtensionsFromYeastarApi(
   const existingRows = systemDb.prepare('SELECT extension, sip_password FROM extensions').all() as { extension: string; sip_password: string }[];
   for (const r of existingRows) {
     const plain = decryptSecret(r.sip_password || '').trim();
-    if (plain && plain !== 'ExtPassword123!' && !isWebSha256Hash(plain)) {
+    if (plain && !isWebSha256Hash(plain)) {
       existingSecretsMap.set(r.extension, plain);
     }
   }
@@ -417,7 +460,7 @@ export async function syncExtensionsFromYeastarApi(
     for (const ext of exts) {
       const existingPlain = existingSecretsMap.get(ext.extension) || '';
       const incomingPlain = String(ext.password || '').trim();
-      const hasValidIncoming = Boolean(incomingPlain && incomingPlain !== 'ExtPassword123!' && !isWebSha256Hash(incomingPlain));
+      const hasValidIncoming = Boolean(incomingPlain && !isWebSha256Hash(incomingPlain));
 
       const finalStoredSecret = hasValidIncoming
         ? encryptSecret(incomingPlain)
@@ -587,6 +630,33 @@ export async function pushExtensionSecretToYeastar(
 export async function syncExtensionsFromAsterisk(
   ami: PbxSyncConfig
 ): Promise<{ success: boolean; count: number; message: string }> {
+  const host = String(ami.host || '').trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
+  const port = Number(ami.port) > 0 ? Number(ami.port) : DEFAULT_AMI_PORT;
+  const username = String(ami.username || '').replace(/[\r\n]/g, '');
+  const secret = String(ami.secret || '').replace(/[\r\n]/g, '');
+
+  if (!host || !username || !secret) {
+    return {
+      success: false,
+      count: 0,
+      message: 'AMI host, username and secret are not all configured. Set them in Global Settings (PBX Integration & API / AMI Credentials) and sync again.'
+    };
+  }
+
+  const target = `${host}:${port}`;
+  let connected = false;
+  let bannerReceived = false;
+  // The timeout means something different depending on how far the handshake got.
+  const timeoutMessage = (): string => {
+    if (!connected) {
+      return `AMI connection to ${target} timed out after 10 seconds. The TCP connection could not be established: check the PBX host and the AMI port (Asterisk manager.conf, usually ${DEFAULT_AMI_PORT}), any firewall or NAT rules between this server and the PBX, and that the PBX is online.`;
+    }
+    if (!bannerReceived) {
+      return `Connected to ${target}, but it did not identify itself as an Asterisk Manager Interface within 10 seconds. ${port === DEFAULT_AMI_PORT ? '' : `Port ${port} is not the standard AMI port. `}Verify the AMI port (usually ${DEFAULT_AMI_PORT}) in Global Settings, or switch the integration engine to Yeastar REST API if this is the PBX web/API port.`;
+    }
+    return `Connected to the AMI at ${target}, but the login for user "${username}" was not answered within 10 seconds. Check the AMI user in Asterisk manager.conf (secret and permit=) and try again.`;
+  };
+
   return new Promise((resolve) => {
     const socket = new net.Socket();
     let buffer = '';
@@ -594,6 +664,13 @@ export async function syncExtensionsFromAsterisk(
     let timeoutTimer: NodeJS.Timeout;
     let collectTimer: NodeJS.Timeout | null = null;
     let completed = false;
+
+    const fail = (message: string) => {
+      if (completed) return;
+      completed = true;
+      cleanup();
+      resolve({ success: false, count: 0, message });
+    };
 
     const cleanup = () => {
       clearTimeout(timeoutTimer);
@@ -629,10 +706,10 @@ export async function syncExtensionsFromAsterisk(
         for (const ext of exts) {
           const existingRow = getExistingStmt.get(ext.extension) as { sip_password?: string } | undefined;
           const existingPlain = decryptSecret(existingRow?.sip_password || '');
-          const hasValidExisting = Boolean(existingPlain && existingPlain !== 'ExtPassword123!' && !isWebSha256Hash(existingPlain));
+          const hasValidExisting = Boolean(existingPlain && !isWebSha256Hash(existingPlain));
 
           const incomingPlain = String(ext.password || '').trim();
-          const hasValidIncoming = Boolean(incomingPlain && incomingPlain !== 'ExtPassword123!' && !isWebSha256Hash(incomingPlain));
+          const hasValidIncoming = Boolean(incomingPlain && !isWebSha256Hash(incomingPlain));
 
           const finalStoredSecret = hasValidIncoming
             ? encryptSecret(incomingPlain)
@@ -654,24 +731,31 @@ export async function syncExtensionsFromAsterisk(
 
     timeoutTimer = setTimeout(() => {
       if (!completed) {
+        completed = true;
         cleanup();
-        resolve({ success: false, count: 0, message: 'AMI connection to PBX timed out after 10 seconds.' });
+        resolve({ success: false, count: 0, message: timeoutMessage() });
       }
-    }, 10000);
+    }, AMI_TIMEOUT_MS);
 
-    socket.connect(ami.port || 5038, ami.host, () => {
-      console.log(`[PBX Sync] Connected to Asterisk AMI at ${ami.host}:${ami.port}`);
+    socket.connect(port, host, () => {
+      connected = true;
+      console.log(`[PBX Sync] Connected to Asterisk AMI at ${target}`);
     });
 
     socket.on('data', (data) => {
       buffer += data.toString('utf-8');
 
+      // 0. Fail fast when the port speaks something else (typically the PBX web/API port)
+      if (!loggedIn && !bannerReceived && !/Asterisk Call Manager/i.test(buffer) && /^(HTTP\/|<!DOCTYPE|<html)/i.test(buffer.trimStart())) {
+        fail(`Port ${port} on ${host} answered with a non-AMI response (it looks like the PBX web/API port). The Asterisk Manager Interface listens on TCP ${DEFAULT_AMI_PORT}: correct the AMI port in Global Settings, or switch the integration engine to Yeastar REST API.`);
+        return;
+      }
+
       // 1. Initial Greeting: Send Login WITH Events: on
       if (buffer.includes('Asterisk Call Manager') && !loggedIn) {
         loggedIn = true;
-        const safeUser = String(ami.username || '').replace(/[\r\n]/g, '');
-        const safeSecret = String(ami.secret || '').replace(/[\r\n]/g, '');
-        socket.write(`Action: Login\r\nUsername: ${safeUser}\r\nSecret: ${safeSecret}\r\nEvents: on\r\n\r\n`);
+        bannerReceived = true;
+        socket.write(`Action: Login\r\nUsername: ${username}\r\nSecret: ${secret}\r\nEvents: on\r\n\r\n`);
         buffer = '';
         return;
       }
@@ -699,12 +783,10 @@ export async function syncExtensionsFromAsterisk(
       // If login error received
       if (buffer.includes('Response: Error')) {
         const errorLine = buffer.split(/\r?\n/).find(l => l.startsWith('Message:')) || 'AMI authentication failed';
-        cleanup();
         const rawMsg = errorLine.replace('Message:', '').trim();
-        const hint = rawMsg.toLowerCase().includes('authentication failed')
-          ? `AMI Authentication failed for user "${ami.username}". Verify this user exists in Asterisk /etc/asterisk/manager.conf (or FreePBX 'Asterisk Manager Users') with the correct secret and permit IP.`
-          : rawMsg;
-        resolve({ success: false, count: 0, message: hint });
+        fail(rawMsg.toLowerCase().includes('authentication failed')
+          ? `AMI Authentication failed for user "${username}" at ${target}. Verify this user exists in Asterisk /etc/asterisk/manager.conf (or FreePBX 'Asterisk Manager Users') with the correct secret and permit IP.`
+          : `AMI request to ${target} was rejected: ${rawMsg}`);
         return;
       }
 
@@ -721,10 +803,11 @@ export async function syncExtensionsFromAsterisk(
     });
 
     socket.on('error', (err) => {
-      if (!completed) {
-        cleanup();
-        resolve({ success: false, count: 0, message: `AMI Connection error: ${err.message}` });
-      }
+      fail(`AMI connection to ${target} failed: ${err.message}. Check the PBX host, the AMI port (usually ${DEFAULT_AMI_PORT}) and any firewall rules between this server and the PBX.`);
+    });
+
+    socket.on('close', () => {
+      fail(`The PBX closed the AMI connection to ${target} before the sync completed. ${bannerReceived ? 'Check that nothing between this server and the PBX interrupts long-lived TCP sessions, then try again.' : `The port did not present an Asterisk Manager Interface banner; verify the AMI port (usually ${DEFAULT_AMI_PORT}).`}`);
     });
   });
 }
@@ -758,7 +841,7 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
       if (email && !existing.email) {
         existing.email = email;
       }
-      if (password && !existing.password && password !== 'ExtPassword123!' && password.length !== 64) {
+      if (password && !existing.password && password.length !== 64) {
         existing.password = password;
       }
     }
@@ -910,8 +993,8 @@ export async function runAutoPbxSync(): Promise<void> {
           pbxId: inst.id,
           type: syncType,
           host: targetHost,
-          port: inst.api_port || (syncType === 'yeastar_api' ? 8260 : 5038),
-          username: inst.api_user || 'perfexapi',
+          port: resolvePbxSyncPort(syncType, inst.api_port),
+          username: inst.api_user || '',
           secret: decryptSecret(inst.api_secret || ''),
           protocol: (inst.api_protocol || 'https') as any,
           apiPath: inst.api_path || 'api/v2.0.0',
@@ -963,8 +1046,8 @@ export async function runAutoPbxSync(): Promise<void> {
       pbxId: 'default',
       type: syncType,
       host: targetHost,
-      port: config.api_port || (syncType === 'yeastar_api' ? 8260 : 5038),
-      username: config.api_user || 'perfexapi',
+      port: resolvePbxSyncPort(syncType, config.api_port),
+      username: config.api_user || '',
       secret: decryptSecret(config.api_secret || ''),
       protocol: (config.api_protocol || 'https') as any,
       apiPath: config.api_path || 'api/v2.0.0',
@@ -1011,8 +1094,8 @@ export async function syncPbxInstance(pbxId: string): Promise<{ success: boolean
     pbxId: inst.id,
     type: syncType,
     host: targetHost,
-    port: inst.api_port || (syncType === 'yeastar_api' ? 8260 : 5038),
-    username: inst.api_user || 'perfexapi',
+    port: resolvePbxSyncPort(syncType, inst.api_port),
+    username: inst.api_user || '',
     secret: decryptSecret(inst.api_secret || ''),
     protocol: (inst.api_protocol || 'https') as any,
     apiPath: inst.api_path || 'api/v2.0.0',
@@ -1084,7 +1167,7 @@ export async function bulkProvisionMissingYeastarSecrets(
 
   for (const row of allExts) {
     const plain = decryptSecret(row.sip_password || '').trim();
-    if (!plain || plain === 'ExtPassword123!' || isWebSha256Hash(plain)) {
+    if (!plain || isWebSha256Hash(plain)) {
       missingExts.push(row.extension);
     } else {
       skipped++;

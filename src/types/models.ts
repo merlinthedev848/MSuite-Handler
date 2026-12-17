@@ -273,19 +273,24 @@ export interface TotalBytesRow {
   totalBytes: number;
 }
 
+/**
+ * Single neutral fallback for the rare case where the server_config row cannot
+ * be read. It mirrors the schema defaults: hosts, URLs and accounts are never
+ * built in and must come from the database (seeded from .env / admin input).
+ */
 export const defaultServerConfig: ServerConfigRow = {
   id: 1,
-  pbx_server: '127.0.0.1',
+  pbx_server: '',
   pbx_port: 5060,
   pbx_transport: 'UDP',
-  data_handler_url: 'http://127.0.0.1:4000',
+  data_handler_url: '',
   license_key: null,
   api_key: null,
   brand_name: 'MerlinSIP',
   primary_color: '#0284c7',
   accent_color: '#0369a1',
   logo_url: '/assets/logo.png',
-  auto_adopt_enabled: 1,
+  auto_adopt_enabled: 0,
   auto_sync_enabled: 1,
   auto_sync_interval_mins: 5,
   pbx_type: 'yeastar_api',
@@ -293,7 +298,7 @@ export const defaultServerConfig: ServerConfigRow = {
   api_port: 8260,
   api_protocol: 'https',
   api_path: 'api/v2.0.0',
-  api_user: 'perfexapi',
+  api_user: '',
   api_secret: '',
   verify_ssl: 0
 };

@@ -50,16 +50,16 @@ When a client claims an 8-digit provisioning code (`POST /sip/provision/:code` o
 - **Decrypted JSON Schema**:
   ```json
   {
-    "server": "pbx.chriskendall.media",
+    "server": "pbx.example.com",
     "port": 5060,
-    "domain": "pbx.chriskendall.media",
+    "domain": "pbx.example.com",
     "transport": "UDP",
     "extension": "503",
     "username": "503",
     "auth_name": "503",
     "password": "<plaintext SIP registration secret>",
     "display_name": "Extension 503",
-    "data_handler_url": "https://handler.chriskendall.media"
+    "data_handler_url": "https://handler.example.com"
   }
   ```
 

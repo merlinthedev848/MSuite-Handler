@@ -7,6 +7,7 @@ import { decryptSecret, encryptTransportEnvelope, isWebSha256Hash } from '../ser
 import { getActiveSoftphones, getSocketStats, broadcastToSoftphones } from '../services/socketService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { dispatchWebhookEvent } from '../services/webhookService';
+import { resolvePublicBaseUrl } from '../services/publicUrl';
 import { runAutoPbxSync } from '../services/pbxSyncService';
 import { runDatabaseBackup } from '../services/backupService';
 import { ServerConfigRow } from '../types/models';
@@ -95,13 +96,13 @@ router.post('/api/internal/credentials/resolve', internalServiceAuth, (req: Requ
   const missing: string[] = [];
 
   for (const extNum of rawList) {
-    const row = stmt.get(cfg?.pbx_server || 'pbx.chriskendall.media', cfg?.pbx_port || 5060, cfg?.pbx_transport || 'UDP', extNum) as Record<string, any> | undefined;
+    const row = stmt.get(cfg?.pbx_server || '', cfg?.pbx_port || 5060, cfg?.pbx_transport || 'UDP', extNum) as Record<string, any> | undefined;
     if (!row) {
       missing.push(extNum);
       continue;
     }
     const plainPass = decryptSecret(String(row.sip_password || '')).trim();
-    if (!plainPass || plainPass === 'ExtPassword123!' || isWebSha256Hash(plainPass)) {
+    if (!plainPass || isWebSha256Hash(plainPass)) {
       missing.push(extNum);
       continue;
     }
@@ -117,7 +118,7 @@ router.post('/api/internal/credentials/resolve', internalServiceAuth, (req: Requ
       port: row.pbx_port === 5080 ? 5060 : row.pbx_port,
       domain: row.pbx_host,
       transport: row.pbx_transport,
-      data_handler_url: cfg?.data_handler_url || `https://${SERVER_DOMAIN}`
+      data_handler_url: resolvePublicBaseUrl(cfg?.data_handler_url)
     });
   }
 

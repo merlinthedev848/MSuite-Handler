@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
-import { APP_VERSION, SERVER_DOMAIN, APP_SECRET_KEY } from '../config';
+import { APP_VERSION, APP_SECRET_KEY } from '../config';
 import { requireApiScope, ApiKeyRequest } from '../services/apiKeyService';
 import { encryptSecret, decryptSecret, encryptTransportEnvelope, isWebSha256Hash } from '../services/credentialCrypto';
 import { syncPbxInstance } from '../services/pbxSyncService';
@@ -11,7 +11,7 @@ import { listAllPresences } from '../services/presenceService';
 import { assignUserLicense, authorizeExtensionLicense } from '../services/licenseService';
 import { replacePinForExtension } from '../services/pinService';
 import { pinLogReference } from '../services/pinCrypto';
-import { resolvePublicBaseUrl } from '../services/publicUrl';
+import { resolvePublicBaseUrl, resolvePublicHostname } from '../services/publicUrl';
 import { ExtensionRow, PbxInstanceRow, ServerConfigRow } from '../types/models';
 
 const router = Router();
@@ -27,7 +27,7 @@ router.get('/api/v2/status', (req: Request, res: Response) => {
     ok: true,
     service: 'msuite-handler',
     version: APP_VERSION,
-    domain: SERVER_DOMAIN,
+    domain: resolvePublicHostname(),
     encryption: 'CKM-ENC-V1 (AES-256-GCM)',
     capabilities: {
       external_rest_v2: true,
@@ -42,8 +42,8 @@ router.get('/api/v2/status', (req: Request, res: Response) => {
       activePbxCores: pbxCount,
       connectedSoftphones: getSocketStats().activeSoftphones
     },
-    docs: `https://${SERVER_DOMAIN}/api/v2/docs`,
-    openapi: `https://${SERVER_DOMAIN}/api/v2/openapi.json`,
+    docs: `${resolvePublicBaseUrl() || ''}/api/v2/docs`,
+    openapi: `${resolvePublicBaseUrl() || ''}/api/v2/openapi.json`,
     timestamp: new Date().toISOString()
   });
 });
@@ -101,7 +101,7 @@ router.get('/api/v2/openapi.json', (req: Request, res: Response) => {
 });
 
 router.get('/api/v2/docs', (_req: Request, res: Response) => {
-  const baseUrl = `https://${SERVER_DOMAIN}`;
+  const baseUrl = resolvePublicBaseUrl();
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   return res.send(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>MSuite Handler API v2 Reference</title>
@@ -175,7 +175,7 @@ router.get('/api/v2/extensions', requireApiScope('read:extensions'), (req: Reque
            e.caller_id, e.mobile, e.pbx_status, e.is_active, e.last_registered_at, e.created_at,
            CASE WHEN e.sip_password IS NOT NULL AND e.sip_password != '' THEN 1 ELSE 0 END as has_secret,
            COALESCE(p.name, 'Primary PBX Core') as pbx_name,
-           COALESCE(p.host, 'pbx.chriskendall.media') as pbx_host,
+           COALESCE(p.host, (SELECT pbx_server FROM server_config WHERE id = 1), '') as pbx_host,
            COALESCE(p.sip_port, 5060) as pbx_port,
            COALESCE(p.sip_transport, 'UDP') as pbx_transport
     FROM extensions e
@@ -206,7 +206,7 @@ router.get('/api/v2/extensions/:ext', requireApiScope('read:extensions'), (req: 
   if (!EXTENSION_RE.test(cleanExt)) return res.status(400).json({ ok: false, error: 'Invalid extension number.' });
 
   const row = systemDb.prepare(`
-    SELECT e.*, COALESCE(p.host, 'pbx.chriskendall.media') as pbx_host,
+    SELECT e.*, COALESCE(p.host, (SELECT pbx_server FROM server_config WHERE id = 1), '') as pbx_host,
            COALESCE(p.sip_port, 5060) as pbx_port, COALESCE(p.sip_transport, 'UDP') as pbx_transport
     FROM extensions e
     LEFT JOIN pbx_instances p ON e.pbx_id = p.id
@@ -328,7 +328,7 @@ router.post('/api/v2/extensions/:ext/pin', requireApiScope('provision:pins'), (r
   }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
-  if (!plainPass || plainPass === 'ExtPassword123!' || isWebSha256Hash(plainPass)) {
+  if (!plainPass || isWebSha256Hash(plainPass)) {
     return res.status(422).json({ ok: false, error: `Extension ${cleanExt} has no valid SIP secret stored.` });
   }
 
@@ -443,7 +443,7 @@ router.delete('/api/v2/webhooks/:id', requireApiScope('webhooks:manage'), (req: 
 
 router.post('/api/v2/webhooks/:id/test', requireApiScope('webhooks:manage'), async (req: Request, res: Response) => {
   const id = parseInt(String(req.params.id || ''), 10);
-  const result = await dispatchWebhookEvent('webhook.test', { message: 'MSuite Handler signed webhook test', domain: SERVER_DOMAIN }, id);
+  const result = await dispatchWebhookEvent('webhook.test', { message: 'MSuite Handler signed webhook test', domain: resolvePublicHostname() }, id);
   return res.json({ ok: result.delivered > 0, ...result });
 });
 

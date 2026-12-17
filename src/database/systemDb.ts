@@ -2,7 +2,7 @@ import { ServerConfigRow } from '../types/models';
 import { openSqliteDatabase } from './sqliteAdapter';
 import fs from 'fs';
 import crypto from 'crypto';
-import { SYSTEM_DB_PATH, DEFAULT_PBX_SERVER, DEFAULT_PBX_PORT, DEFAULT_PBX_TRANSPORT, SERVER_DOMAIN, LICENSE_KEY, ADMIN_USER, ADMIN_PASS } from '../config';
+import { SYSTEM_DB_PATH, DEFAULT_PBX_SERVER, DEFAULT_PBX_PORT, DEFAULT_PBX_TRANSPORT, SERVER_DOMAIN, PUBLIC_BASE_URL, LICENSE_KEY, ADMIN_USER, ADMIN_PASS } from '../config';
 import { encryptSecret, decryptSecret, isEncryptedSecret, isWebSha256Hash } from '../services/credentialCrypto';
 import { encryptPinCode, hashPinCode, isPinCode, normalizePinCode } from '../services/pinCrypto';
 
@@ -290,7 +290,7 @@ export function logActivity(eventType: string, details: string, ipAddress: strin
   } catch {}
 }
 
-// Seed default server config if missing
+// Seed default server config if missing (values come from the environment; no built-in host)
 const checkConfig = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
 if (!checkConfig) {
   systemDb.prepare(`
@@ -300,11 +300,9 @@ if (!checkConfig) {
     DEFAULT_PBX_SERVER,
     DEFAULT_PBX_PORT,
     DEFAULT_PBX_TRANSPORT,
-    `https://${SERVER_DOMAIN}`,
-    LICENSE_KEY
+    PUBLIC_BASE_URL || (SERVER_DOMAIN ? `https://${SERVER_DOMAIN}` : ''),
+    LICENSE_KEY || null
   );
-} else if (checkConfig.data_handler_url && checkConfig.data_handler_url.includes('handler.chriskendall.media') && SERVER_DOMAIN !== 'handler.chriskendall.media') {
-  systemDb.prepare('UPDATE server_config SET data_handler_url = ? WHERE id = 1').run(`https://${SERVER_DOMAIN}`);
 }
 
 // Defensive, Idempotent Schema Migrations using PRAGMA table_info
@@ -438,7 +436,7 @@ try {
   const pbxCount = (systemDb.prepare('SELECT COUNT(*) as count FROM pbx_instances').get() as { count: number }).count;
   if (pbxCount === 0) {
     const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
-    const defHost = cfg?.pbx_server || DEFAULT_PBX_SERVER || 'pbx.chriskendall.media';
+    const defHost = cfg?.pbx_server || DEFAULT_PBX_SERVER;
     const defPort = cfg?.pbx_port || DEFAULT_PBX_PORT || 5060;
     const defTransport = cfg?.pbx_transport || DEFAULT_PBX_TRANSPORT || 'UDP';
     const defType = cfg?.pbx_type || 'yeastar_api';
@@ -486,7 +484,8 @@ if (!cfgRow?.api_key) {
 const adminUserCount = (systemDb.prepare('SELECT COUNT(*) as count FROM admin_users').get() as { count: number }).count;
 if (adminUserCount === 0) {
   const initialUser = (ADMIN_USER || 'admin').trim();
-  const initialPass = ADMIN_PASS || 'ChangeMeImmediately123!';
+  // resolveAdminPass() always yields a value; keep a random fallback so no fixed password can ever be seeded.
+  const initialPass = ADMIN_PASS || crypto.randomBytes(18).toString('base64url');
   const { hash, salt } = hashPassword(initialPass);
   const allPermissions = JSON.stringify(['*']);
 
@@ -507,7 +506,7 @@ try {
       const raw = String(row.sip_password || '').trim();
       if (!raw) continue;
       const plain = decryptSecret(raw);
-      if (isWebSha256Hash(plain) || plain === 'ExtPassword123!') {
+      if (isWebSha256Hash(plain)) {
         updExtStmt.run('', row.extension);
         wipedHashCount++;
         logActivity('SECURITY_CLEANUP', `Extension ${row.extension} had an invalid/hashed sip_password. Wiped to require valid SIP secret.`);

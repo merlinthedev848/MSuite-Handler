@@ -21,21 +21,30 @@ export const licenseState: LicenseState = {
 };
 
 /**
- * Validates the CKM Handler Docker container license against handler.chriskendall.media
+ * Validates the deployment's license key. Managed and local keys are accepted
+ * without a remote check; contractor keys are verified against the central
+ * handler configured by CENTRAL_HANDLER_HOST.
  */
 export async function validateContainerLicense(): Promise<void> {
   const key = (LICENSE_KEY || '').trim();
 
-  // 1. Managed & Local developer bypass
+  // 1. Managed & Local developer bypass (an unkeyed self-hosted deployment is also active)
   if (!key || key.startsWith('MANAGED-') || key.startsWith('DEV-') || key.startsWith('LOCAL-')) {
     licenseState.isActive = true;
     licenseState.status = 'Managed Service License (Active)';
-    licenseState.licensee = 'Chris Kendall Media Services';
+    licenseState.licensee = 'Managed Deployment';
     licenseState.lastCheckedAt = new Date();
     return;
   }
 
   // 2. Validate buyout / contractor license remotely
+  const centralHost = (process.env.CENTRAL_HANDLER_HOST || '').trim();
+  if (!centralHost) {
+    console.warn('[License Guard] CENTRAL_HANDLER_HOST is not configured; the contractor license cannot be verified remotely.');
+    handleOfflineGrace();
+    return;
+  }
+
   const payload = JSON.stringify({
     license_key: key,
     domain: SERVER_DOMAIN,
@@ -48,7 +57,7 @@ export async function validateContainerLicense(): Promise<void> {
     const client = https;
 
     const options = {
-      hostname: process.env.CENTRAL_HANDLER_HOST || 'handler.chriskendall.media',
+      hostname: centralHost,
       port: 443,
       path: '/api/v1/license/validate',
       method: 'POST',
@@ -145,7 +154,7 @@ export function licenseGateMiddleware(req: Request, res: Response, next: NextFun
     return res.status(403).json({
       ok: false,
       error: 'LICENSE_SUSPENDED',
-      message: licenseState.revocationReason || 'This CKM Handler server is currently disabled. Please contact Chris Kendall Media.'
+      message: licenseState.revocationReason || 'This CKM Handler server is currently disabled. Please contact your license administrator.'
     });
   }
 

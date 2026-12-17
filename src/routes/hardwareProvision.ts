@@ -56,7 +56,7 @@ export function substituteTemplateVariables(raw: string, config: Partial<ServerC
 import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
 import { decryptSecret } from '../services/credentialCrypto';
-import { SERVER_DOMAIN } from '../config';
+import { resolvePublicBaseUrl } from '../services/publicUrl';
 import { directoryTokenForExtension } from './directory';
 import { ServerConfigRow, HandsetWithExtensionRow, RouterRow, ExtensionRow } from '../types/models';
 import { broadcastDeviceLog } from '../services/telemetryStream';
@@ -249,14 +249,14 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
   if (filename.startsWith('y0000000000') && filename.endsWith('.cfg')) {
     broadcastDeviceLog('DESKPHONE', 'INFO', `Yealink common bootstrap configuration fetched (${filename})`, { ipAddress: req.ip, userAgent: req.headers['user-agent'] as string });
     const commonCfg = getServerConfigStmt.get() as ServerConfigRow | undefined;
-    const commonUrl = commonCfg?.data_handler_url || `https://${SERVER_DOMAIN}`;
+    const commonUrl = commonCfg?.data_handler_url || resolvePublicBaseUrl();
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     return res.send(generateYealinkCommonConfig(commonUrl));
   }
   if (filename === '000000000000.cfg' || filename === '000000000000-phone.cfg') {
     broadcastDeviceLog('DESKPHONE', 'INFO', `Poly common bootstrap template fetched (${filename})`, { ipAddress: req.ip, userAgent: req.headers['user-agent'] as string });
     const commonCfg = getServerConfigStmt.get() as ServerConfigRow | undefined;
-    const commonUrl = commonCfg?.data_handler_url || `https://${SERVER_DOMAIN}`;
+    const commonUrl = commonCfg?.data_handler_url || resolvePublicBaseUrl();
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     return res.send(generatePolyCommonConfig(commonUrl));
   }
@@ -373,7 +373,7 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
     } catch {}
   }
   const site = siteDefaultsForPbx(extPbxId);
-  const dataHandlerUrl = config?.data_handler_url || 'https://handler.chriskendall.media';
+  const dataHandlerUrl = config?.data_handler_url || resolvePublicBaseUrl();
 
   const accountCfg: HandsetAccountConfig = {
     extension: handset.extension,
@@ -488,7 +488,7 @@ router.get('/provision/router/:identifier', (req: Request, res: Response) => {
     voiceVlanId: routerRec.voice_vlan_id || 20,
     voiceSubnet: routerRec.voice_subnet || '10.20.0.1/24',
     pbxServer: config?.pbx_server || '127.0.0.1',
-    dataHandlerUrl: config?.data_handler_url || 'https://handler.chriskendall.media',
+    dataHandlerUrl: config?.data_handler_url || resolvePublicBaseUrl(),
     disableSipAlg: routerRec.disable_sip_alg === 1,
     enableQos: routerRec.enable_qos === 1
   };

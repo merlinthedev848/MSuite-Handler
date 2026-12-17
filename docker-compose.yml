@@ -11,17 +11,23 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
-      - SERVER_DOMAIN=handler.chriskendall.media
-      - PUBLIC_BASE_URL=https://handler.chriskendall.media
+      # Deployment-specific values are passed through from the shell or a
+      # .env file next to this compose file. Nothing is pre-filled:
+      #   SERVER_DOMAIN=handler.example.com
+      #   PUBLIC_BASE_URL=https://handler.example.com
+      #   PBX_SERVER=pbx.example.com
+      #   LICENSE_KEY=
+      - SERVER_DOMAIN=${SERVER_DOMAIN:-}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
       - TRUST_PROXY=1
-      - ADMIN_USER=admin
+      - ADMIN_USER=${ADMIN_USER:-admin}
       # Leave blank so the app generates and persists a unique password in /data/.admin_initial_pass
-      - ADMIN_PASS=
+      - ADMIN_PASS=${ADMIN_PASS:-}
       - DATA_DIR=/data
-      - PBX_SERVER=pbx.chriskendall.media
-      - PBX_PORT=5060
-      - PBX_TRANSPORT=UDP
-      - LICENSE_KEY=MANAGED-STANDARD
+      - PBX_SERVER=${PBX_SERVER:-}
+      - PBX_PORT=${PBX_PORT:-5060}
+      - PBX_TRANSPORT=${PBX_TRANSPORT:-UDP}
+      - LICENSE_KEY=${LICENSE_KEY:-}
       - SMTP_ALLOW_SELF_SIGNED=false
       - ALLOW_PLAINTEXT_PIN_RESPONSE=false
       - ALLOW_INSECURE_PIN_HTTP=false

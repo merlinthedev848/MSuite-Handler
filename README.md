@@ -319,7 +319,7 @@ ckm-update
 
 | Variable / Flag | Default | Description |
 | --- | --- | --- |
-| `MSUITE_NEXUS_URL` / `--nexus-url` | `https://nexus.chriskendall.media` | MSuite Nexus base URL. |
+| `MSUITE_NEXUS_URL` / `--nexus-url` | *(required)* | MSuite Nexus base URL. Set `MSUITE_NEXUS_URL` in `.env`, export it, or pass `--nexus-url`. |
 | `MSUITE_NEXUS_KEY` / `--nexus-key` | *(required)* | Bearer token for MSuite Nexus (read from `.env`, env var, or CLI flag). |
 | `MSUITE_NEXUS_REF` / `--ref` / `--branch` | `main` | Git branch, tag, or commit ref to download. |
 | `MSUITE_APP_DIR` / `--app-dir` | Repo root or `/var/www/ckm-handler` | Target application directory. |

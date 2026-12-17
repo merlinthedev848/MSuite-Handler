@@ -41,9 +41,10 @@ function deriveAtRestKey(secret: string): Buffer {
 // Derive dedicated 256-bit at-rest key using HKDF-SHA256
 const AT_REST_KEY: Buffer = deriveAtRestKey(MASTER_SECRET);
 
-// Existing installations may have data encrypted with the historic hard-coded
-// default (or with APP_SECRET_KEY when DATA_ENCRYPTION_KEY was added later).
-// Decryption tries these keys in order, while all new writes use AT_REST_KEY.
+// Existing installations may have data encrypted with a previous key (set
+// LEGACY_APP_SECRET_KEY when rotating) or with APP_SECRET_KEY when
+// DATA_ENCRYPTION_KEY was added later. Decryption tries these keys in order,
+// while all new writes use AT_REST_KEY.
 const FALLBACK_AT_REST_KEYS: Buffer[] = [];
 for (const secret of [LEGACY_APP_SECRET_KEY, APP_SECRET_KEY]) {
   if (!secret || secret === MASTER_SECRET) continue;
@@ -125,7 +126,7 @@ export function decryptSecret(stored: string | null | undefined): string {
     if (value !== null) return value;
   }
 
-  console.error('[CredentialCrypto] Failed to decrypt at-rest credential (check DATA_ENCRYPTION_KEY / APP_SECRET_KEY).');
+  console.error('[CredentialCrypto] Failed to decrypt at-rest credential (check DATA_ENCRYPTION_KEY / APP_SECRET_KEY, and set LEGACY_APP_SECRET_KEY if this data was encrypted with a previous key).');
   return '';
 }
 

@@ -9,7 +9,6 @@ set -euo pipefail
 
 NEXUS_REPO="merlinthedev848/MSuite-Handler"
 SERVICE_NAME="ckm-handler"
-DEFAULT_NEXUS_URL="https://nexus.chriskendall.media"
 PM2_HANDLER_NAMES=("ckm-handler" "MSuite-Handler" "msuite-handler" "merlinsip-backend")
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]}"
@@ -50,7 +49,7 @@ Update MSuite-Handler from MSuite Nexus with rollback protection.
 
 Options:
   --app-dir <path>      Target application directory (default: repo root or /var/www/ckm-handler)
-  --nexus-url <url>     MSuite Nexus base URL (default: https://nexus.chriskendall.media)
+  --nexus-url <url>     MSuite Nexus base URL (default: MSUITE_NEXUS_URL from .env; required)
   --nexus-key <key>     MSuite Nexus bearer token (overrides env/.env)
   --ref <ref>           Git branch, tag, or commit ref (default: main)
   --branch <branch>     Alias for --ref
@@ -116,7 +115,6 @@ if [ -f "${ENV_FILE}" ]; then
   fi
 fi
 
-MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL:-${DEFAULT_NEXUS_URL}}"
 MSUITE_NEXUS_URL="${MSUITE_NEXUS_URL%/}"
 MSUITE_NEXUS_REF="${MSUITE_NEXUS_REF:-${GIT_BRANCH:-main}}"
 
@@ -125,6 +123,12 @@ if [ -z "${APP_PORT}" ] && [ -f "${ENV_FILE}" ]; then
   APP_PORT=$(grep -E '^PORT=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d ' "\r' || true)
 fi
 APP_PORT="${APP_PORT:-3000}"
+
+if [ -z "${MSUITE_NEXUS_URL}" ]; then
+  echo "[-] MSUITE_NEXUS_URL is required to download ${NEXUS_REPO} from MSuite Nexus." >&2
+  echo "    Set MSUITE_NEXUS_URL in ${ENV_FILE}, export it, or pass --nexus-url <url>." >&2
+  exit 1
+fi
 
 if [ -z "${MSUITE_NEXUS_KEY}" ]; then
   echo "[-] MSUITE_NEXUS_KEY is required to download ${NEXUS_REPO} from MSuite Nexus (${MSUITE_NEXUS_URL})." >&2
