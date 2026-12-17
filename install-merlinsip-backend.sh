@@ -159,6 +159,7 @@ mkdir -p "${APP_DIR}/data/vault/uploads"
 # Create / update .env
 ENV_FILE="${APP_DIR}/.env"
 ENV_CREATED=false
+ADMIN_PASS_GENERATED=false
 set_env_if_missing() {
   local key="$1" value="$2"
   if ! grep -q "^${key}=" "${ENV_FILE}"; then
@@ -170,7 +171,16 @@ set_env_if_missing() {
 }
 if [ ! -f "${ENV_FILE}" ]; then
   ENV_CREATED=true
-  echo "[*] Generating production .env file (unique secrets will be created on first boot)..."
+  if [ -z "${ADMIN_PASS}" ]; then
+    # Generate an unambiguous alphanumeric password safe for .env and easy to copy.
+    ADMIN_PASS="$(node -e "const crypto=require('crypto');const chars='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';const bytes=crypto.randomBytes(20);let out='';for(const b of bytes)out+=chars[b%chars.length];process.stdout.write(out);")"
+    if [ -z "${ADMIN_PASS}" ]; then
+      echo "[-] Failed to generate an initial admin password." >&2
+      exit 1
+    fi
+    ADMIN_PASS_GENERATED=true
+  fi
+  echo "[*] Generating production .env file (unique app secret will be created on first boot)..."
   cat << EOF > "${ENV_FILE}"
 NODE_ENV=production
 PORT=${APP_PORT}
@@ -367,7 +377,10 @@ echo "✅ CKM Handler Successfully Installed & Active on Debian 12!"
 echo "   - Status: Active on 127.0.0.1:${APP_PORT} (PM2: 'ckm-handler')"
 echo "   - Admin Portal: http://${SERVER_DOMAIN}/admin (or http://<SERVER_IP>/admin)"
 echo "   - Admin Username: ${ADMIN_USER}"
-if [ -n "${DISPLAY_ADMIN_PASS}" ]; then
+if [ "${ADMIN_PASS_GENERATED}" = true ]; then
+  echo "   - Admin Password (generated): ${DISPLAY_ADMIN_PASS}"
+  echo "     Change this after first login from the admin dashboard."
+elif [ -n "${DISPLAY_ADMIN_PASS}" ]; then
   echo "   - Admin Password: ${DISPLAY_ADMIN_PASS}"
 elif [ "${ENV_CREATED}" = true ]; then
   echo "   - Admin Password: see ${APP_DIR}/data/.admin_initial_pass"
