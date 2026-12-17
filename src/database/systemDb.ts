@@ -3,7 +3,7 @@ import { openSqliteDatabase } from './sqliteAdapter';
 import fs from 'fs';
 import crypto from 'crypto';
 import { SYSTEM_DB_PATH, DEFAULT_PBX_SERVER, DEFAULT_PBX_PORT, DEFAULT_PBX_TRANSPORT, SERVER_DOMAIN, PUBLIC_BASE_URL, LICENSE_KEY, ADMIN_USER, ADMIN_PASS } from '../config';
-import { encryptSecret, decryptSecret, isEncryptedSecret, isWebSha256Hash } from '../services/credentialCrypto';
+import { encryptSecret, decryptSecret, isEncryptedSecret } from '../services/credentialCrypto';
 import { encryptPinCode, hashPinCode, isPinCode, normalizePinCode } from '../services/pinCrypto';
 
 const systemDb = openSqliteDatabase(SYSTEM_DB_PATH);
@@ -478,18 +478,14 @@ if (adminUserCount === 0) {
 try {
   const allExts = systemDb.prepare('SELECT extension, sip_password FROM extensions').all() as { extension: string; sip_password: string }[];
   let migratedExtCount = 0;
-  let wipedHashCount = 0;
   const updExtStmt = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?');
   systemDb.transaction(() => {
     for (const row of allExts) {
       const raw = String(row.sip_password || '').trim();
       if (!raw) continue;
       const plain = decryptSecret(raw);
-      if (isWebSha256Hash(plain)) {
-        updExtStmt.run('', row.extension);
-        wipedHashCount++;
-        logActivity('SECURITY_CLEANUP', `Extension ${row.extension} had an invalid/hashed sip_password. Wiped to require valid SIP secret.`);
-      } else if (!isEncryptedSecret(raw)) {
+      // A 64-character hex value is a perfectly valid SIP secret, so it is kept.
+      if (!isEncryptedSecret(raw)) {
         updExtStmt.run(encryptSecret(plain), row.extension);
         migratedExtCount++;
       }
@@ -529,8 +525,8 @@ try {
     }
   })();
 
-  if (migratedExtCount > 0 || wipedHashCount > 0) {
-    console.log(`[SystemDB Security] At-rest AES-256-GCM migration complete: ${migratedExtCount} extension secret(s) encrypted, ${wipedHashCount} invalid hash(es) cleared.`);
+  if (migratedExtCount > 0) {
+    console.log(`[SystemDB Security] At-rest AES-256-GCM migration complete: ${migratedExtCount} extension secret(s) encrypted.`);
   }
 } catch (err: unknown) {
   console.warn('[SystemDB Migration] Notice during at-rest credential encryption migration:', err);

@@ -649,9 +649,15 @@ async function startFakeAmiServer(username, secret) {
             : 'Response: Error\r\nMessage: Authentication failed\r\n\r\n');
           continue;
         }
+        // The secret is only available from the per-peer query, like on a real Asterisk.
+        if (/^Action: SIPshowpeer/m.test(action)) {
+          const peer = (action.match(/^Peer:\s*(\d+)/m) || [])[1];
+          if (peer) socket.write(`Response: Success\r\nPeer: ${peer}\r\nSecret: pw${peer}\r\n\r\n`);
+          continue;
+        }
         if (!listed) {
           listed = true;
-          socket.write('Event: EndpointDetail\r\nDescription: Test User\r\nSecret: pw101\r\nObjectName: 101\r\n\r\n');
+          socket.write('Event: EndpointDetail\r\nDescription: Test User\r\nObjectName: 101\r\n\r\n');
           socket.write('Event: EndpointDetailComplete\r\nEventList: Complete\r\n\r\n');
         }
       }
@@ -687,9 +693,10 @@ test('pbxSyncService: AMI sync logs in over the Asterisk Manager Interface and i
     const row = systemDb.prepare('SELECT extension, display_name, sip_password FROM extensions WHERE extension = ?').get('101');
     assert.ok(row, 'extension 101 should be stored');
     assert.equal(row.display_name, 'Test User');
-    assert.equal(decryptSecret(row.sip_password), 'pw101', 'the SIP secret must be stored encrypted at rest');
+    assert.equal(decryptSecret(row.sip_password), 'pw101', 'the SIP secret must be pulled from the PBX and stored encrypted at rest');
 
     assert.ok(server.actions.some((action) => /^Action: Login\r\nUsername: admin/m.test(action)), 'a Login action must be sent');
+    assert.ok(server.actions.some((action) => /^Action: SIPshowpeer/m.test(action)), 'a per-peer secret query must be sent when the listing has no secret');
   } finally {
     systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run('101');
     await server.stop();

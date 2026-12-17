@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, PbxInstanceRow } from '../types/models';
 import { broadcastDeviceLog } from './telemetryStream';
-import { encryptSecret, decryptSecret, isWebSha256Hash } from './credentialCrypto';
+import { encryptSecret, decryptSecret } from './credentialCrypto';
 import { evaluateOfflineTransitions } from './alertService';
 
 export interface PbxSyncConfig {
@@ -297,17 +297,15 @@ export async function syncExtensionsFromYeastarApi(
     return { success: true, count: 0, message: 'Connected to Yeastar PBX via REST API, but no extensions were returned.' };
   }
 
-  // Helper to sanitize SIP secret: rejects empty and 64-char SHA-256 web hashes
+  // Helper to sanitize SIP secret: stores whatever the PBX returns.
   const cleanAndDecode = (val: string): string => {
     const trimmed = (val || '').trim();
     if (!trimmed) return '';
-    // Reject 64-char hexadecimal SHA-256 hashes (Yeastar web portal user_password)
-    if (trimmed.length === 64 && /^[a-f0-9]{64}$/i.test(trimmed)) return '';
     // Only Base64-decode if explicitly padded with '=' and decodes cleanly to printable ASCII
     if (/^[A-Za-z0-9+/]+=+$/.test(trimmed) && trimmed.length % 4 === 0 && trimmed.length >= 8 && trimmed.length <= 64) {
       try {
         const dec = Buffer.from(trimmed, 'base64').toString('utf8');
-        if (/^[\x20-\x7E]+$/.test(dec) && dec !== trimmed && !(dec.length === 64 && /^[a-f0-9]{64}$/i.test(dec))) {
+        if (/^[\x20-\x7E]+$/.test(dec) && dec !== trimmed) {
           return dec;
         }
       } catch {}
@@ -352,7 +350,7 @@ export async function syncExtensionsFromYeastarApi(
   const existingRows = systemDb.prepare('SELECT extension, sip_password FROM extensions').all() as { extension: string; sip_password: string }[];
   for (const r of existingRows) {
     const plain = decryptSecret(r.sip_password || '').trim();
-    if (plain && !isWebSha256Hash(plain)) {
+    if (plain) {
       existingSecretsMap.set(r.extension, plain);
     }
   }
@@ -460,7 +458,7 @@ export async function syncExtensionsFromYeastarApi(
     for (const ext of exts) {
       const existingPlain = existingSecretsMap.get(ext.extension) || '';
       const incomingPlain = String(ext.password || '').trim();
-      const hasValidIncoming = Boolean(incomingPlain && !isWebSha256Hash(incomingPlain));
+      const hasValidIncoming = Boolean(incomingPlain);
 
       const finalStoredSecret = hasValidIncoming
         ? encryptSecret(incomingPlain)
@@ -664,6 +662,7 @@ export async function syncExtensionsFromAsterisk(
     let timeoutTimer: NodeJS.Timeout;
     let collectTimer: NodeJS.Timeout | null = null;
     let completed = false;
+    let phase: 'login' | 'list' | 'secrets' = 'login';
 
     const fail = (message: string) => {
       if (completed) return;
@@ -679,10 +678,10 @@ export async function syncExtensionsFromAsterisk(
       socket.destroy();
     };
 
-    const finish = () => {
+    // Store whatever the PBX returned (secrets are encrypted at rest with AES-256-GCM)
+    const complete = (found: SyncedExtension[]) => {
       if (completed) return;
       completed = true;
-      const found = parseAmiOutput(buffer);
       cleanup();
 
       if (found.length === 0) {
@@ -690,7 +689,6 @@ export async function syncExtensionsFromAsterisk(
         return;
       }
 
-      // Insert or update into system.db in a single ACID transaction with AES-256-GCM encrypted secrets
       const pbxId = ami.pbxId || 'default';
       const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
         const getExistingStmt = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?');
@@ -706,27 +704,52 @@ export async function syncExtensionsFromAsterisk(
         for (const ext of exts) {
           const existingRow = getExistingStmt.get(ext.extension) as { sip_password?: string } | undefined;
           const existingPlain = decryptSecret(existingRow?.sip_password || '');
-          const hasValidExisting = Boolean(existingPlain && !isWebSha256Hash(existingPlain));
-
           const incomingPlain = String(ext.password || '').trim();
-          const hasValidIncoming = Boolean(incomingPlain && !isWebSha256Hash(incomingPlain));
-
-          const finalStoredSecret = hasValidIncoming
+          // Keep whatever the PBX provided; only fall back to the stored value when it gave none.
+          const finalStoredSecret = incomingPlain
             ? encryptSecret(incomingPlain)
-            : (hasValidExisting ? encryptSecret(existingPlain) : '');
-
+            : (existingPlain ? encryptSecret(existingPlain) : '');
           stmt.run(ext.extension, ext.username, finalStoredSecret, ext.displayName, ext.email || '', pbxId);
         }
       });
 
       syncTx(found);
       const added = found.length;
+      const withSecrets = found.filter(ext => ext.password).length;
 
       resolve({
         success: true,
         count: added,
-        message: `Successfully synced ${added} extension(s) from Asterisk/PBX AMI.`
+        message: `Successfully synced ${added} extension(s) from Asterisk/PBX AMI (${withSecrets} with SIP secrets).`
       });
+    };
+
+    // End of the listing phase. If the PBX did not include secrets in the listing,
+    // ask it per extension (SIPshowpeer / 'sip show peer') before storing.
+    const finishList = () => {
+      if (completed || phase !== 'list') return;
+      const found = parseAmiOutput(buffer);
+      const missing = found.filter(ext => !ext.password).slice(0, 150);
+      if (missing.length === 0) {
+        complete(found);
+        return;
+      }
+
+      phase = 'secrets';
+      buffer = '';
+      for (const ext of missing) {
+        socket.write(`Action: SIPshowpeer\r\nPeer: ${ext.extension}\r\n\r\n`);
+        socket.write(`Action: Command\r\nCommand: sip show peer ${ext.extension}\r\n\r\n`);
+      }
+
+      if (collectTimer) clearTimeout(collectTimer);
+      collectTimer = setTimeout(() => {
+        const secrets = parsePeerSecrets(buffer);
+        for (const ext of found) {
+          if (!ext.password && secrets.has(ext.extension)) ext.password = secrets.get(ext.extension);
+        }
+        complete(found);
+      }, 3000);
     };
 
     timeoutTimer = setTimeout(() => {
@@ -763,6 +786,7 @@ export async function syncExtensionsFromAsterisk(
       // 2. Login Response
       if (buffer.includes('Response: Success') && buffer.includes('Message: Authentication accepted')) {
         buffer = '';
+        phase = 'list';
         // Send queries for ExtensionState, PJSIP, SIP peers, Status, and CLI command fallbacks
         socket.write(`Action: ExtensionStateList\r\n\r\n`);
         socket.write(`Action: SIPpeers\r\n\r\n`);
@@ -776,12 +800,12 @@ export async function syncExtensionsFromAsterisk(
 
         // Debounce timer: wait 1.8s to collect all incoming event chunks
         if (collectTimer) clearTimeout(collectTimer);
-        collectTimer = setTimeout(finish, 1800);
+        collectTimer = setTimeout(finishList, 1800);
         return;
       }
 
       // If login error received
-      if (buffer.includes('Response: Error')) {
+      if (phase === 'login' && buffer.includes('Response: Error')) {
         const errorLine = buffer.split(/\r?\n/).find(l => l.startsWith('Message:')) || 'AMI authentication failed';
         const rawMsg = errorLine.replace('Message:', '').trim();
         fail(rawMsg.toLowerCase().includes('authentication failed')
@@ -790,14 +814,14 @@ export async function syncExtensionsFromAsterisk(
         return;
       }
 
-      // If we are logged in, extend collection timer slightly on new packets
-      if (loggedIn) {
+      // Listing phase: extend collection timer slightly on new packets
+      if (phase === 'list') {
         if (collectTimer) clearTimeout(collectTimer);
-        collectTimer = setTimeout(finish, 1400);
+        collectTimer = setTimeout(finishList, 1400);
 
         // Immediate complete if peerlist or endpoint list complete
         if (buffer.includes('Event: PeerlistComplete') || buffer.includes('Event: EndpointDetailComplete') || buffer.includes('Event: ExtensionStatusComplete')) {
-          finish();
+          finishList();
         }
       }
     });
@@ -810,6 +834,33 @@ export async function syncExtensionsFromAsterisk(
       fail(`The PBX closed the AMI connection to ${target} before the sync completed. ${bannerReceived ? 'Check that nothing between this server and the PBX interrupts long-lived TCP sessions, then try again.' : `The port did not present an Asterisk Manager Interface banner; verify the AMI port (usually ${DEFAULT_AMI_PORT}).`}`);
     });
   });
+}
+
+/**
+ * Extracts SIP secrets from per-extension AMI replies:
+ *  - SIPshowpeer / "sip show peer": "Peer: 807" or "* Name : 807" followed by "Secret : ..."
+ *  - PJSIP auth listings: "Auth: 807/..." followed by "password: ..."
+ */
+function parsePeerSecrets(raw: string): Map<string, string> {
+  const secrets = new Map<string, string>();
+  let current = '';
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    const owner = trimmed.match(/^\*?\s*(?:Peer|Name|ObjectName)\s*:\s*(\d{2,8})\b/i)
+      || trimmed.match(/^Auth\s*:\s*(\d{2,8})\b/i);
+    if (owner) {
+      current = owner[1];
+      continue;
+    }
+
+    const secret = trimmed.match(/^Secret\s*:\s*(\S+)/i) || trimmed.match(/^password\s*:\s*(\S+)/i);
+    if (secret && current && secret[1] && !/^<.*>$/.test(secret[1])) {
+      secrets.set(current, secret[1]);
+    }
+  }
+  return secrets;
 }
 
 function parseAmiOutput(raw: string): SyncedExtension[] {
@@ -841,7 +892,7 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
       if (email && !existing.email) {
         existing.email = email;
       }
-      if (password && !existing.password && password.length !== 64) {
+      if (password && !existing.password) {
         existing.password = password;
       }
     }
@@ -1167,7 +1218,7 @@ export async function bulkProvisionMissingYeastarSecrets(
 
   for (const row of allExts) {
     const plain = decryptSecret(row.sip_password || '').trim();
-    if (!plain || isWebSha256Hash(plain)) {
+    if (!plain) {
       missingExts.push(row.extension);
     } else {
       skipped++;

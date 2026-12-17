@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, SoftphonePinRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { APP_SECRET_KEY, APP_VERSION, ALLOW_PLAINTEXT_PIN_RESPONSE, ALLOW_INSECURE_PIN_HTTP } from '../config';
-import { decryptSecret, encryptTransportEnvelope, isWebSha256Hash } from '../services/credentialCrypto';
+import { decryptSecret, encryptTransportEnvelope } from '../services/credentialCrypto';
 import { authorizeExtensionLicense, recordLicenseActivation } from '../services/licenseService';
 import { hashPinCode, isPinCode, normalizePinCode, pinLogReference } from '../services/pinCrypto';
 import { resolvePublicBaseUrl } from '../services/publicUrl';
@@ -150,7 +150,7 @@ const handlePinProvision = (req: Request, res: Response) => {
 
   // Decrypt at-rest AES-256-GCM secret and guard against missing secrets or 64-character SHA-256 web hashes
   const cleanPassword = decryptSecret(pinRecord.sip_password || '').trim();
-  if (!cleanPassword || isWebSha256Hash(cleanPassword)) {
+  if (!cleanPassword) {
     recordFailedAttempt(clientIp, now);
     return rejectPinAttempt(res, clientIp, pinRef, 'no valid SIP registration secret stored');
   }
