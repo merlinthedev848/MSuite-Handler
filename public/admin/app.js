@@ -2238,16 +2238,6 @@
 
 
 
-  document.getElementById('btnGenExtPass')?.addEventListener('click', () => {
-
-    const pass = Math.random().toString(36).slice(-10) + Math.random().toString(36).slice(-6).toUpperCase();
-
-    document.getElementById('addExtPass').value = pass;
-
-  });
-
-
-
   document.getElementById('formAddExt')?.addEventListener('submit', async (e) => {
 
     e.preventDefault();
