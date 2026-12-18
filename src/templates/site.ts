@@ -2,7 +2,7 @@
  * One clock and one dial plan for every brand file.
  * Vendor tokens differ; the PBX row stores an IANA zone and one digit map.
  */
-export const DEFAULT_TIMEZONE = 'Europe/London';
+export const DEFAULT_TIMEZONE = 'UTC';
 export const DEFAULT_DIAL_PLAN = '999|112|911|[0-9*#+].T';
 
 export interface VendorClock {

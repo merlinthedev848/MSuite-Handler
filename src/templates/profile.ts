@@ -1,3 +1,5 @@
+import { DEFAULT_TIMEZONE } from './site';
+
 export const DEFAULT_LINE_COUNT = 2;
 export const MAX_LINE_COUNT = 16;
 
@@ -111,7 +113,7 @@ export function resolveProfile(cfg: HandsetAccountConfig): ResolvedProfile {
     lines,
     lineCount,
     ntpServer: (cfg.ntpServer || 'pool.ntp.org').trim() || 'pool.ntp.org',
-    timezone: (cfg.timezone || 'Europe/London').trim() || 'Europe/London',
+    timezone: (cfg.timezone || '').trim() || DEFAULT_TIMEZONE,
     vlanId: Number.isFinite(vlanId) ? vlanId : 20,
     vlanPriority: cfg.vlanPriority ?? 6,
     dialPlan: cfg.dialPlan || '999|112|911|[0-9*#+].T',

@@ -3726,9 +3726,9 @@
 
     const model = document.getElementById('explorerHandsetModel')?.value || '';
 
-    const ext = document.getElementById('explorerHandsetExt')?.value.trim() || '101';
+    const ext = document.getElementById('explorerHandsetExt')?.value.trim() || '';
 
-    const label = document.getElementById('explorerHandsetLabel')?.value.trim() || 'Demo User';
+    const label = document.getElementById('explorerHandsetLabel')?.value.trim() || '';
 
 
 

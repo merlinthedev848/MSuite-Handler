@@ -357,7 +357,7 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
     } catch {}
   }
 
-  let pbxServer = config?.pbx_server || '127.0.0.1';
+  let pbxServer = config?.pbx_server || '';
   let pbxPort = config?.pbx_port || 5060;
   let pbxTransport = config?.pbx_transport || 'UDP';
 
@@ -487,7 +487,7 @@ router.get('/provision/router/:identifier', (req: Request, res: Response) => {
     lanSubnet: routerRec.lan_subnet || undefined,
     voiceVlanId: routerRec.voice_vlan_id || 20,
     voiceSubnet: routerRec.voice_subnet || '10.20.0.1/24',
-    pbxServer: config?.pbx_server || '127.0.0.1',
+    pbxServer: config?.pbx_server || '',
     dataHandlerUrl: config?.data_handler_url || resolvePublicBaseUrl(),
     disableSipAlg: routerRec.disable_sip_alg === 1,
     enableQos: routerRec.enable_qos === 1

@@ -288,7 +288,7 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
           extension: c.extension || primaryNum,
           mobile: c.mobile || '',
           email: c.email || '',
-          company: c.company || 'PBX Directory',
+          company: c.company || '',
           department: c.department || '',
           notes: c.notes || '',
           addressBookId: 0,
