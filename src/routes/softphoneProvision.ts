@@ -8,7 +8,8 @@ import { hashPinCode, isPinCode, normalizePinCode, pinLogReference } from '../se
 import { resolvePublicBaseUrl } from '../services/publicUrl';
 import { resolvePbxEndpoint } from '../services/pbxSyncService';
 
-type PinWithExtensionRow = SoftphonePinRow & Pick<ExtensionRow, 'sip_username' | 'sip_password' | 'display_name' | 'is_active' | 'pbx_id'>;
+type PinWithExtensionRow = SoftphonePinRow & Pick<ExtensionRow, 'sip_username' | 'sip_password' | 'display_name' | 'is_active' | 'pbx_id' | 'email'>
+  & { mobile?: string; caller_id?: string; register_name?: string };
 import { broadcastDeviceLog } from '../services/telemetryStream';
 
 const router = Router();
@@ -48,7 +49,8 @@ setInterval(() => {
 // Pre-compiled high-frequency SQLite statements
 const getPinRecordStmt = systemDb.prepare(`
   SELECT p.code, p.extension, p.claimed, p.expires_at,
-         e.sip_username, e.sip_password, e.display_name, e.is_active, e.pbx_id
+         e.sip_username, e.sip_password, e.display_name, e.is_active, e.pbx_id,
+         e.email, e.mobile, e.caller_id, e.register_name
   FROM softphone_pins p
   JOIN extensions e ON p.extension = e.extension
   WHERE p.code = ?
@@ -239,6 +241,10 @@ const handlePinProvision = (req: Request, res: Response) => {
     auth_name: pinRecord.sip_username,
     password: cleanPassword,
     display_name: pinRecord.display_name,
+    caller_id: pinRecord.caller_id || pinRecord.extension,
+    register_name: pinRecord.register_name || pinRecord.sip_username,
+    email: pinRecord.email || '',
+    mobile: pinRecord.mobile || '',
     data_handler_url: config.data_handler_url
   };
 

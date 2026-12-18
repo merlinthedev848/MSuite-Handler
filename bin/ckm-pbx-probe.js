@@ -235,6 +235,46 @@ async function main() {
     console.log('');
   }
 
+  // Credential-reveal endpoint used by the PBX web UI ("eye" icon).
+  if (TARGET_EXT) {
+    console.log('extension/getpassword variants (read-only):');
+    const reportPasswordResponse = (label, res) => {
+      if (res.error) {
+        console.log(`  ${label} -> ERROR ${res.error}`);
+        return;
+      }
+      const body = res.body || {};
+      console.log(`  ${label} -> HTTP ${res.httpStatus}, status=${body.status || '?'}, errno=${body.errno || '-'} errmsg=${body.errmsg || '-'}`);
+      for (const key of ['password', 'secret', 'registerpassword', 'register_password', 'sip_password']) {
+        if (body[key] !== undefined) {
+          console.log(`    - ${key}: ${classify(key, body[key], { number: TARGET_EXT })}`);
+        }
+      }
+    };
+    const v2Auth = [{ param: 'token', value: token }];
+    const oauthLogin = await request('POST', '/openapi/v1.0/get_token', { username, password: rawSecret });
+    const oauthToken = oauthLogin.body?.access_token || oauthLogin.body?.token;
+    console.log(`  openapi get_token -> ${oauthLogin.error ? `ERROR ${oauthLogin.error}` : `HTTP ${oauthLogin.httpStatus}, errcode=${oauthLogin.body?.errcode ?? '-'} errmsg=${oauthLogin.body?.errmsg || '-'}, access_token=${oauthToken ? 'received' : 'none'}`}`);
+    if (oauthToken) v2Auth.push({ param: 'access_token', value: oauthToken });
+    for (const auth of v2Auth) {
+      reportPasswordResponse(`GET /openapi/v1.0/extension/getpassword?id=${TARGET_EXT}&type=reg_password (${auth.param})`,
+        await request('GET', `/openapi/v1.0/extension/getpassword?id=${encodeURIComponent(TARGET_EXT)}&type=reg_password`, undefined, auth.value, auth.param));
+      reportPasswordResponse(`GET /openapi/v1.0/extension/getpassword?id=${TARGET_EXT}&type=register_password (${auth.param})`,
+        await request('GET', `/openapi/v1.0/extension/getpassword?id=${encodeURIComponent(TARGET_EXT)}&type=register_password`, undefined, auth.value, auth.param));
+      reportPasswordResponse(`POST /openapi/v1.0/extension/getpassword {id,type:reg_password} (${auth.param})`,
+        await request('POST', '/openapi/v1.0/extension/getpassword', { id: TARGET_EXT, type: 'reg_password' }, auth.value, auth.param));
+    }
+    const v1LoginAgain = await request('POST', '/api/v1.1.0/login', { username, password: md5Secret, port: '8260', version: '2.0.0' });
+    const v1TokenAgain = v1LoginAgain.body?.token;
+    if (v1TokenAgain) {
+      reportPasswordResponse('POST /api/v1.1.0/extension/getpassword {extid}',
+        await request('POST', '/api/v1.1.0/extension/getpassword', { extid: TARGET_EXT }, v1TokenAgain));
+      reportPasswordResponse(`GET /api/v1.1.0/extension/getpassword?extid=${TARGET_EXT}`,
+        await request('GET', `/api/v1.1.0/extension/getpassword?extid=${encodeURIComponent(TARGET_EXT)}`, undefined, v1TokenAgain));
+    }
+    console.log('');
+  }
+
   console.log('Interpretation:');
   console.log('  - registerpassword should be a plaintext value (len=N), not 64-hex, not equals extension/username.');
   console.log('  - vmsecret/loginpassword are voicemail/portal passwords and are never used as the SIP secret.');
