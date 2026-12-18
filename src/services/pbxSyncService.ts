@@ -1372,23 +1372,24 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
     if (!cleanExt) return;
     const cleanPassword = isUsableSipSecretForExtension(password, cleanExt) ? String(password).trim() : '';
     // Never invent a name: placeholders ("Extension 500" or the bare number) are
-    // replaced as soon as the PBX provides a real one.
+    // treated as "no name" and replaced as soon as the PBX provides a real one.
     const isPlaceholderName = (value: string | undefined): boolean =>
       !value || value === cleanExt || value === `Extension ${cleanExt}`;
+    const cleanName = !isPlaceholderName(name) ? name : undefined;
 
     let existing = extMap.get(cleanExt);
     if (!existing) {
       existing = {
         extension: cleanExt,
         username: cleanExt,
-        displayName: name || cleanExt,
+        displayName: cleanName || cleanExt,
         password: cleanPassword,
         email: email || ''
       };
       extMap.set(cleanExt, existing);
     } else {
-      if (name && isPlaceholderName(existing.displayName)) {
-        existing.displayName = name;
+      if (cleanName && isPlaceholderName(existing.displayName)) {
+        existing.displayName = cleanName;
       }
       if (email && !existing.email) {
         existing.email = email;

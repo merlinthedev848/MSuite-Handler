@@ -33,6 +33,12 @@ const TARGET_EXT = argValue('--ext').trim();
 const TARGET_PBX = argValue('--pbx').trim();
 const AMI_MODE = argv.includes('--ami');
 const AMI_PORT = Number(argValue('--ami-port')) || 5038;
+const DUMP_MODE = argv.includes('--dump');
+
+/** Shows field names but replaces secret values with their length. */
+function redactSecrets(line) {
+  return String(line).replace(/((?:password|secret|md5secret)\s*[:=]\s*)(\S+)/gi, (m, prefix, value) => `${prefix}<redacted len=${value.length}>`);
+}
 
 function parseEnvFile(file) {
   const out = {};
@@ -273,7 +279,7 @@ function amiProbe({ host, port, username, secret, ext }) {
         setTimeout(() => {
           // Scan the whole accumulated response: TCP chunks can split AMI lines.
           scan(buffer);
-          finish({ ok: true, findings });
+          finish({ ok: true, findings, raw: buffer });
         }, 6000);
         return;
       }
@@ -292,6 +298,12 @@ function amiProbe({ host, port, username, secret, ext }) {
       const unique = [...new Set(findings)];
       console.log(`  ${unique.length} secret-shaped field(s) returned (classified, values hidden):`);
       for (const line of unique.slice(0, 60)) console.log(`    - ${line}`);
+    }
+    if (DUMP_MODE && summary.ok) {
+      const dumpLines = String(summary.raw || '').split(/\r?\n/).filter((line) => line.trim()).slice(0, 800);
+      console.log('');
+      console.log(`  Raw AMI response (${dumpLines.length} line(s) shown, secret values redacted):`);
+      for (const line of dumpLines) console.log(`    ${redactSecrets(line)}`);
     }
     console.log('  Note: AMI reads never modify the PBX. 64-hex and equals-extension values are unusable for MSuite SIP.');
     console.log('');
