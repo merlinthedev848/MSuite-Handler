@@ -1,4 +1,4 @@
-import { HandsetAccountConfig, escapeXml, phonebookQuery, resolveProfile, transportName } from './profile';
+import { HandsetAccountConfig, blfKeySlot, escapeXml, phonebookQuery, resolveProfile, transportName } from './profile';
 import { DEFAULT_DIAL_PLAN, resolveVendorClock } from './site';
 
 const CISCO_DIAL = '(999S0|112S0|911S0|*xx.|[0-9*].S4)';
@@ -32,8 +32,8 @@ export function generateCiscoPhoneConfig(cfg: HandsetAccountConfig): string {
   <Default_Ring_${n}_>${line.ringSlot}</Default_Ring_${n}_>`;
   }).join('\n');
 
-  const blf = profile.blfKeys.map((key, index) => {
-    const slot = index + 1;
+  const blf = profile.blfKeys.map((key) => {
+    const slot = blfKeySlot(key.key, profile.lineCount);
     const value = `fnc=blf;sub=${key.extension}@${cfg.sipServer};nme=${key.label}`;
     return `  <Extended_Function_${slot}_>${escapeXml(value)}</Extended_Function_${slot}_>`;
   }).join('\n');

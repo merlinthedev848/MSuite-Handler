@@ -206,13 +206,19 @@ restart_services() {
           break
         fi
       done
-      if [ "${restarted}" = false ] && pm2 list 2>/dev/null | grep -qE "ckm-handler|msuite-handler|merlinsip-backend"; then
-        if ! pm2 restart all --update-env; then
-          echo "[-] Failed to restart pm2 service(s)." >&2
-          return 1
+      if [ "${restarted}" = false ] && command -v pm2 >/dev/null 2>&1; then
+        # Restart only handler-related PM2 apps - never unrelated processes on the host.
+        MATCHED_PM2_NAMES=$(pm2 jlist 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const l=JSON.parse(s);const re=/(ckm-handler|msuite-handler|merlinsip-backend)/i;console.log(l.filter(a=>re.test(String(a.name||''))).map(a=>a.name).join(' '))}catch{}})" 2>/dev/null || true)
+        for name in ${MATCHED_PM2_NAMES}; do
+          if ! pm2 restart "${name}" --update-env; then
+            echo "[-] Failed to restart pm2 service ${name}." >&2
+            return 1
+          fi
+          restarted=true
+        done
+        if [ "${restarted}" = true ]; then
+          pm2 save >/dev/null 2>&1 || true
         fi
-        pm2 save >/dev/null 2>&1 || true
-        restarted=true
       fi
     fi
   fi

@@ -298,10 +298,27 @@ function fetchBinaryStream(
       const fileStream = fs.createWriteStream(partPath);
       const hash = crypto.createHash('sha256');
       let totalBytes = 0;
+      let rejected = false;
 
       res.on('data', (chunk: Buffer) => {
+        if (rejected) return;
+        // Sniff the first bytes: a portal/error page must never be stored as firmware,
+        // whatever content-type the vendor sends.
+        if (totalBytes === 0) {
+          const head = chunk.slice(0, 64).toString('utf8').trimStart().toLowerCase();
+          if (head.startsWith('<!doctype') || head.startsWith('<html')) {
+            rejected = true;
+            req.destroy();
+            res.destroy();
+            fileStream.destroy();
+            try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
+            reject(new Error('Vendor URL returned an HTML page rather than a direct binary firmware file. Please provide a direct download URL or upload the firmware file.'));
+            return;
+          }
+        }
         totalBytes += chunk.length;
         if (totalBytes > MAX_FIRMWARE_DOWNLOAD_BYTES) {
+          rejected = true;
           req.destroy(new Error('Firmware download exceeds the 1 GiB safety limit.'));
           res.destroy();
           fileStream.destroy();
@@ -314,8 +331,14 @@ function fetchBinaryStream(
       res.pipe(fileStream);
 
       fileStream.on('finish', () => {
+        if (rejected) return;
         fileStream.close(() => {
           try {
+            if (totalBytes < 1024) {
+              try { fs.unlinkSync(partPath); } catch {}
+              reject(new Error(`Downloaded file is only ${totalBytes} byte(s); that is not a firmware binary.`));
+              return;
+            }
             // Atomic rename
             if (fs.existsSync(destPath)) {
               fs.unlinkSync(destPath);
