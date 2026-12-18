@@ -189,7 +189,7 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
   `);
 
   const getBookExtensionsStmt = systemDb.prepare(`
-    SELECT e.extension, e.display_name, e.email
+    SELECT e.extension, e.display_name, e.email, e.mobile, e.customer_name
     FROM address_book_extensions abe
     JOIN extensions e ON abe.extension = e.extension
     WHERE abe.address_book_id = ? AND e.is_active = 1
@@ -199,7 +199,7 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
   for (const book of books) {
     // 1. If enabled on this address book, include colleague extensions assigned to this same book
     if (book.include_assigned_extensions === 1) {
-      const extRows = getBookExtensionsStmt.all(book.id) as Array<{ extension: string; display_name: string; email: string }>;
+      const extRows = getBookExtensionsStmt.all(book.id) as Array<{ extension: string; display_name: string; email: string; mobile: string; customer_name: string }>;
       for (const e of extRows) {
         if (authExt !== '__admin__' && e.extension === authExt) continue;
         const numKey = e.extension.toLowerCase();
@@ -209,12 +209,13 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
         const livePresence = presenceMap.get(e.extension) || null;
         results.push({
           id: `ab_${book.id}_ext_${e.extension}`,
-          name: e.display_name || `Ext ${e.extension}`,
+          name: e.display_name || e.extension,
           number: e.extension,
           extension: e.extension,
-          mobile: '',
+          mobile: e.mobile || '',
           email: e.email || '',
-          company: book.name,
+          // Real data only: never present the address book's own name as the company.
+          company: e.customer_name || '',
           department: '',
           notes: '',
           addressBookId: book.id,

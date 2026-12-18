@@ -5751,6 +5751,16 @@
 
     if (document.getElementById('cfgDataHandlerUrl')) document.getElementById('cfgDataHandlerUrl').value = c.data_handler_url || '';
 
+    // Show the real data handler host in the terminal prompt (never a placeholder).
+    const shellPromptHost = document.getElementById('shellPromptHost');
+    if (shellPromptHost) {
+      let handlerHost = '';
+      try { handlerHost = new URL(c.data_handler_url).host; } catch {}
+      shellPromptHost.textContent = handlerHost
+        ? `ckm-handler@${handlerHost}: ~/device-connectivity-logs`
+        : 'ckm-handler: ~/device-connectivity-logs';
+    }
+
     if (document.getElementById('cfgApiKey')) document.getElementById('cfgApiKey').value = c.api_key || '';
 
 
