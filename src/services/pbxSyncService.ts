@@ -2,7 +2,11 @@ import net from 'net';
 import http from 'http';
 import https from 'https';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import systemDb, { logActivity } from '../database/systemDb';
+import { openSqliteDatabase } from '../database/sqliteAdapter';
+import { BACKUPS_DIR } from '../config';
 import { ServerConfigRow, PbxInstanceRow } from '../types/models';
 import { broadcastDeviceLog } from './telemetryStream';
 import { encryptSecret, decryptSecret, isUsableSipSecret, isUsableSipSecretForExtension, isWebSha256Hash } from './credentialCrypto';
@@ -84,6 +88,53 @@ export function resolvePbxEndpoint(pbxId?: string | null): { id: string; name: s
     port: Number(config?.pbx_port) > 0 ? Number(config?.pbx_port) : 5060,
     transport: String(config?.pbx_transport || 'UDP').trim() || 'UDP'
   };
+}
+
+/**
+ * Recovers missing/invalid SIP secrets from local system.db backups. This
+ * never touches the PBX; it only restores previously valid plaintext values
+ * that were overwritten by older sync bugs when the current PBX API does not
+ * expose a plaintext secret.
+ */
+function recoverSecretsFromLocalBackups(extensionList: string[]): Map<string, string> {
+  const recovered = new Map<string, string>();
+  const needed = new Set(extensionList.map((ext) => String(ext || '').trim()).filter(Boolean));
+  if (needed.size === 0 || !fs.existsSync(BACKUPS_DIR)) return recovered;
+
+  const backups = fs.readdirSync(BACKUPS_DIR)
+    .filter((name) => /^system-\d{8}-\d{6}\.db$/.test(name))
+    .map((name) => {
+      const full = path.join(BACKUPS_DIR, name);
+      try {
+        return { full, mtimeMs: fs.statSync(full).mtimeMs };
+      } catch {
+        return null;
+      }
+    })
+    .filter((entry): entry is { full: string; mtimeMs: number } => Boolean(entry))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  for (const backup of backups) {
+    if (needed.size === 0) break;
+    let db: ReturnType<typeof openSqliteDatabase> | null = null;
+    try {
+      db = openSqliteDatabase(backup.full, { readonly: true });
+      const rows = db.prepare('SELECT extension, sip_password FROM extensions').all() as Array<{ extension?: string; sip_password?: string }>;
+      for (const row of rows) {
+        const ext = String(row.extension || '').trim();
+        if (!needed.has(ext)) continue;
+        const plain = decryptSecret(String(row.sip_password || '')).trim();
+        if (!isUsableSipSecretForExtension(plain, ext)) continue;
+        recovered.set(ext, plain);
+        needed.delete(ext);
+      }
+    } catch {
+      // Skip unreadable/incompatible backup and try the next one
+    } finally {
+      try { db?.close(); } catch {}
+    }
+  }
+  return recovered;
 }
 const AMI_TIMEOUT_MS = 10000;
 // Ports served by the Yeastar REST API / web stack. They never speak AMI, so an
@@ -715,6 +766,12 @@ export async function syncExtensionsFromYeastarApi(
   const pbxId = config.pbxId || 'default';
   let repairedHashCount = 0;
   let clearedHashCount = 0;
+  let recoveredBackupCount = 0;
+  const backupRecovery = recoverSecretsFromLocalBackups(
+    extensions
+      .filter(ext => !isUsableSipSecretForExtension(ext.password || '', ext.extension) && !existingSecretsMap.has(ext.extension))
+      .map(ext => ext.extension)
+  );
   const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
     const stmt = systemDb.prepare(`
       INSERT INTO extensions (
@@ -737,16 +794,22 @@ export async function syncExtensionsFromYeastarApi(
     `);
     for (const ext of exts) {
       const existingPlain = existingSecretsMap.get(ext.extension) || '';
+      const backupPlain = !existingPlain ? (backupRecovery.get(ext.extension) || '') : '';
       const incomingPlain = String(ext.password || '').trim();
       const hasValidIncoming = isUsableSipSecretForExtension(incomingPlain, ext.extension);
+      const recoveredPlain = incomingPlain || existingPlain || backupPlain;
 
-      const finalStoredSecret = hasValidIncoming
-        ? encryptSecret(incomingPlain)
-        : (isUsableSipSecretForExtension(existingPlain, ext.extension) ? encryptSecret(existingPlain) : '');
+      const finalStoredSecret = isUsableSipSecretForExtension(recoveredPlain, ext.extension)
+        ? encryptSecret(recoveredPlain)
+        : '';
+
+      if (!hasValidIncoming && !existingPlain && backupPlain && isUsableSipSecretForExtension(backupPlain, ext.extension)) {
+        recoveredBackupCount++;
+      }
 
       if (persistedHashExtensions.has(ext.extension)) {
         if (hasValidIncoming) repairedHashCount++;
-        else clearedHashCount++;
+        else if (finalStoredSecret === '') clearedHashCount++;
       }
 
       stmt.run(
@@ -801,16 +864,17 @@ export async function syncExtensionsFromYeastarApi(
   } catch {}
 
   const elapsedSec = ((Date.now() - syncStartedAt) / 1000).toFixed(2);
-  const totalWithSecrets = extensions.filter(ext => isUsableSipSecretForExtension(ext.password || '', ext.extension) || existingSecretsMap.has(ext.extension)).length;
+  const totalWithSecrets = extensions.filter(ext => isUsableSipSecretForExtension(ext.password || '', ext.extension) || existingSecretsMap.has(ext.extension) || backupRecovery.has(ext.extension)).length;
   const hashNote = (repairedHashCount || clearedHashCount)
     ? `; ${repairedHashCount} web-hash secret(s) replaced with real SIP secret(s), ${clearedHashCount} invalid web hash(es) cleared`
     : '';
   const contactNote = syncedContacts > 0 ? `; ${syncedContacts} PBX directory contact(s) synced` : '';
-  const summaryMsg = `Read-only sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; PBX passwords untouched${hashNote}${contactNote}).`;
+  const recoveryNote = recoveredBackupCount > 0 ? `; ${recoveredBackupCount} secret(s) recovered from local backup` : '';
+  const summaryMsg = `Read-only sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; PBX passwords untouched${hashNote}${contactNote}${recoveryNote}).`;
 
   broadcastDeviceLog('PBX', 'SUCCESS', `[Fast Sync] ${summaryMsg}`, {
     deviceIdentifier: host,
-    metadata: { count: extensions.length, totalWithSecrets, elapsedSec, repairedHashCount, clearedHashCount, syncedContacts }
+    metadata: { count: extensions.length, totalWithSecrets, elapsedSec, repairedHashCount, clearedHashCount, syncedContacts, recoveredBackupCount }
   });
 
   return {
@@ -891,6 +955,10 @@ export async function syncExtensionsFromAsterisk(
 
       const pbxId = ami.pbxId || 'default';
       let clearedHashCount = 0;
+      let recoveredBackupCount = 0;
+      const backupRecovery = recoverSecretsFromLocalBackups(
+        found.filter(ext => !isUsableSipSecretForExtension(ext.password || '', ext.extension)).map(ext => ext.extension)
+      );
       const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
         const getExistingStmt = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?');
         const stmt = systemDb.prepare(`
@@ -906,26 +974,37 @@ export async function syncExtensionsFromAsterisk(
           const existingRow = getExistingStmt.get(ext.extension) as { sip_password?: string } | undefined;
           const existingPlain = decryptSecret(existingRow?.sip_password || '').trim();
           const incomingPlain = String(ext.password || '').trim();
-          // Only store real plaintext secrets. A 64-char hex web hash is not a
-          // usable SIP password for MSuite SIP; keep a valid stored secret if
-          // the PBX gave none.
-          const finalStoredSecret = isUsableSipSecretForExtension(incomingPlain, ext.extension)
-            ? encryptSecret(incomingPlain)
-            : (isUsableSipSecretForExtension(existingPlain, ext.extension) ? encryptSecret(existingPlain) : '');
-          if (isWebSha256Hash(existingPlain) && finalStoredSecret === '') clearedHashCount++;
+          const backupPlain = !isUsableSipSecretForExtension(existingPlain, ext.extension)
+            ? (backupRecovery.get(ext.extension) || '')
+            : '';
+          // Only store real plaintext secrets. A 64-char hex web hash or an
+          // extension-number placeholder is not a usable SIP password; keep a
+          // valid stored secret or recover one from local backups if the PBX
+          // gave none.
+          const finalPlain = isUsableSipSecretForExtension(incomingPlain, ext.extension)
+            ? incomingPlain
+            : (isUsableSipSecretForExtension(existingPlain, ext.extension) ? existingPlain : backupPlain);
+          const finalStoredSecret = isUsableSipSecretForExtension(finalPlain, ext.extension)
+            ? encryptSecret(finalPlain)
+            : '';
+          if (!isUsableSipSecretForExtension(incomingPlain, ext.extension) && !isUsableSipSecretForExtension(existingPlain, ext.extension) && backupPlain && finalStoredSecret !== '') {
+            recoveredBackupCount++;
+          }
+          if ((isWebSha256Hash(existingPlain) || (existingPlain && existingPlain.toLowerCase() === ext.extension.toLowerCase())) && finalStoredSecret === '') clearedHashCount++;
           stmt.run(ext.extension, ext.username, finalStoredSecret, ext.displayName, ext.email || '', pbxId);
         }
       });
 
       syncTx(found);
       const added = found.length;
-      const withSecrets = found.filter(ext => isUsableSipSecretForExtension(ext.password || '', ext.extension)).length;
-      const hashNote = clearedHashCount ? `; ${clearedHashCount} invalid web hash(es) cleared` : '';
+      const withSecrets = found.filter(ext => isUsableSipSecretForExtension(ext.password || '', ext.extension) || backupRecovery.has(ext.extension)).length;
+      const hashNote = clearedHashCount ? `; ${clearedHashCount} invalid secret(s) cleared` : '';
+      const recoveryNote = recoveredBackupCount > 0 ? `; ${recoveredBackupCount} secret(s) recovered from local backup` : '';
 
       resolve({
         success: true,
         count: added,
-        message: `Successfully synced ${added} extension(s) from Asterisk/PBX AMI (${withSecrets} with SIP secrets${hashNote}).`
+        message: `Successfully synced ${added} extension(s) from Asterisk/PBX AMI (${withSecrets} with SIP secrets${hashNote}${recoveryNote}).`
       });
     };
 

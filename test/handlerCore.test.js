@@ -1440,6 +1440,56 @@ test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plain
   }
 });
 
+test('pbxSyncService: restores missing SIP secret from local backup without touching the PBX', async () => {
+  const { syncExtensionsFromYeastarApi } = require('../dist/services/pbxSyncService');
+  const { encryptSecret, decryptSecret } = require('../dist/services/credentialCrypto');
+  const { BACKUPS_DIR } = require('../dist/config');
+  const localSystemDb = require('../dist/database/systemDb').default;
+
+  const ext = '999947';
+  const backupPath = path.join(BACKUPS_DIR, 'system-20991231-235958.db');
+  const cleanup = () => {
+    try { fs.unlinkSync(backupPath); } catch {}
+    localSystemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  };
+  cleanup();
+  localSystemDb.prepare(
+    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, pbx_id, is_active) VALUES (?, ?, ?, ?, ?, 1)'
+  ).run(ext, ext, encryptSecret('BackupSecret47'), 'Backup User', 'pbx_backup');
+  await localSystemDb.backup(backupPath);
+  localSystemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(encryptSecret('f'.repeat(64)), ext);
+
+  const hash = 'f'.repeat(64);
+  const server = await startJsonContractServer(({ path: reqPath }) => {
+    if (reqPath.endsWith('/login')) return { status: 'Success', token: 'tok' };
+    if (reqPath.endsWith('/extension/query')) {
+      return { extinfos: [{ number: ext, username: 'Backup User', registername: ext, password: hash }] };
+    }
+    if (reqPath === '/openapi/v1.0/extension/getpassword') return { password: hash };
+    return {};
+  });
+  try {
+    const res = await syncExtensionsFromYeastarApi({
+      pbxId: 'pbx_backup',
+      type: 'yeastar_api',
+      host: '127.0.0.1',
+      port: server.address().port,
+      username: 'api',
+      secret: 'apipass',
+      protocol: 'http',
+      apiPath: 'api/v2.0.0',
+      verifySsl: false
+    });
+    assert.equal(res.success, true, res.message);
+    assert.match(res.message, /recovered from local backup/);
+    const row = localSystemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?').get(ext);
+    assert.equal(decryptSecret(row.sip_password), 'BackupSecret47');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    cleanup();
+  }
+});
+
 test('provisioning rejects 64-char web-hash secrets without claiming the PIN and succeeds once repaired', async () => {
   const express = require('express');
   const http = require('http');
