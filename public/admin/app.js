@@ -10917,6 +10917,15 @@
     }
   };
 
+  // Footer version: always the running server's version, never a static value.
+  (async () => {
+    try {
+      const health = await (await fetch('/api/health')).json();
+      const label = document.getElementById('appVersionLabel');
+      if (label && health && health.version) label.textContent = `v${health.version}`;
+    } catch {}
+  })();
+
   // Close topmost open modal on Escape key
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
