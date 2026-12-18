@@ -1256,7 +1256,7 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
   const rows = rawRows.map(r => {
     const decryptedPass = decryptSecret(String(r.sip_password || '')).trim();
     const hasWebHash = isWebSha256Hash(decryptedPass) ? 1 : 0;
-    const passwordMissing = !decryptedPass ? 1 : 0;
+    const passwordMissing = !isUsableSipSecretForExtension(decryptedPass, String(r.extension)) ? 1 : 0;
     const pState = presenceMap.get(String(r.extension));
     return {
       ...r,
@@ -1462,12 +1462,12 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
 
   const storedPass = decryptSecret(owned.sip_password || '').trim();
   const storedWebHash = isWebSha256Hash(storedPass);
-  if (!storedPass) {
+  if (!isUsableSipSecretForExtension(storedPass, cleanExt)) {
     return res.status(400).json({
       ok: false,
       code: 'SIP_SECRET_INVALID',
       has_web_hash: storedWebHash,
-      error: `Extension ${cleanExt} has no SIP secret stored. Sync it from the PBX or set the extension's SIP password in its settings.`
+      error: `Extension ${cleanExt} ${storedWebHash ? 'stores a 64-character web hash instead of a real SIP secret' : 'has no valid plaintext SIP secret stored'}. CKM Handler is read-only against the PBX and does not generate or overwrite PBX secrets; sync the real extension data from the PBX API or record the existing PBX SIP password.`
     });
   }
 
@@ -3390,8 +3390,8 @@ router.post('/api/admin/extensions/:ext/email-pin', adminAuth, requirePermission
   }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
-  if (!plainPass) {
-    return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no SIP secret stored yet.` });
+  if (!isUsableSipSecretForExtension(plainPass, cleanExt)) {
+    return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no valid SIP secret stored yet.` });
   }
 
   // Reuse an active unclaimed PIN, or issue a fresh 72h 8-digit PIN.

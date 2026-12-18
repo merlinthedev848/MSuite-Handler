@@ -257,11 +257,11 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
   }
 
   const storedSecret = decryptSecret(extRecord.sip_password || '').trim();
-  if (!storedSecret) {
+  if (!isUsableSipSecretForExtension(storedSecret, extRecord.extension)) {
     return res.status(400).json({
       ok: false,
-      code: 'SIP_SECRET_MISSING',
-      error: `Extension ${extRecord.extension} has no SIP secret stored. Sync it from the PBX first.`
+      code: isWebSha256Hash(storedSecret) ? 'SIP_SECRET_INVALID' : 'SIP_SECRET_MISSING',
+      error: `Extension ${extRecord.extension} has no usable SIP secret stored (missing, web hash, or extension-number placeholder). CKM Handler is read-only against the PBX; sync the real extension data from the PBX API.`
     });
   }
 
@@ -851,11 +851,11 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
   }
 
   const storedSecret = decryptSecret(extRecord.sip_password || '').trim();
-  if (!storedSecret) {
+  if (!isUsableSipSecretForExtension(storedSecret, cleanExt)) {
     return res.status(400).json({
       ok: false,
-      code: 'SIP_SECRET_MISSING',
-      error: `Extension ${cleanExt} has no SIP secret stored. Sync it from the PBX first.`
+      code: isWebSha256Hash(storedSecret) ? 'SIP_SECRET_INVALID' : 'SIP_SECRET_MISSING',
+      error: `Extension ${cleanExt} has no usable SIP secret stored (missing, web hash, or extension-number placeholder). CKM Handler is read-only against the PBX; sync the real extension data from the PBX API.`
     });
   }
 

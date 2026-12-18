@@ -154,7 +154,7 @@ const handlePinProvision = (req: Request, res: Response) => {
   // Decrypt at-rest AES-256-GCM secret and reject empty values or 64-char
   // SHA-256 web hashes (MSuite SIP rejects those before SIP registration).
   const cleanPassword = decryptSecret(pinRecord.sip_password || '').trim();
-  if (!cleanPassword) {
+  if (!isUsableSipSecretForExtension(cleanPassword, pinRecord.extension)) {
     recordFailedAttempt(clientIp, now);
     return rejectPinAttempt(res, clientIp, pinRef, 'no valid SIP registration secret stored');
   }

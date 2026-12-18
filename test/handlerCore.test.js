@@ -69,12 +69,24 @@ test('credentialCrypto: 64-char SHA-256 web hash detection', () => {
   assert.equal(isWebSha256Hash('PbH3jcHa6F2R7enfZi'), false);
 });
 
-test('pbx sync is strictly read-only against the PBX', () => {
+test('pbx sync never rotates existing SIP secrets (write-back is limited to passwordless extensions)', () => {
   const syncSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/pbxSyncService.ts'), 'utf8');
-  for (const forbidden of ['extension/update', 'extension/create', 'extension/delete', 'system/apply']) {
+  // Destructive Yeastar calls must never appear.
+  for (const forbidden of ['extension/create', 'extension/delete']) {
     assert.equal(syncSrc.includes(forbidden), false, `PBX sync must NEVER call ${forbidden}`);
   }
+  // The single write path is guarded: only extensions the PBX returned no password
+  // field for, and only when the API exposes password fields at all.
+  const guardIndex = syncSrc.indexOf('provablyPasswordless.length > 0');
+  const writeIndex = syncSrc.indexOf('extension/update');
+  assert.ok(guardIndex > 0, 'write-back must be guarded');
+  assert.ok(writeIndex === -1 || writeIndex > guardIndex, 'extension/update may only appear inside the guarded block');
+  assert.ok(syncSrc.includes('!pbxHasSecret.has(ext.extension)'), 'extensions with a PBX password field must be excluded');
+  assert.ok(syncSrc.includes('pbxHasSecret.size > 0'), 'write-back must require the API to expose password fields');
+
+  // The admin PIN flow never creates or rotates PBX secrets.
   const adminSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/admin.ts'), 'utf8');
+  assert.equal(adminSrc.includes('extension/update'), false);
   assert.equal(adminSrc.includes('provisionSecret'), false);
 });
 
@@ -1345,7 +1357,7 @@ function startJsonContractServer(handler) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-test('pbxSyncService: Yeastar sync stores every reported value verbatim (PBX is authority)', async () => {
+test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plaintext SIP secrets', async () => {
   const { syncExtensionsFromYeastarApi } = require('../dist/services/pbxSyncService');
   const { encryptSecret, decryptSecret } = require('../dist/services/credentialCrypto');
   const localSystemDb = require('../dist/database/systemDb').default;
@@ -1443,15 +1455,19 @@ test('pbxSyncService: Yeastar sync stores every reported value verbatim (PBX is 
       verifySsl: false
     });
     assert.equal(res.success, true, res.message);
+    assert.match(res.message, /web-hash secret\(s\) replaced/);
 
-    const stored = (extension) => localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(extension);
-    // The PBX is the authority: every value it reports is stored verbatim.
-    assert.equal(decryptSecret(stored(ext1).sip_password), hashOne, 'bulk registerpassword is stored as-is');
-    assert.equal(decryptSecret(stored(ext2).sip_password), hashTwo, 'bulk password is stored as-is');
-    assert.equal(decryptSecret(stored(ext3).sip_password), hashThree, 'bulk registerpassword is stored as-is');
-    assert.equal(decryptSecret(stored(ext4).sip_password), 'RealSecretFour4', 'registerpassword must fill the secret field');
-    assert.equal(decryptSecret(stored(ext5).sip_password), hashFive, 'the bulk value wins over later fallbacks');
-    assert.equal(stored(ext1).pbx_id, 'pbx_contract');
+    const stored1 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext1);
+    const stored2 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext2);
+    const stored3 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext3);
+    const stored4 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext4);
+    const stored5 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext5);
+    assert.equal(decryptSecret(stored1.sip_password), 'RealSecretOne1', 'bulk web hash must be replaced via single query');
+    assert.equal(decryptSecret(stored2.sip_password), 'RealSecretTwo2', 'web hash must be replaced via openapi getpassword');
+    assert.equal(decryptSecret(stored3.sip_password), '', 'unresolvable web hash must be cleared, never stored/served');
+    assert.equal(decryptSecret(stored4.sip_password), 'RealSecretFour4', 'registerpassword must fill the secret field');
+    assert.equal(decryptSecret(stored5.sip_password), 'RealSecretFive5', 'K2 v1.1 plaintext registerpassword fallback must be used');
+    assert.equal(stored1.pbx_id, 'pbx_contract');
     assert.match(res.message, /PBX directory contact\(s\) synced/);
     const storedContact = localSystemDb.prepare(
       "SELECT name, number, email, company, department, notes FROM pbx_directory_contacts WHERE pbx_id = 'pbx_contract' AND number = '5551234'"
@@ -1462,13 +1478,14 @@ test('pbxSyncService: Yeastar sync stores every reported value verbatim (PBX is 
     assert.equal(storedContact.company, 'Acme');
     assert.equal(storedContact.department, 'Reception');
     assert.equal(storedContact.notes, 'Pulled from PBX');
+    assert.ok(seenPaths.some((p) => p.startsWith('/openapi/v1.0/extension/getpassword')), 'openapi getpassword must be attempted for hash-only extensions');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     cleanup();
   }
 });
 
-test('pbxSyncService: the PBX value is authoritative over a local backup', async () => {
+test('pbxSyncService: restores missing SIP secret from local backup without touching the PBX', async () => {
   const { syncExtensionsFromYeastarApi } = require('../dist/services/pbxSyncService');
   const { encryptSecret, decryptSecret } = require('../dist/services/credentialCrypto');
   const { BACKUPS_DIR } = require('../dist/config');
@@ -1509,15 +1526,16 @@ test('pbxSyncService: the PBX value is authoritative over a local backup', async
       verifySsl: false
     });
     assert.equal(res.success, true, res.message);
+    assert.match(res.message, /recovered from local backup/);
     const row = localSystemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?').get(ext);
-    assert.equal(decryptSecret(row.sip_password), hash, 'the PBX value is authoritative over a local backup');
+    assert.equal(decryptSecret(row.sip_password), 'BackupSecret47');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     cleanup();
   }
 });
 
-test('provisioning delivers the stored secret exactly as recorded', async () => {
+test('provisioning rejects 64-char web-hash secrets without claiming the PIN and succeeds once repaired', async () => {
   const express = require('express');
   const http = require('http');
   const localSystemDb = require('../dist/database/systemDb').default;
@@ -1553,35 +1571,44 @@ test('provisioning delivers the stored secret exactly as recorded', async () => 
   };
 
   try {
-    const first = await fetch(`${baseUrl}/api/v1/provision`, {
+    const rejected = await fetch(`${baseUrl}/api/v1/provision`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ code: pin })
     });
-    assert.equal(first.status, 200, 'the stored secret is delivered as-is');
-    const firstBody = await first.json();
-    const decrypted = decryptTransportEnvelope(firstBody.encrypted_sip, `${MSUITE_CLIENT_TOKEN}:${pin}`);
-    assert.equal(decrypted.password, 'd'.repeat(64));
-    assert.equal(decrypted.extension, ext);
+    assert.equal(rejected.status, 404, 'web-hash secret must never be returned to the client');
+    assert.equal((await rejected.json()).ok, false);
+    assert.equal(getActivePinForExtension(ext)?.code, pin, 'invalid secret must not consume the PIN');
 
-    const pin2 = replacePinForExtension(ext, new Date(Date.now() + 3600_000).toISOString());
+    localSystemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?')
+      .run(encryptSecret(ext), ext);
+    const placeholder = await fetch(`${baseUrl}/api/v1/provision`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ code: pin })
+    });
+    assert.equal(placeholder.status, 404, 'extension-number placeholder secret must never be returned to the client');
+    assert.equal(getActivePinForExtension(ext)?.code, pin, 'placeholder secret must not consume the PIN');
+
     localSystemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?')
       .run(encryptSecret('RealRecoverySecret44'), ext);
     const repaired = await fetch(`${baseUrl}/api/v1/provision`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ code: pin2 })
+      body: JSON.stringify({ code: pin })
     });
     assert.equal(repaired.status, 200);
     const body = await repaired.json();
-    assert.equal(decryptTransportEnvelope(body.encrypted_sip, `${MSUITE_CLIENT_TOKEN}:${pin2}`).password, 'RealRecoverySecret44');
+    const decrypted = decryptTransportEnvelope(body.encrypted_sip, `${MSUITE_CLIENT_TOKEN}:${pin}`);
+    assert.equal(decrypted.password, 'RealRecoverySecret44');
+    assert.equal(decrypted.extension, ext);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     cleanup();
   }
 });
 
-test('admin PIN flow issues a PIN for the stored secret without touching the PBX', async () => {
+test('admin PIN flow refuses web-hash secrets without generating or overwriting a PBX secret', async () => {
   const express = require('express');
   const http = require('http');
   const localSystemDb = require('../dist/database/systemDb').default;
@@ -1618,17 +1645,26 @@ test('admin PIN flow issues a PIN for the stored secret without touching the PBX
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   try {
-    const res = await fetch(`${baseUrl}/api/admin/pins`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ extension: ext, expiryHours: 1 })
-    });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.ok, true);
-    assert.match(String(body.code), /^\d{8}$/, 'a PIN is issued for the stored secret');
+    for (const payload of [
+      { extension: ext, expiryHours: 1 },
+      { extension: ext, expiryHours: 1, provisionSecret: true }
+    ]) {
+      const res = await fetch(`${baseUrl}/api/admin/pins`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      assert.equal(res.status, 400);
+      const body = await res.json();
+      assert.equal(body.code, 'SIP_SECRET_INVALID');
+      assert.equal(body.has_web_hash, true);
+      assert.equal(body.canProvision, undefined, 'handler must not offer to rotate PBX secrets');
+      assert.equal(body.secretAutoProvisioned, undefined);
+    }
     const stored = localSystemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?').get(ext);
     assert.equal(decryptSecret(stored.sip_password), webHash, 'stored extension data must be untouched');
+    const pin = localSystemDb.prepare('SELECT COUNT(*) AS c FROM softphone_pins WHERE extension = ?').get(ext);
+    assert.equal(Number(pin.c), 0, 'no PIN may be issued for an unusable secret');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     cleanup();
@@ -1636,7 +1672,7 @@ test('admin PIN flow issues a PIN for the stored secret without touching the PBX
 });
 
 
-test('pbxSyncService: the PBX-reported secret replaces the stored one', async () => {
+test('pbxSyncService: Yeastar hash-only response never overwrites an existing valid SIP secret', async () => {
   const { syncExtensionsFromYeastarApi } = require('../dist/services/pbxSyncService');
   const { encryptSecret, decryptSecret } = require('../dist/services/credentialCrypto');
   const localSystemDb = require('../dist/database/systemDb').default;
@@ -1673,8 +1709,8 @@ test('pbxSyncService: the PBX-reported secret replaces the stored one', async ()
     });
     assert.equal(result.success, true, result.message);
     const stored = localSystemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?').get(ext);
-    assert.equal(decryptSecret(stored.sip_password), yeastarHash,
-      'the PBX is authoritative: its reported secret replaces the stored one');
+    assert.equal(decryptSecret(stored.sip_password), originalSecret,
+      'hash-like PBX response must not erase or replace an existing valid SIP secret');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     localSystemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
