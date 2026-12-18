@@ -1237,3 +1237,256 @@ test('MSuite SIP contract: config sync, contacts, and presence auth match the de
     cleanup();
   }
 });
+
+function startJsonContractServer(handler) {
+  const http = require('node:http');
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      let body = {};
+      try { body = raw ? JSON.parse(raw) : {}; } catch {}
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const result = handler({ method: req.method, path: url.pathname, query: url.searchParams, body });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result ?? {}));
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plaintext SIP secrets', async () => {
+  const { syncExtensionsFromYeastarApi } = require('../dist/services/pbxSyncService');
+  const { encryptSecret, decryptSecret } = require('../dist/services/credentialCrypto');
+  const localSystemDb = require('../dist/database/systemDb').default;
+
+  const ext1 = '999941';
+  const ext2 = '999942';
+  const ext3 = '999943';
+  const hashOne = 'a'.repeat(64);
+  const hashTwo = 'b'.repeat(64);
+  const hashThree = 'c'.repeat(64);
+  const cleanup = () => {
+    localSystemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?)').run(ext1, ext2, ext3);
+  };
+  cleanup();
+
+  const insertExt = localSystemDb.prepare(
+    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, pbx_id) VALUES (?, ?, ?, ?, ?)'
+  );
+  insertExt.run(ext1, ext1, encryptSecret(hashOne), 'Hash One', 'pbx_legacy');
+  insertExt.run(ext2, ext2, encryptSecret(hashTwo), 'Hash Two', 'pbx_legacy');
+  insertExt.run(ext3, ext3, encryptSecret(hashThree), 'Hash Three', 'pbx_legacy');
+
+  const bulkItems = [
+    { number: ext1, username: 'One', registername: ext1, password: hashOne },
+    { number: ext2, username: 'Two', registername: ext2, password: hashTwo },
+    { number: ext3, username: 'Three', registername: ext3, password: hashThree }
+  ];
+  const singleItems = {
+    [ext1]: { number: ext1, username: 'One', registername: ext1, regpassword: 'RealSecretOne1' },
+    [ext2]: { number: ext2, username: 'Two', registername: ext2, password: hashTwo },
+    [ext3]: { number: ext3, username: 'Three', registername: ext3, password: hashThree }
+  };
+  const openApiSecrets = {
+    [ext1]: 'RealSecretOne1',
+    [ext2]: 'RealSecretTwo2',
+    [ext3]: hashThree
+  };
+  const seenPaths = [];
+  const server = await startJsonContractServer(({ path, query, body }) => {
+    seenPaths.push(`${path}${query.toString() ? `?${query.toString()}` : ''}`);
+    if (path.endsWith('/login')) return { status: 'Success', token: 'tok' };
+    if (path.endsWith('/extension/query')) {
+      const single = body.number || body.extid;
+      if (single && !String(single).endsWith('all')) {
+        return { extinfos: [singleItems[String(single)]].filter(Boolean) };
+      }
+      return { extinfos: bulkItems };
+    }
+    if (path === '/openapi/v1.0/extension/getpassword') {
+      const id = query.get('id');
+      return { password: openApiSecrets[id] ?? '' };
+    }
+    return {};
+  });
+
+  try {
+    const res = await syncExtensionsFromYeastarApi({
+      pbxId: 'pbx_contract',
+      type: 'yeastar_api',
+      host: '127.0.0.1',
+      port: server.address().port,
+      username: 'api',
+      secret: 'apipass',
+      protocol: 'http',
+      apiPath: 'api/v2.0.0',
+      verifySsl: false
+    });
+    assert.equal(res.success, true, res.message);
+    assert.match(res.message, /web-hash secret\(s\) replaced/);
+
+    const stored1 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext1);
+    const stored2 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext2);
+    const stored3 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext3);
+    assert.equal(decryptSecret(stored1.sip_password), 'RealSecretOne1', 'bulk web hash must be replaced via single query');
+    assert.equal(decryptSecret(stored2.sip_password), 'RealSecretTwo2', 'web hash must be replaced via openapi getpassword');
+    assert.equal(decryptSecret(stored3.sip_password), '', 'unresolvable web hash must be cleared, never stored/served');
+    assert.equal(stored1.pbx_id, 'pbx_contract');
+    assert.ok(seenPaths.some((p) => p.startsWith('/openapi/v1.0/extension/getpassword')), 'openapi getpassword must be attempted for hash-only extensions');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    cleanup();
+  }
+});
+
+test('provisioning rejects 64-char web-hash secrets without claiming the PIN and succeeds once repaired', async () => {
+  const express = require('express');
+  const http = require('http');
+  const localSystemDb = require('../dist/database/systemDb').default;
+  const { encryptSecret, decryptTransportEnvelope } = require('../dist/services/credentialCrypto');
+  const { assignUserLicense } = require('../dist/services/licenseService');
+  const { replacePinForExtension, getActivePinForExtension } = require('../dist/services/pinService');
+  const { MSUITE_CLIENT_TOKEN } = require('../dist/config');
+  const softphoneProvisionRouter = require('../dist/routes/softphoneProvision').default;
+
+  const ext = '999944';
+  const cleanup = () => {
+    localSystemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(ext);
+    localSystemDb.prepare('DELETE FROM user_licenses WHERE extension = ?').run(ext);
+    localSystemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  };
+  cleanup();
+  localSystemDb.prepare(
+    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active) VALUES (?, ?, ?, ?, 1)'
+  ).run(ext, ext, encryptSecret('d'.repeat(64)), 'Hash Recovery User');
+  assignUserLicense({ extension: ext, plan: 'standard', maxDevices: 0 });
+
+  const app = express();
+  app.use(express.json());
+  app.use(softphoneProvisionRouter);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const pin = replacePinForExtension(ext, new Date(Date.now() + 3600_000).toISOString());
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-CKM-Encryption': 'CKM-ENC-V1',
+    'X-CKM-App-Secret': MSUITE_CLIENT_TOKEN
+  };
+
+  try {
+    const rejected = await fetch(`${baseUrl}/api/v1/provision`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ code: pin })
+    });
+    assert.equal(rejected.status, 404, 'web-hash secret must never be returned to the client');
+    assert.equal((await rejected.json()).ok, false);
+    assert.equal(getActivePinForExtension(ext)?.code, pin, 'invalid secret must not consume the PIN');
+
+    localSystemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?')
+      .run(encryptSecret('RealRecoverySecret44'), ext);
+    const repaired = await fetch(`${baseUrl}/api/v1/provision`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ code: pin })
+    });
+    assert.equal(repaired.status, 200);
+    const body = await repaired.json();
+    const decrypted = decryptTransportEnvelope(body.encrypted_sip, `${MSUITE_CLIENT_TOKEN}:${pin}`);
+    assert.equal(decrypted.password, 'RealRecoverySecret44');
+    assert.equal(decrypted.extension, ext);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    cleanup();
+  }
+});
+
+test('admin PIN flow rotates a web-hash extension to a non-hex secret on confirmation', async () => {
+  const express = require('express');
+  const http = require('http');
+  const localSystemDb = require('../dist/database/systemDb').default;
+  const { encryptSecret, decryptSecret } = require('../dist/services/credentialCrypto');
+  const { assignUserLicense } = require('../dist/services/licenseService');
+  const adminRouter = require('../dist/routes/admin').default;
+
+  const ext = '999945';
+  const webHash = 'e'.repeat(64);
+  const pbxId = `pbx_contract_${Date.now()}`;
+  const sessionToken = `contract-admin-${Date.now()}`;
+  const updates = [];
+
+  const fakePbx = await startJsonContractServer(({ path, body }) => {
+    if (path.endsWith('/login')) return { status: 'Success', token: 'tok' };
+    if (path.endsWith('/extension/update')) {
+      updates.push(body);
+      return { status: 'Success' };
+    }
+    if (path.endsWith('/system/apply')) return { status: 'Success' };
+    return {};
+  });
+
+  const adminUser = localSystemDb.prepare('SELECT id, role, permissions FROM admin_users WHERE is_active = 1 ORDER BY id LIMIT 1').get();
+  assert.ok(adminUser, 'test database must have an admin user');
+
+  const cleanup = () => {
+    localSystemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(ext);
+    localSystemDb.prepare('DELETE FROM user_licenses WHERE extension = ?').run(ext);
+    localSystemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+    localSystemDb.prepare('DELETE FROM pbx_instances WHERE id = ?').run(pbxId);
+    localSystemDb.prepare('DELETE FROM admin_sessions WHERE token = ?').run(sessionToken);
+  };
+  cleanup();
+  localSystemDb.prepare(`
+    INSERT INTO pbx_instances (id, name, host, sip_port, sip_transport, pbx_type, api_host, api_port, api_protocol, api_path, api_user, api_secret, verify_ssl, is_active, auto_sync_enabled)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(pbxId, 'Contract Yeastar', '127.0.0.1', 5060, 'UDP', 'yeastar_api', '127.0.0.1', fakePbx.address().port, 'http', 'api/v2.0.0', 'api', encryptSecret('apipass'), 0, 1, 0);
+  localSystemDb.prepare(
+    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, pbx_id, is_active) VALUES (?, ?, ?, ?, ?, 1)'
+  ).run(ext, ext, encryptSecret(webHash), 'Hash Rotate User', pbxId);
+  assignUserLicense({ extension: ext, plan: 'standard', maxDevices: 0 });
+  localSystemDb.prepare('INSERT INTO admin_sessions (token, user_id, expires_at) VALUES (?, ?, ?)')
+    .run(sessionToken, adminUser.id, new Date(Date.now() + 3600_000).toISOString());
+
+  const app = express();
+  app.use(express.json());
+  app.use(adminRouter);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const first = await fetch(`${baseUrl}/api/admin/pins`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ extension: ext, expiryHours: 1 })
+    });
+    assert.equal(first.status, 400);
+    const firstBody = await first.json();
+    assert.equal(firstBody.code, 'SIP_SECRET_MISSING');
+    assert.equal(firstBody.canProvision, true);
+    assert.equal(firstBody.has_web_hash, true);
+    assert.equal(updates.length, 0, 'must not rotate the PBX secret without confirmation');
+
+    const second = await fetch(`${baseUrl}/api/admin/pins`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ extension: ext, expiryHours: 1, provisionSecret: true })
+    });
+    assert.equal(second.status, 200);
+    const secondBody = await second.json();
+    assert.equal(secondBody.ok, true);
+    assert.equal(secondBody.secretAutoProvisioned, true);
+    assert.match(secondBody.code, /^\d{8}$/);
+    assert.equal(updates.length, 1);
+    const newSecret = String(updates[0].registerpassword || '');
+    assert.ok(newSecret.length >= 8 && newSecret.length !== 64, 'rotated secret must not be a 64-char web hash');
+    const stored = localSystemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?').get(ext);
+    assert.equal(decryptSecret(stored.sip_password), newSecret);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => fakePbx.close(resolve));
+    cleanup();
+  }
+});

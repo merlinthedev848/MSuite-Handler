@@ -74,6 +74,21 @@ export function isWebSha256Hash(value: string | null | undefined): boolean {
 }
 
 /**
+ * MSuite SIP explicitly rejects any 64-character hex value as a "web portal
+ * hash" before attempting SIP registration. The handler must therefore never
+ * store such a value as a provisionable SIP secret and must not return it from
+ * provisioning; real SIP secrets come from the PBX or are rotated to a
+ * non-hex value on the PBX first.
+ */
+export function isUsableSipSecret(value: string | null | undefined): boolean {
+  const s = String(value ?? '').trim();
+  if (!s) return false;
+  if (isWebSha256Hash(s)) return false;
+  if (/^<.*>$/.test(s)) return false;
+  return true;
+}
+
+/**
  * Encrypts a credential string for at-rest storage in system.db.
  * Idempotent: already-encrypted values ("enc:v1:...") are returned unchanged.
  */

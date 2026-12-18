@@ -474,7 +474,9 @@ if (adminUserCount === 0) {
   `).run(initialUser, hash, salt, 'System Administrator', allPermissions);
 }
 
-// Sanitize any stale 64-character SHA-256 web hashes & migrate all plaintext credentials to AES-256-GCM at rest
+// Migrate plaintext credentials to AES-256-GCM at rest. 64-character web
+// hashes are not blindly wiped here; PBX sync and admin provisioning flows
+// detect/replace them because MSuite SIP rejects such values.
 try {
   const allExts = systemDb.prepare('SELECT extension, sip_password FROM extensions').all() as { extension: string; sip_password: string }[];
   let migratedExtCount = 0;
@@ -484,7 +486,7 @@ try {
       const raw = String(row.sip_password || '').trim();
       if (!raw) continue;
       const plain = decryptSecret(raw);
-      // A 64-character hex value is a perfectly valid SIP secret, so it is kept.
+      // Preserve stored values here; usability checks happen in PBX sync and PIN/provisioning flows.
       if (!isEncryptedSecret(raw)) {
         updExtStmt.run(encryptSecret(plain), row.extension);
         migratedExtCount++;

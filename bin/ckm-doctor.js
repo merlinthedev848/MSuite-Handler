@@ -206,10 +206,53 @@ function checkExtensions(db) {
   }
   if (decryptSecret && active.length > 0) {
     const undecryptable = active.filter((r) => String(r.sip_password || '').startsWith('enc:v1:') && !decryptSecret(r.sip_password).trim());
-    if (undecryptable.length === 0) pass('SIP secrets', `all ${active.length} active extensions decrypt`);
-    else fail('SIP secrets', `${undecryptable.length}/${active.length} active extensions cannot be decrypted (wrong APP_SECRET_KEY/DATA_ENCRYPTION_KEY). e.g. ${undecryptable.slice(0, 5).map((r) => r.extension).join(', ')}`);
+    if (undecryptable.length > 0) {
+      fail('SIP secrets', `${undecryptable.length}/${active.length} active extensions cannot be decrypted (wrong APP_SECRET_KEY/DATA_ENCRYPTION_KEY). e.g. ${undecryptable.slice(0, 5).map((r) => r.extension).join(', ')}`);
+    }
+    const webHashes = active.filter((r) => {
+      const plain = decryptSecret(r.sip_password || '').trim();
+      return /^[a-f0-9]{64}$/i.test(plain);
+    });
+    if (webHashes.length > 0) {
+      fail('SIP secrets', `${webHashes.length}/${active.length} active extensions store a 64-char web hash which MSuite SIP rejects before SIP registration. e.g. ${webHashes.slice(0, 8).map((r) => r.extension).join(', ')} - sync from PBX or use Generate PIN to rotate the secret`);
+    } else if (undecryptable.length === 0) {
+      const missing = active.filter((r) => !decryptSecret(r.sip_password || '').trim());
+      if (missing.length > 0) {
+        fail('SIP secrets', `${missing.length}/${active.length} active extensions have no stored SIP secret. e.g. ${missing.slice(0, 8).map((r) => r.extension).join(', ')}`);
+      } else {
+        pass('SIP secrets', `all ${active.length} active extensions have usable decrypted SIP secrets`);
+      }
+    }
   }
   return rows;
+}
+
+function checkPbx(db) {
+  if (!db) return;
+  try {
+    const instances = all(db, 'SELECT id, name, pbx_type, host, api_host, api_port, is_active, auto_sync_enabled, last_sync_at, last_sync_status FROM pbx_instances ORDER BY id');
+    if (!instances.length) {
+      info('PBX instances', 'none in pbx_instances (legacy server_config sync path)');
+      return;
+    }
+    const summary = instances.map((i) => {
+      const host = i.api_host || i.host || '(no host)';
+      const status = i.last_sync_status || 'never';
+      return `${i.id}/${i.name || 'unnamed'}: type=${i.pbx_type} host=${host}:${i.api_port || ''} active=${i.is_active} auto=${i.auto_sync_enabled} lastSync=${status}`;
+    }).join('; ');
+    info('PBX instances', summary);
+    const extRows = all(db, "SELECT extension, pbx_id FROM extensions WHERE is_active = 1");
+    if (extRows.length > 0) {
+      const byPbx = {};
+      for (const row of extRows) {
+        const key = row.pbx_id || 'default';
+        byPbx[key] = (byPbx[key] || 0) + 1;
+      }
+      info('Extensions per PBX', Object.entries(byPbx).map(([k, v]) => `${k}=${v}`).join(' '));
+    }
+  } catch (err) {
+    info('PBX instances', err.message);
+  }
 }
 
 function checkLicenses(db) {
@@ -311,6 +354,7 @@ function checkHttp() {
   checkConfig();
   const db = checkDatabase();
   checkExtensions(db);
+  checkPbx(db);
   checkLicenses(db);
   checkPins(db);
   await checkHttp();

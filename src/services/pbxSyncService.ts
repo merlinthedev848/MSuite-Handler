@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, PbxInstanceRow } from '../types/models';
 import { broadcastDeviceLog } from './telemetryStream';
-import { encryptSecret, decryptSecret } from './credentialCrypto';
+import { encryptSecret, decryptSecret, isUsableSipSecret, isWebSha256Hash } from './credentialCrypto';
 import { evaluateOfflineTransitions } from './alertService';
 
 export interface PbxSyncConfig {
@@ -297,7 +297,8 @@ export async function syncExtensionsFromYeastarApi(
     return { success: true, count: 0, message: 'Connected to Yeastar PBX via REST API, but no extensions were returned.' };
   }
 
-  // Helper to sanitize SIP secret: stores whatever the PBX returns.
+  // Helper to sanitize SIP secret: usable plaintext secrets only. 64-char
+  // SHA-256 values are Yeastar web-portal hashes that MSuite SIP rejects.
   const cleanAndDecode = (val: string): string => {
     const trimmed = (val || '').trim();
     if (!trimmed) return '';
@@ -329,7 +330,7 @@ export async function syncExtensionsFromYeastarApi(
     for (const raw of candidates) {
       if (raw === undefined || raw === null) continue;
       const cleaned = cleanAndDecode(String(raw));
-      if (cleaned) return cleaned;
+      if (isUsableSipSecret(cleaned)) return cleaned;
     }
     return '';
   };
@@ -347,11 +348,14 @@ export async function syncExtensionsFromYeastarApi(
   // Load existing encrypted secrets from system.db in one fast query so we never waste HTTP calls
   // re-probing extensions that already have valid encrypted secrets stored locally.
   const existingSecretsMap = new Map<string, string>();
+  const persistedHashExtensions = new Set<string>();
   const existingRows = systemDb.prepare('SELECT extension, sip_password FROM extensions').all() as { extension: string; sip_password: string }[];
   for (const r of existingRows) {
     const plain = decryptSecret(r.sip_password || '').trim();
-    if (plain) {
+    if (isUsableSipSecret(plain)) {
       existingSecretsMap.set(r.extension, plain);
+    } else if (isWebSha256Hash(plain)) {
+      persistedHashExtensions.add(r.extension);
     }
   }
 
@@ -371,8 +375,10 @@ export async function syncExtensionsFromYeastarApi(
     // 1. Check direct SIP registration secret properties from bulk response
     let sipPassword = extractSipPassword(item);
 
-    // 2. If bulk response didn't include plaintext password and we don't already have one stored,
-    //    probe single-extension endpoints ONCE to check if this firmware exposes plaintext passwords.
+    // 2. If bulk response didn't include plaintext password (or only a 64-hex
+    //    web hash) and we don't already have a real secret stored, probe
+    //    single-extension endpoints to see if this firmware exposes plaintext
+    //    passwords.
     if (!sipPassword && !existingSecretsMap.has(extNumber)) {
       if (!singleQueryChecked || singleQuerySupportsPlaintext) {
         singleQueryChecked = true;
@@ -380,10 +386,14 @@ export async function syncExtensionsFromYeastarApi(
           try {
             const singleQuery = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/query`, 'POST', payload, token, verifySsl, 3500);
             const singleInfo = (singleQuery?.extinfos && singleQuery.extinfos[0]) || (singleQuery?.data && singleQuery.data[0]) || singleQuery;
-            const cand = extractSipPassword(singleInfo);
-            if (cand) {
-              sipPassword = cand;
+            if (singleInfo && typeof singleInfo === 'object' && singleQuery?.status !== 'Error' && !singleQuery?.error) {
+              // The endpoint answered with extension data; keep using it for
+              // other extensions even if this one only returned a web hash.
               singleQuerySupportsPlaintext = true;
+              const cand = extractSipPassword(singleInfo);
+              if (isUsableSipSecret(cand)) {
+                sipPassword = cand;
+              }
               break;
             }
           } catch {}
@@ -394,11 +404,11 @@ export async function syncExtensionsFromYeastarApi(
         openApiGetPassChecked = true;
         try {
           const pwRes = await pbxHttpRequest(activeProto, host, activePort, `/openapi/v1.0/extension/getpassword?id=${extNumber}&type=reg_password`, 'GET', undefined, token, verifySsl, 3500);
-          if (pwRes && pwRes.password) {
-            const cand = cleanAndDecode(String(pwRes.password));
-            if (cand) {
+          if (pwRes && (pwRes.password !== undefined || pwRes.status === 'Success' || pwRes.errcode === 0)) {
+            openApiGetPassSupported = true;
+            const cand = cleanAndDecode(String(pwRes.password || ''));
+            if (isUsableSipSecret(cand)) {
               sipPassword = cand;
-              openApiGetPassSupported = true;
             }
           }
         } catch {}
@@ -435,6 +445,8 @@ export async function syncExtensionsFromYeastarApi(
   // 3. STRICT READ-ONLY SYNC: Never modify or rotate extension passwords on the live PBX during sync.
   //    Insert or update extension metadata in system.db while preserving any existing encrypted secrets.
   const pbxId = config.pbxId || 'default';
+  let repairedHashCount = 0;
+  let clearedHashCount = 0;
   const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
     const stmt = systemDb.prepare(`
       INSERT INTO extensions (
@@ -458,11 +470,16 @@ export async function syncExtensionsFromYeastarApi(
     for (const ext of exts) {
       const existingPlain = existingSecretsMap.get(ext.extension) || '';
       const incomingPlain = String(ext.password || '').trim();
-      const hasValidIncoming = Boolean(incomingPlain);
+      const hasValidIncoming = isUsableSipSecret(incomingPlain);
 
       const finalStoredSecret = hasValidIncoming
         ? encryptSecret(incomingPlain)
-        : (existingPlain ? encryptSecret(existingPlain) : '');
+        : (isUsableSipSecret(existingPlain) ? encryptSecret(existingPlain) : '');
+
+      if (persistedHashExtensions.has(ext.extension)) {
+        if (hasValidIncoming) repairedHashCount++;
+        else clearedHashCount++;
+      }
 
       stmt.run(
         ext.extension,
@@ -497,12 +514,15 @@ export async function syncExtensionsFromYeastarApi(
   } catch {}
 
   const elapsedSec = ((Date.now() - syncStartedAt) / 1000).toFixed(2);
-  const totalWithSecrets = extensions.filter(ext => Boolean(ext.password || existingSecretsMap.has(ext.extension))).length;
-  const summaryMsg = `Read-only sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; PBX passwords untouched).`;
+  const totalWithSecrets = extensions.filter(ext => isUsableSipSecret(ext.password || '') || existingSecretsMap.has(ext.extension)).length;
+  const hashNote = (repairedHashCount || clearedHashCount)
+    ? `; ${repairedHashCount} web-hash secret(s) replaced with real SIP secret(s), ${clearedHashCount} invalid web hash(es) cleared`
+    : '';
+  const summaryMsg = `Read-only sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; PBX passwords untouched${hashNote}).`;
 
   broadcastDeviceLog('PBX', 'SUCCESS', `[Fast Sync] ${summaryMsg}`, {
     deviceIdentifier: host,
-    metadata: { count: extensions.length, totalWithSecrets, elapsedSec }
+    metadata: { count: extensions.length, totalWithSecrets, elapsedSec, repairedHashCount, clearedHashCount }
   });
 
   return {
@@ -691,6 +711,7 @@ export async function syncExtensionsFromAsterisk(
       }
 
       const pbxId = ami.pbxId || 'default';
+      let clearedHashCount = 0;
       const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
         const getExistingStmt = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?');
         const stmt = systemDb.prepare(`
@@ -704,24 +725,28 @@ export async function syncExtensionsFromAsterisk(
         `);
         for (const ext of exts) {
           const existingRow = getExistingStmt.get(ext.extension) as { sip_password?: string } | undefined;
-          const existingPlain = decryptSecret(existingRow?.sip_password || '');
+          const existingPlain = decryptSecret(existingRow?.sip_password || '').trim();
           const incomingPlain = String(ext.password || '').trim();
-          // Keep whatever the PBX provided; only fall back to the stored value when it gave none.
-          const finalStoredSecret = incomingPlain
+          // Only store real plaintext secrets. A 64-char hex web hash is not a
+          // usable SIP password for MSuite SIP; keep a valid stored secret if
+          // the PBX gave none.
+          const finalStoredSecret = isUsableSipSecret(incomingPlain)
             ? encryptSecret(incomingPlain)
-            : (existingPlain ? encryptSecret(existingPlain) : '');
+            : (isUsableSipSecret(existingPlain) ? encryptSecret(existingPlain) : '');
+          if (isWebSha256Hash(existingPlain) && finalStoredSecret === '') clearedHashCount++;
           stmt.run(ext.extension, ext.username, finalStoredSecret, ext.displayName, ext.email || '', pbxId);
         }
       });
 
       syncTx(found);
       const added = found.length;
-      const withSecrets = found.filter(ext => ext.password).length;
+      const withSecrets = found.filter(ext => isUsableSipSecret(ext.password || '')).length;
+      const hashNote = clearedHashCount ? `; ${clearedHashCount} invalid web hash(es) cleared` : '';
 
       resolve({
         success: true,
         count: added,
-        message: `Successfully synced ${added} extension(s) from Asterisk/PBX AMI (${withSecrets} with SIP secrets).`
+        message: `Successfully synced ${added} extension(s) from Asterisk/PBX AMI (${withSecrets} with SIP secrets${hashNote}).`
       });
     };
 
@@ -881,7 +906,7 @@ function parsePeerSecrets(raw: string): Map<string, string> {
       const kv = content.match(/^(?:password|secret)\s*=\s*(.+)$/i);
       if (kv && current) {
         const value = kv[1].trim();
-        if (value && !/^<.*>$/.test(value)) secrets.set(current, value);
+        if (isUsableSipSecret(value)) secrets.set(current, value);
       }
       continue;
     }
@@ -897,7 +922,7 @@ function parsePeerSecrets(raw: string): Map<string, string> {
     }
 
     const secret = trimmed.match(/^Secret\s*:\s*(\S+)/i) || trimmed.match(/^password\s*:\s*(\S+)/i);
-    if (secret && current && secret[1] && !/^<.*>$/.test(secret[1])) {
+    if (secret && current && isUsableSipSecret(secret[1])) {
       secrets.set(current, secret[1]);
     }
   }
@@ -915,6 +940,7 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
   const addOrUpdateExt = (ext: string, name?: string, email?: string, password?: string) => {
     const cleanExt = ext.trim().replace(/^SIP\//i, '').replace(/^PJSIP\//i, '');
     if (!/^\d{2,8}$/.test(cleanExt)) return;
+    const cleanPassword = isUsableSipSecret(password) ? String(password).trim() : '';
 
     let existing = extMap.get(cleanExt);
     if (!existing) {
@@ -922,7 +948,7 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
         extension: cleanExt,
         username: cleanExt,
         displayName: name || `Extension ${cleanExt}`,
-        password: password || '',
+        password: cleanPassword,
         email: email || ''
       };
       extMap.set(cleanExt, existing);
@@ -933,8 +959,8 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
       if (email && !existing.email) {
         existing.email = email;
       }
-      if (password && !existing.password) {
-        existing.password = password;
+      if (cleanPassword && !existing.password) {
+        existing.password = cleanPassword;
       }
     }
   };
@@ -1259,7 +1285,7 @@ export async function bulkProvisionMissingYeastarSecrets(
 
   for (const row of allExts) {
     const plain = decryptSecret(row.sip_password || '').trim();
-    if (!plain) {
+    if (!isUsableSipSecret(plain)) {
       missingExts.push(row.extension);
     } else {
       skipped++;

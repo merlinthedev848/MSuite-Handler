@@ -1515,7 +1515,7 @@
       } else if (extSortKey === 'bound_handsets') {
         cmp = (Number(a.bound_handsets) || 0) - (Number(b.bound_handsets) || 0);
       } else if (extSortKey === 'sip_password') {
-        const rank = (e) => (e.password_missing || !e.sip_password) ? 1 : 2;
+        const rank = (e) => e.has_web_hash ? 0 : ((e.password_missing || !e.sip_password) ? 1 : 2);
         cmp = rank(a) - rank(b);
       } else if (extSortKey === 'status') {
         const sa = `${a.is_active ? '1' : '0'}:${String(a.pbx_status || '').toLowerCase()}`;
@@ -1612,7 +1612,9 @@
           ` : (ext.email ? `<span style="font-weight: 500; color: #0369a1; font-size: 12px;">${escapeHtml(ext.email)}</span>` : '<span class="text-muted">&mdash;</span>')}
         </td>
         <td>
-          ${(ext.password_missing || !ext.sip_password) ? `
+          ${ext.has_web_hash ? `
+            <span class="badge badge-danger" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Invalid 64-char web hash rejected by MSuite SIP. Click to set real SIP password or use PIN to rotate.">⚠️ Web Hash</span>
+          ` : (ext.password_missing || !ext.sip_password) ? `
             <span class="badge badge-warning" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="No SIP registration password stored. Click to set.">⚠️ No Secret</span>
           ` : `
             <div class="ext-secret-cell" style="display:inline-flex; align-items:center; gap:4px;">
@@ -1682,7 +1684,7 @@
       }).length);
     }
     if (elLic) elLic.textContent = String(allExts.filter(e => e.license_key && e.license_status === 'active').length);
-    if (elSec) elSec.textContent = String(allExts.filter(e => e.sip_password && !e.password_missing).length);
+    if (elSec) elSec.textContent = String(allExts.filter(e => e.sip_password && !e.has_web_hash && !e.password_missing).length);
   }
 
   window.toggleExtSecretReveal = function(extNum) {
@@ -2120,15 +2122,27 @@
 
   window.generatePin = async (ext) => {
 
-    const res = await fetchJson('/api/admin/pins', {
+    const requestPin = (provisionSecret) => fetchJson('/api/admin/pins', {
 
       method: 'POST',
 
       headers: { 'Content-Type': 'application/json' },
 
-      body: JSON.stringify({ extension: ext, expiryHours: 72 })
+      body: JSON.stringify(provisionSecret ? { extension: ext, expiryHours: 72, provisionSecret: true } : { extension: ext, expiryHours: 72 })
 
     });
+
+    let res = await requestPin(false);
+
+    // The PBX hides the SIP password or returns a web hash: offer to set a new
+    // non-hex secret for this extension only.
+    if (res && !res.ok && res.code === 'SIP_SECRET_MISSING' && res.canProvision) {
+
+      if (!confirm(`${res.error}\n\nSet a new SIP secret on the PBX for Ext ${ext} now?`)) return;
+
+      res = await requestPin(true);
+
+    }
 
     if (res && res.ok) {
 
@@ -10869,7 +10883,7 @@
       }).length;
       const offline = Math.max(total - online, 0);
       const licensed = exts.filter(e => e.license_key && e.license_status === 'active').length;
-      const secretsReady = exts.filter(e => e.sip_password && !e.password_missing).length;
+      const secretsReady = exts.filter(e => e.sip_password && !e.has_web_hash && !e.password_missing).length;
 
       const pctOnline = total > 0 ? Math.round((online / total) * 100) : 0;
       const pctLicensed = total > 0 ? Math.round((licensed / total) * 100) : 0;

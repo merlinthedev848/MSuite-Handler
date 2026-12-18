@@ -27,7 +27,7 @@ import {
   syncLicensesFromAccountsServer
 } from '../services/licenseService';
 import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, resolvePbxSyncPort, updatePbxSyncSchedule, generateStrongSipSecret, pushExtensionSecretToYeastar, bulkProvisionMissingYeastarSecrets } from '../services/pbxSyncService';
-import { encryptSecret, decryptSecret } from '../services/credentialCrypto';
+import { encryptSecret, decryptSecret, isUsableSipSecret, isWebSha256Hash } from '../services/credentialCrypto';
 import {
   getActivePinForExtension,
   replacePinForExtension,
@@ -1230,12 +1230,14 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
   const presenceMap = getPresenceMap();
   const rows = rawRows.map(r => {
     const decryptedPass = decryptSecret(String(r.sip_password || '')).trim();
-    const passwordMissing = !decryptedPass ? 1 : 0;
+    const hasWebHash = isWebSha256Hash(decryptedPass) ? 1 : 0;
+    const passwordMissing = !isUsableSipSecret(decryptedPass) ? 1 : 0;
     const pState = presenceMap.get(String(r.extension));
     return {
       ...r,
       active_pin: decryptPinCode(r.active_pin) || null,
       sip_password: canViewSecret && !passwordMissing ? decryptedPass : '',
+      has_web_hash: hasWebHash,
       password_missing: passwordMissing,
       secret_encrypted_at_rest: String(r.sip_password || '').startsWith('enc:v1:') ? 1 : 0,
       presence_status: pState ? pState.status : null,
@@ -1392,7 +1394,7 @@ router.delete('/api/admin/extensions/:ext', adminAuth, requirePermission('manage
 
 // 3. Generate 8-Digit Softphone PIN (requires active per-user license)
 router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions'), async (req: Request, res: Response) => {
-  const { extension, expiryHours, issueLicense } = req.body;
+  const { extension, expiryHours, issueLicense, provisionSecret } = req.body;
   const cleanExt = String(extension || '').trim();
   if (!EXTENSION_RE.test(cleanExt)) {
     return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
@@ -1419,14 +1421,68 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
     });
   }
 
-  let extPass = decryptSecret(owned.sip_password || '').trim();
-  const isMissingOrInvalidSecret = !extPass;
+  const storedPass = decryptSecret(owned.sip_password || '').trim();
+  const storedWebHash = isWebSha256Hash(storedPass);
+  const isMissingOrInvalidSecret = !isUsableSipSecret(storedPass);
+  let secretAutoProvisioned = false;
 
   if (isMissingOrInvalidSecret) {
-    return res.status(400).json({
-      ok: false,
-      code: 'SIP_SECRET_MISSING',
-      error: `Extension ${cleanExt} has no SIP secret stored in CKM Handler. Sync it from the PBX or set the extension's SIP password in its settings.`
+    // The PBX may return a 64-char SHA-256 web hash instead of the real SIP
+    // secret. MSuite SIP rejects such values, so obtain a new non-hex secret
+    // for THIS ONE extension on the PBX only after explicit admin confirmation.
+    const pbxId = owned.pbx_id || 'default';
+    const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(pbxId) as PbxInstanceRow | undefined;
+    const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+    const pbxType = String(inst?.pbx_type || cfg?.pbx_type || '');
+    const apiHost = String(inst?.api_host || inst?.host || cfg?.api_host || cfg?.pbx_server || '').trim();
+    const apiUser = String(inst?.api_user || cfg?.api_user || '').trim();
+    const apiSecret = decryptSecret(inst?.api_secret || cfg?.api_secret || '').trim();
+    const canProvision = pbxType === 'yeastar_api' && Boolean(apiHost && apiUser && apiSecret);
+    const issueDescription = storedWebHash
+      ? 'stores a 64-character web hash instead of a real SIP secret'
+      : 'has no SIP secret stored in CKM Handler';
+
+    const confirmed = provisionSecret === true || provisionSecret === 1 || String(provisionSecret) === 'true';
+    if (!confirmed || !canProvision) {
+      return res.status(400).json({
+        ok: false,
+        code: 'SIP_SECRET_MISSING',
+        canProvision,
+        has_web_hash: storedWebHash,
+        error: canProvision
+          ? `Extension ${cleanExt} ${issueDescription}. Confirm to set a new SIP secret on the PBX for this extension only - phones using it must be reprovisioned afterwards.`
+          : `Extension ${cleanExt} ${issueDescription}. Enter the extension's existing SIP password in its settings, or configure Yeastar REST API credentials so the handler can set one.`
+      });
+    }
+
+    const generatedSecret = generateStrongSipSecret();
+    const pushRes = await pushExtensionSecretToYeastar(
+      {
+        pbxId,
+        type: 'yeastar_api',
+        host: apiHost,
+        port: resolvePbxSyncPort(pbxType, inst?.api_port ?? cfg?.api_port, { type: inst?.pbx_type ?? cfg?.pbx_type, port: inst?.api_port ?? cfg?.api_port }),
+        username: apiUser,
+        secret: apiSecret,
+        protocol: ((inst?.api_protocol || cfg?.api_protocol || 'https') === 'http' ? 'http' : 'https'),
+        apiPath: (inst?.api_path || cfg?.api_path || undefined),
+        verifySsl: Boolean(inst?.verify_ssl ?? cfg?.verify_ssl ?? 0)
+      },
+      cleanExt,
+      generatedSecret
+    );
+    if (!pushRes.ok) {
+      return res.status(400).json({
+        ok: false,
+        code: 'SIP_SECRET_PROVISION_FAILED',
+        error: `Could not set a new SIP secret for Ext ${cleanExt} on the PBX: ${pushRes.error}`
+      });
+    }
+    systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(encryptSecret(generatedSecret), cleanExt);
+    secretAutoProvisioned = true;
+    broadcastDeviceLog('PBX', 'SUCCESS', `[Secret Provisioned] New SIP secret set on the PBX for Ext ${cleanExt} (single extension, confirmed by admin).`, {
+      deviceIdentifier: `Ext ${cleanExt}`,
+      ipAddress: req.ip
     });
   }
 
@@ -1440,10 +1496,10 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
   const pin = replacePinForExtension(cleanExt, expiresAt);
   const pinRef = pinLogReference(pin);
 
-  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[PIN Generated] 8-digit setup PIN ref ${pinRef} issued for Ext ${cleanExt}`, {
+  broadcastDeviceLog('SOFTPHONE', 'SUCCESS', `[PIN Generated] 8-digit setup PIN ref ${pinRef} issued for Ext ${cleanExt}${secretAutoProvisioned ? ' (new SIP secret set on the PBX for this extension)' : ''}`, {
     deviceIdentifier: `Ext ${cleanExt}`,
     ipAddress: req.ip,
-    metadata: { pinRef, expiresAt }
+    metadata: { pinRef, expiresAt, secretAutoProvisioned }
   });
 
   return res.json({
@@ -1451,7 +1507,10 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
     code: pin,
     extension: cleanExt,
     expiresAt,
-    message: `8-digit PIN ${pin} generated for extension ${cleanExt}.`
+    secretAutoProvisioned,
+    message: secretAutoProvisioned
+      ? `8-digit PIN ${pin} generated for extension ${cleanExt} (a new SIP secret was set on the PBX for this extension - reprovision its phones).`
+      : `8-digit PIN ${pin} generated for extension ${cleanExt}.`
   });
 });
 
@@ -1468,6 +1527,9 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
   }
   if (sipPassword && !String(sipPassword).trim()) {
     return res.status(400).json({ ok: false, error: 'SIP password cannot be blank. Leave it empty to generate one.' });
+  }
+  if (sipPassword && !isUsableSipSecret(String(sipPassword))) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'A 64-character hex value or placeholder cannot be used as a SIP password because MSuite SIP rejects it. Enter the real plaintext SIP secret or rotate the extension secret.' });
   }
 
   const serverCfg = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
@@ -1527,6 +1589,16 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
       SET display_name = ?, sip_password = ?
       WHERE extension = ?
     `).run(extRecord.display_name, extRecord.sip_password, cleanExt);
+  }
+
+  const quickSecret = decryptSecret(extRecord.sip_password || '').trim();
+  if (!isUsableSipSecret(quickSecret)) {
+    return res.status(400).json({
+      ok: false,
+      code: 'SIP_SECRET_MISSING',
+      has_web_hash: isWebSha256Hash(quickSecret),
+      error: `Extension ${cleanExt} has no usable SIP secret stored (missing or a 64-character web hash). Set the real SIP password or use Generate PIN to rotate it on the PBX.`
+    });
   }
 
   // 3. Ensure extension has an active per-user license (auto-issue if missing during quick-provision unless explicitly disabled)
@@ -3268,6 +3340,9 @@ router.post('/api/admin/extensions/import-csv', adminAuth, requirePermission('ma
         skipped++;
         continue;
       }
+      if (!isUsableSipSecret(pass)) {
+        pass = '';
+      }
       const encPass = pass ? encryptSecret(pass) : '';
       const existing = getExtStmt.get(ext);
       if (existing) {
@@ -3320,7 +3395,7 @@ router.post('/api/admin/extensions/:ext/email-pin', adminAuth, requirePermission
   }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
-  if (!plainPass) {
+  if (!isUsableSipSecret(plainPass)) {
     return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no valid SIP secret stored yet.` });
   }
 
