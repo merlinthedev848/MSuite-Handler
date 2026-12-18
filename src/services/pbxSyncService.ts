@@ -492,21 +492,25 @@ export async function syncExtensionsFromYeastarApi(
   };
 
   const extractSipPassword = (obj: Record<string, any> | null | undefined): string => {
-    if (!obj || typeof obj !== 'object') return '';
-    const candidates = [
-      obj.regpassword,
-      obj.reg_password,
-      obj.registerpassword,
-      obj.registration_password,
-      obj.register_password,
-      obj.sip_password,
-      obj.sippassword,
-      obj.secret,
-      obj.password,
-    ];
-    for (const raw of candidates) {
-      if (raw === undefined || raw === null) continue;
-      const cleaned = cleanAndDecode(String(raw));
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return '';
+    // Prefer registration/SIP-specific keys over generic web `password` fields,
+    // and scan case-insensitively so camelCase keys (regPassword, etc.) work too.
+    const keyScore = (key: string): number => {
+      const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (!normalized) return -1;
+      if (/((?:reg|register|registration|sip|auth).*(?:pass|pwd|secret))|((?:pass|pwd|secret).*(?:reg|register|registration|sip|auth))/.test(normalized)) return 3;
+      if (normalized === 'secret' || normalized.endsWith('secret')) return 2;
+      if (normalized === 'password' || normalized === 'passwd' || normalized === 'pass' || normalized === 'pwd') return 1;
+      if (normalized.includes('password') || normalized.includes('passwd')) return 1;
+      return -1;
+    };
+    const candidates = Object.entries(obj)
+      .filter(([, value]) => typeof value === 'string' || typeof value === 'number')
+      .map(([key, value]) => ({ key, value: String(value), score: keyScore(key) }))
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => b.score - a.score);
+    for (const candidate of candidates) {
+      const cleaned = cleanAndDecode(candidate.value);
       if (isUsableSipSecret(cleaned)) return cleaned;
     }
     return '';
@@ -562,7 +566,7 @@ export async function syncExtensionsFromYeastarApi(
         for (const payload of [{ number: extNumber }, { extid: extNumber }]) {
           try {
             const singleQuery = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/query`, 'POST', payload, token, verifySsl, 3500);
-            const singleInfo = (singleQuery?.extinfos && singleQuery.extinfos[0]) || (singleQuery?.data && singleQuery.data[0]) || singleQuery;
+            const singleInfo = (singleQuery?.extinfos && singleQuery.extinfos[0]) || (singleQuery?.data && singleQuery.data[0]) || singleQuery?.extinfo || singleQuery?.extension || singleQuery;
             if (singleInfo && typeof singleInfo === 'object' && singleQuery?.status !== 'Error' && !singleQuery?.error) {
               // The endpoint answered with extension data; keep using it for
               // other extensions even if this one only returned a web hash.
@@ -581,9 +585,9 @@ export async function syncExtensionsFromYeastarApi(
         openApiGetPassChecked = true;
         try {
           const pwRes = await pbxHttpRequest(activeProto, host, activePort, `/openapi/v1.0/extension/getpassword?id=${extNumber}&type=reg_password`, 'GET', undefined, token, verifySsl, 3500);
-          if (pwRes && (pwRes.password !== undefined || pwRes.status === 'Success' || pwRes.errcode === 0)) {
+          if (pwRes && (pwRes.password !== undefined || pwRes.secret !== undefined || pwRes.status === 'Success' || pwRes.errcode === 0)) {
             openApiGetPassSupported = true;
-            const cand = cleanAndDecode(String(pwRes.password || ''));
+            const cand = extractSipPassword(pwRes);
             if (isUsableSipSecret(cand)) {
               sipPassword = cand;
             }

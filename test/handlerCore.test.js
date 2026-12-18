@@ -1303,7 +1303,7 @@ test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plain
     { number: ext3, username: 'Three', registername: ext3, password: hashThree }
   ];
   const singleItems = {
-    [ext1]: { number: ext1, username: 'One', registername: ext1, regpassword: 'RealSecretOne1' },
+    [ext1]: { number: ext1, username: 'One', registername: ext1, regPassword: 'RealSecretOne1' },
     [ext2]: { number: ext2, username: 'Two', registername: ext2, password: hashTwo },
     [ext3]: { number: ext3, username: 'Three', registername: ext3, password: hashThree }
   };
