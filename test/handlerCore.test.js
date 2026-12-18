@@ -1637,3 +1637,49 @@ test('admin PIN flow refuses web-hash secrets without generating or overwriting 
     cleanup();
   }
 });
+
+
+test('pbxSyncService: Yeastar hash-only response never overwrites an existing valid SIP secret', async () => {
+  const { syncExtensionsFromYeastarApi } = require('../dist/services/pbxSyncService');
+  const { encryptSecret, decryptSecret } = require('../dist/services/credentialCrypto');
+  const localSystemDb = require('../dist/database/systemDb').default;
+
+  const ext = '999949';
+  const originalSecret = 'ExistingLiveSipSecret49';
+  const yeastarHash = '9'.repeat(64);
+  localSystemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  localSystemDb.prepare(
+    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, pbx_id) VALUES (?, ?, ?, ?, ?)'
+  ).run(ext, ext, encryptSecret(originalSecret), 'Existing Live User', 'pbx_preserve');
+
+  const server = await startJsonContractServer(({ path: reqPath, body }) => {
+    if (reqPath.endsWith('/login')) return { status: 'Success', token: 'tok' };
+    if (reqPath.endsWith('/extension/query')) {
+      if (reqPath === '/api/v1.1.0/extension/query') return { extinfos: [] };
+      return { extinfos: [{ number: ext, username: 'Existing Live User', registername: ext, registerpassword: yeastarHash }] };
+    }
+    if (reqPath === '/openapi/v1.0/extension/getpassword') return { password: yeastarHash };
+    return {};
+  });
+
+  try {
+    const result = await syncExtensionsFromYeastarApi({
+      pbxId: 'pbx_preserve',
+      type: 'yeastar_api',
+      host: '127.0.0.1',
+      port: server.address().port,
+      username: 'api',
+      secret: 'apipass',
+      protocol: 'http',
+      apiPath: 'api/v2.0.0',
+      verifySsl: false
+    });
+    assert.equal(result.success, true, result.message);
+    const stored = localSystemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?').get(ext);
+    assert.equal(decryptSecret(stored.sip_password), originalSecret,
+      'hash-like PBX response must not erase or replace an existing valid SIP secret');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    localSystemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  }
+});
