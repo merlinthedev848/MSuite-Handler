@@ -356,7 +356,7 @@ function parsePbxDirectoryContacts(payload: unknown): PbxDirectoryContact[] {
     const extension = firstNonEmptyString(
       obj.extension,
       obj.extnumber,
-      /^\d{2,8}$/.test(finalNumber) ? finalNumber : ''
+      /^\d{2,10}$/.test(finalNumber) ? finalNumber : ''
     );
     contacts.push({
       externalId: firstNonEmptyString(obj.id, obj.uid, obj.contactid, obj.contact_id, obj.uuid),
@@ -590,25 +590,26 @@ export async function syncExtensionsFromYeastarApi(
   // Yeastar S-Series uses {} or { extid: '' } to return all extensions with full details.
   // Yeastar P-Series uses { number: 'all' } or OpenAPI v1.0.
   let extlist: Record<string, any>[] = [];
+  // K2 API v2 documents `number` as required, and `all` returns every
+  // extension's full settings, so ask for all first.
   try {
-    // Attempt standard S-Series query with omitted / empty extid
-    const queryRes = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/query`, 'POST', {}, token, verifySsl);
-    if (queryRes && Array.isArray(queryRes.extinfos) && queryRes.extinfos.length > 0) {
-      extlist = queryRes.extinfos;
-    } else if (queryRes && Array.isArray(queryRes.extlist) && queryRes.extlist.length > 0) {
-      extlist = queryRes.extlist;
-    } else if (queryRes && Array.isArray(queryRes.data) && queryRes.data.length > 0) {
-      extlist = queryRes.data;
-    }
+    const queryAll = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/query`, 'POST', { number: 'all' }, token, verifySsl);
+    extlist = queryAll?.extinfos || queryAll?.extlist || queryAll?.data || [];
   } catch {
     // fallback
   }
 
-  // Fallback 1: extension/query with { number: 'all' } (P-Series)
+  // Fallback 1: extension/query with an empty body (S-Series)
   if (extlist.length === 0) {
     try {
-      const queryRes2 = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/query`, 'POST', { number: 'all' }, token, verifySsl);
-      extlist = queryRes2?.extinfos || queryRes2?.extlist || queryRes2?.data || [];
+      const queryRes = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/query`, 'POST', {}, token, verifySsl);
+      if (queryRes && Array.isArray(queryRes.extinfos) && queryRes.extinfos.length > 0) {
+        extlist = queryRes.extinfos;
+      } else if (queryRes && Array.isArray(queryRes.extlist) && queryRes.extlist.length > 0) {
+        extlist = queryRes.extlist;
+      } else if (queryRes && Array.isArray(queryRes.data) && queryRes.data.length > 0) {
+        extlist = queryRes.data;
+      }
     } catch {
       // fallback
     }
@@ -730,7 +731,7 @@ export async function syncExtensionsFromYeastarApi(
   const extensions: SyncedExtension[] = [];
   for (const item of extlist) {
     const extNumber = String(item.number || item.extnumber || item.extid || item.extension || '').trim();
-    if (!extNumber || !/^\d{2,8}$/.test(extNumber)) continue;
+    if (!extNumber || !/^\d{2,10}$/.test(extNumber)) continue;
 
     const disallowedSecretValues = new Set<string>();
     for (const value of [
@@ -1252,7 +1253,7 @@ function parsePeerSecrets(raw: string): Map<string, string> {
       const content = cfgLine[1].trim();
       const header = content.match(/^\[(.+)\]$/);
       if (header) {
-        const digits = header[1].match(/\d{2,8}/);
+        const digits = header[1].match(/\d{2,10}/);
         current = digits ? digits[0] : '';
         continue;
       }
@@ -1270,8 +1271,8 @@ function parsePeerSecrets(raw: string): Map<string, string> {
       continue;
     }
 
-    const owner = trimmed.match(/^\*?\s*(?:Peer|Name|ObjectName)\s*:\s*(\d{2,8})\b/i)
-      || trimmed.match(/^Auth\s*:\s*(\d{2,8})\b/i);
+    const owner = trimmed.match(/^\*?\s*(?:Peer|Name|ObjectName)\s*:\s*(\d{2,10})\b/i)
+      || trimmed.match(/^Auth\s*:\s*(\d{2,10})\b/i);
     if (owner) {
       current = owner[1];
       continue;
@@ -1295,7 +1296,7 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
 
   const cleanExtDigits = (value: string): string => {
     const cleaned = String(value || '').trim().replace(/^(?:SIP|PJSIP)\//i, '');
-    const match = cleaned.match(/^(\d{2,8})(?:\D|$)/);
+    const match = cleaned.match(/^(\d{2,10})(?:\D|$)/);
     return match ? match[1] : '';
   };
 
@@ -1345,7 +1346,7 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
     }
 
     // 1. FreePBX / Asterisk AstDB: /AMPUSER/709/secret : <SIP password>
-    const ampSecretMatch = trimmed.match(/^\/AMPUSER\/(\d{2,8})\/secret\s*:\s*(.+)/i);
+    const ampSecretMatch = trimmed.match(/^\/AMPUSER\/(\d{2,10})\/secret\s*:\s*(.+)/i);
     if (ampSecretMatch) {
       addOrUpdateExt(ampSecretMatch[1], undefined, undefined, ampSecretMatch[2].trim());
       continue;
@@ -1356,20 +1357,20 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
     // Only /AMPUSER/<ext>/secret is the FreePBX SIP credential.
 
     // 2. FreePBX / Asterisk AstDB: /AMPUSER/709/email : user@example.com
-    const ampEmailMatch = trimmed.match(/^\/AMPUSER\/(\d{2,8})\/email\s*:\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
+    const ampEmailMatch = trimmed.match(/^\/AMPUSER\/(\d{2,10})\/email\s*:\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
     if (ampEmailMatch) {
       addOrUpdateExt(ampEmailMatch[1], undefined, ampEmailMatch[2].trim());
       continue;
     }
 
-    const ampNameMatch = trimmed.match(/^\/AMPUSER\/(\d{2,8})\/cidname\s*:\s*(.+)/i);
+    const ampNameMatch = trimmed.match(/^\/AMPUSER\/(\d{2,10})\/cidname\s*:\s*(.+)/i);
     if (ampNameMatch) {
       addOrUpdateExt(ampNameMatch[1], ampNameMatch[2].trim());
       continue;
     }
 
     // 3. Asterisk Voicemail Users table: default 709 Danny Myers danny@example.com
-    const vmMatch = trimmed.match(/^\s*\S+\s+(\d{2,8})\s+(.+?)\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/);
+    const vmMatch = trimmed.match(/^\s*\S+\s+(\d{2,10})\s+(.+?)\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/);
     if (vmMatch) {
       addOrUpdateExt(vmMatch[1], vmMatch[2].trim(), vmMatch[3].trim());
       continue;
@@ -1409,7 +1410,7 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
     }
 
     // 5. Asterisk CLI "sip show peers" table parsing fallback
-    const cliPeerMatch = trimmed.match(/^(\d{2,8})(?:\/\d+)?\s+/);
+    const cliPeerMatch = trimmed.match(/^(\d{2,10})(?:\/\d+)?\s+/);
     if (cliPeerMatch) {
       const ext = cliPeerMatch[1];
       const tokens = trimmed.split(/\s+/);
@@ -1419,14 +1420,14 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
     }
 
     // 6. Asterisk CLI "pjsip show endpoints" table parsing fallback
-    const cliEndpointMatch = trimmed.match(/^Endpoint:\s*(\d{2,8})(?:\/\d+)?/i);
+    const cliEndpointMatch = trimmed.match(/^Endpoint:\s*(\d{2,10})(?:\/\d+)?/i);
     if (cliEndpointMatch) {
       addOrUpdateExt(cliEndpointMatch[1], `Extension ${cliEndpointMatch[1]}`);
       continue;
     }
 
     // 7. Asterisk CLI "core show hints" parsing
-    const hintMatch = trimmed.match(/^(\d{2,8})@/);
+    const hintMatch = trimmed.match(/^(\d{2,10})@/);
     if (hintMatch) {
       addOrUpdateExt(hintMatch[1], `Extension ${hintMatch[1]}`);
     }
