@@ -1333,12 +1333,14 @@ test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plain
   const ext2 = '999942';
   const ext3 = '999943';
   const ext4 = '999946';
+  const ext5 = '999948';
   const hashOne = 'a'.repeat(64);
   const hashTwo = 'b'.repeat(64);
   const hashThree = 'c'.repeat(64);
+  const hashFive = 'e'.repeat(64);
   const cleanup = () => {
     localSystemDb.prepare("DELETE FROM pbx_directory_contacts WHERE pbx_id = 'pbx_contract'").run();
-    localSystemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?, ?)').run(ext1, ext2, ext3, ext4);
+    localSystemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?, ?, ?)').run(ext1, ext2, ext3, ext4, ext5);
   };
   cleanup();
 
@@ -1349,29 +1351,37 @@ test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plain
   insertExt.run(ext2, ext2, encryptSecret(hashTwo), 'Hash Two', 'pbx_legacy');
   insertExt.run(ext3, ext3, encryptSecret(hashThree), 'Hash Three', 'pbx_legacy');
   insertExt.run(ext4, ext4, encryptSecret(ext4), 'Placeholder Four', 'pbx_legacy');
+  insertExt.run(ext5, ext5, encryptSecret(hashFive), 'K2 V1 Five', 'pbx_legacy');
 
   const bulkItems = [
-    { number: ext1, username: 'One', registername: ext1, password: hashOne },
-    { number: ext2, username: 'Two', registername: ext2, password: hashTwo },
-    { number: ext3, username: 'Three', registername: ext3, password: hashThree },
-    { number: ext4, username: 'Four', registername: ext4, userpassword: ext4, password: 'RealSecretFour4' }
+    { number: ext1, username: 'One', registername: ext1, registerpassword: hashOne, vmsecret: ext1, loginpassword: '1'.repeat(96) },
+    { number: ext2, username: 'Two', registername: ext2, password: hashTwo, vmsecret: ext2 },
+    { number: ext3, username: 'Three', registername: ext3, registerpassword: hashThree, vmsecret: ext3 },
+    { number: ext4, username: 'Four', registername: ext4, registerpassword: 'RealSecretFour4', vmsecret: ext4, loginpassword: '2'.repeat(96) },
+    { number: ext5, username: 'Five', registername: ext5, registerpassword: hashFive, vmsecret: ext5 }
   ];
   const singleItems = {
-    [ext1]: { number: ext1, username: 'One', registername: ext1, regPassword: 'RealSecretOne1' },
-    [ext2]: { number: ext2, username: 'Two', registername: ext2, password: hashTwo },
-    [ext3]: { number: ext3, username: 'Three', registername: ext3, password: hashThree },
-    [ext4]: { number: ext4, username: 'Four', registername: ext4, password: 'RealSecretFour4' }
+    [ext1]: { number: ext1, username: 'One', registername: ext1, regPassword: 'RealSecretOne1', vmsecret: ext1 },
+    [ext2]: { number: ext2, username: 'Two', registername: ext2, password: hashTwo, vmsecret: ext2 },
+    [ext3]: { number: ext3, username: 'Three', registername: ext3, password: hashThree, vmsecret: ext3 },
+    [ext4]: { number: ext4, username: 'Four', registername: ext4, registerpassword: 'RealSecretFour4', vmsecret: ext4 },
+    [ext5]: { number: ext5, username: 'Five', registername: ext5, registerpassword: hashFive, vmsecret: ext5 }
   };
   const openApiSecrets = {
     [ext1]: 'RealSecretOne1',
     [ext2]: 'RealSecretTwo2',
     [ext3]: hashThree,
-    [ext4]: 'RealSecretFour4'
+    [ext4]: 'RealSecretFour4',
+    [ext5]: hashFive
   };
   const seenPaths = [];
   const server = await startJsonContractServer(({ path, query, body }) => {
     seenPaths.push(`${path}${query.toString() ? `?${query.toString()}` : ''}`);
     if (path.endsWith('/login')) return { status: 'Success', token: 'tok' };
+    // K2 API v1.1 returns the plaintext registerpassword for ext5 while v2 only returns a hash.
+    if (path === '/api/v1.1.0/extension/query') {
+      return { extinfos: [{ number: ext5, username: 'Five', registername: ext5, registerpassword: 'RealSecretFive5' }] };
+    }
     if (path.endsWith('/extension/query')) {
       const single = body.number || body.extid;
       if (single && !String(single).endsWith('all')) {
@@ -1418,10 +1428,12 @@ test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plain
     const stored2 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext2);
     const stored3 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext3);
     const stored4 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext4);
+    const stored5 = localSystemDb.prepare('SELECT sip_password, pbx_id FROM extensions WHERE extension = ?').get(ext5);
     assert.equal(decryptSecret(stored1.sip_password), 'RealSecretOne1', 'bulk web hash must be replaced via single query');
     assert.equal(decryptSecret(stored2.sip_password), 'RealSecretTwo2', 'web hash must be replaced via openapi getpassword');
     assert.equal(decryptSecret(stored3.sip_password), '', 'unresolvable web hash must be cleared, never stored/served');
-    assert.equal(decryptSecret(stored4.sip_password), 'RealSecretFour4', 'extension-number placeholder must be rejected in favor of the real secret field');
+    assert.equal(decryptSecret(stored4.sip_password), 'RealSecretFour4', 'registerpassword must fill the secret field');
+    assert.equal(decryptSecret(stored5.sip_password), 'RealSecretFive5', 'K2 v1.1 plaintext registerpassword fallback must be used');
     assert.equal(stored1.pbx_id, 'pbx_contract');
     assert.match(res.message, /PBX directory contact\(s\) synced/);
     const storedContact = localSystemDb.prepare(

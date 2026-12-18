@@ -297,7 +297,7 @@ function parsePbxDirectoryContacts(payload: unknown): PbxDirectoryContact[] {
     if (Array.isArray(value)) return value;
     if (!value || typeof value !== 'object') return [];
     const obj = value as Record<string, unknown>;
-    for (const key of ['contacts', 'contact', 'phonebook', 'phonebooks', 'contactlist', 'contact_list', 'data', 'list', 'items', 'extinfos', 'result']) {
+    for (const key of ['contacts', 'contact', 'companycontacts', 'company_contacts', 'phonebook', 'phonebooks', 'contactlist', 'contact_list', 'data', 'list', 'items', 'extinfos', 'result']) {
       const candidate = obj[key];
       if (Array.isArray(candidate)) return candidate;
       if (candidate && typeof candidate === 'object') {
@@ -333,8 +333,15 @@ function parsePbxDirectoryContacts(payload: unknown): PbxDirectoryContact[] {
       obj.phonenumber,
       obj.phone_number,
       obj.telephone,
+      obj.businessnum,
+      obj.businessnum2,
+      obj.business_num,
       obj.mobile,
+      obj.mobile2,
       obj.cell,
+      obj.homenum,
+      obj.homenum2,
+      obj.othernum,
       obj.office,
       obj.work,
       obj.extension,
@@ -380,6 +387,8 @@ async function pullYeastarDirectoryContacts(params: {
   token: string;
 }): Promise<{ contacts: PbxDirectoryContact[]; source: string }> {
   const candidates: Array<{ method: 'POST' | 'GET'; path: string; body?: unknown }> = [
+    { method: 'POST', path: `${params.basePath}/companycontacts/query`, body: { id: 'all' } },
+    { method: 'POST', path: '/api/v1.1.0/companycontacts/query', body: {} },
     { method: 'POST', path: `${params.basePath}/phonebook/query`, body: {} },
     { method: 'POST', path: `${params.basePath}/phonebook/list`, body: {} },
     { method: 'POST', path: `${params.basePath}/contact/query`, body: {} },
@@ -521,6 +530,39 @@ export async function syncExtensionsFromYeastarApi(
   const token = loginRes.token;
   const rawConfigSecret = decryptSecret(config.secret || '').trim();
   let openApiOAuthToken: string | null | undefined = undefined;
+  let k2V1ExtensionMapPromise: Promise<Map<string, Record<string, any>>> | null = null;
+  const getK2V1ExtensionMap = (): Promise<Map<string, Record<string, any>>> => {
+    if (!k2V1ExtensionMapPromise) {
+      k2V1ExtensionMapPromise = (async () => {
+        const map = new Map<string, Record<string, any>>();
+        if (basePath === '/api/v1.1.0') return map;
+        const fetchAll = async (authToken: string): Promise<Record<string, any>[]> => {
+          const res = await pbxHttpRequest(activeProto, host, activePort, '/api/v1.1.0/extension/query', 'POST', {}, authToken, verifySsl, 3500);
+          const list = res?.extinfos || res?.extlist || res?.data;
+          return Array.isArray(list) ? list : [];
+        };
+        let list: Record<string, any>[] = [];
+        try { list = await fetchAll(token); } catch {}
+        if (list.length === 0) {
+          try {
+            const v1Login = await pbxHttpRequest(activeProto, host, activePort, '/api/v1.1.0/login', 'POST', {
+              username: String(config.username || '').trim(),
+              password: pw,
+              port: '8260',
+              version: '2.0.0'
+            }, undefined, verifySsl, 3500);
+            if (v1Login?.token) list = await fetchAll(String(v1Login.token));
+          } catch {}
+        }
+        for (const item of list) {
+          const ext = String(item.extnumber || item.number || item.extid || item.extension || '').trim();
+          if (ext) map.set(ext, item);
+        }
+        return map;
+      })();
+    }
+    return k2V1ExtensionMapPromise;
+  };
   const getOpenApiOAuthToken = async (): Promise<string> => {
     if (openApiOAuthToken !== undefined) return openApiOAuthToken || '';
     try {
@@ -627,7 +669,7 @@ export async function syncExtensionsFromYeastarApi(
     const keyScore = (key: string): number => {
       const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (!normalized) return -1;
-      if (normalized.includes('user') || normalized.includes('voicemail') || normalized.includes('login') || normalized.includes('portal') || normalized.includes('account')) return -1;
+      if (normalized.includes('user') || normalized.includes('voicemail') || normalized.startsWith('vm') || normalized.includes('login') || normalized.includes('portal') || normalized.includes('account')) return -1;
       if (/((?:reg|register|registration|sip|auth).*(?:pass|pwd|secret))|((?:pass|pwd|secret).*(?:reg|register|registration|sip|auth))/.test(normalized)) return 3;
       if (normalized === 'secret' || normalized.endsWith('secret')) return 2;
       if (normalized === 'password' || normalized === 'passwd' || normalized === 'pass' || normalized === 'pwd') return 1;
@@ -709,8 +751,26 @@ export async function syncExtensionsFromYeastarApi(
 
     const displayName = String(item.username || item.displayname || item.name || item.callerid || `Extension ${extNumber}`).trim();
 
-    // 1. Check direct SIP registration secret properties from bulk response
-    let sipPassword = extractSipPassword(item, disallowedSecretValues);
+    // 1. K2 registerpassword is the SIP registration credential. Prefer that
+    //    exact field, then fall back to other plaintext secret-shaped fields.
+    let sipPassword = '';
+    const explicitRegisterPassword = cleanAndDecode(String((item as Record<string, any>).registerpassword ?? (item as Record<string, any>).register_password ?? ''));
+    if (isUsableSipSecretForExtension(explicitRegisterPassword, extNumber) && !disallowedSecretValues.has(explicitRegisterPassword.toLowerCase())) {
+      sipPassword = explicitRegisterPassword;
+    }
+    if (!sipPassword) {
+      sipPassword = extractSipPassword(item, disallowedSecretValues);
+    }
+    if (!sipPassword) {
+      const v1Items = await getK2V1ExtensionMap();
+      const v1Item = v1Items.get(extNumber);
+      if (v1Item) {
+        const v1RegisterPassword = cleanAndDecode(String((v1Item as Record<string, any>).registerpassword ?? (v1Item as Record<string, any>).register_password ?? ''));
+        if (isUsableSipSecretForExtension(v1RegisterPassword, extNumber) && !disallowedSecretValues.has(v1RegisterPassword.toLowerCase())) {
+          sipPassword = v1RegisterPassword;
+        }
+      }
+    }
 
     // 2. If bulk response didn't include a usable plaintext password (or only
     //    a 64-hex web hash), probe single-extension endpoints for every
