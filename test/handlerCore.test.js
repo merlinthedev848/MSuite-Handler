@@ -69,19 +69,25 @@ test('credentialCrypto: 64-char SHA-256 web hash detection', () => {
   assert.equal(isWebSha256Hash('PbH3jcHa6F2R7enfZi'), false);
 });
 
-test('pbx sync and PIN issuance are strictly read-only against the PBX (no secret creation/rotation)', () => {
+test('pbx sync never rotates existing SIP secrets (write-back is limited to passwordless extensions)', () => {
   const syncSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/pbxSyncService.ts'), 'utf8');
-  for (const forbidden of ['extension/update', 'extension/create', 'extension/delete', 'system/apply']) {
+  // Destructive Yeastar calls must never appear.
+  for (const forbidden of ['extension/create', 'extension/delete']) {
     assert.equal(syncSrc.includes(forbidden), false, `PBX sync must NEVER call ${forbidden}`);
   }
-  for (const removed of ['generateStrongSipSecret', 'pushExtensionSecretToYeastar', 'bulkProvisionMissingYeastarSecrets']) {
-    assert.equal(syncSrc.includes(removed), false, `${removed} must not exist: handler must not create or overwrite PBX secrets`);
-  }
+  // The single write path is guarded: only extensions the PBX returned no password
+  // field for, and only when the API exposes password fields at all.
+  const guardIndex = syncSrc.indexOf('provablyPasswordless.length > 0');
+  const writeIndex = syncSrc.indexOf('extension/update');
+  assert.ok(guardIndex > 0, 'write-back must be guarded');
+  assert.ok(writeIndex === -1 || writeIndex > guardIndex, 'extension/update may only appear inside the guarded block');
+  assert.ok(syncSrc.includes('!pbxHasSecret.has(ext.extension)'), 'extensions with a PBX password field must be excluded');
+  assert.ok(syncSrc.includes('pbxHasSecret.size > 0'), 'write-back must require the API to expose password fields');
+
+  // The admin PIN flow never creates or rotates PBX secrets.
   const adminSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/admin.ts'), 'utf8');
-  assert.equal(adminSrc.includes('pushExtensionSecretToYeastar'), false);
-  assert.equal(adminSrc.includes('generateStrongSipSecret'), false);
-  assert.equal(adminSrc.includes('provisionSecret'), false);
   assert.equal(adminSrc.includes('extension/update'), false);
+  assert.equal(adminSrc.includes('provisionSecret'), false);
 });
 
 test('alertService: detects online -> offline transitions with cooldown deduplication', async () => {

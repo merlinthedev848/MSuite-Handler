@@ -697,6 +697,21 @@ export async function syncExtensionsFromYeastarApi(
     return '';
   };
 
+  // True when the PBX returned any password-shaped field for this object - even a
+  // hash we cannot use. It means the extension already HAS a SIP password.
+  const hasPbxPasswordField = (obj: Record<string, any> | null | undefined): boolean => {
+    if (!obj || typeof obj !== 'object') return false;
+    for (const [key, value] of Object.entries(obj)) {
+      if (typeof value !== 'string' && typeof value !== 'number') continue;
+      const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (!/(pass|pwd|secret)/.test(normalized)) continue;
+      if (normalized.includes('user') || normalized.includes('portal') || normalized.includes('login')) continue;
+      const text = String(value).trim();
+      if (text && !/^<.*>$/.test(text)) return true;
+    }
+    return false;
+  };
+
   if (extlist.length > 0) {
     const sample = extlist[0];
     const keySummary = Object.entries(sample).map(([k, v]) => {
@@ -727,6 +742,10 @@ export async function syncExtensionsFromYeastarApi(
   let singleQuerySupportsPlaintext = false;
   let openApiGetPassChecked = false;
   let openApiGetPassSupported = false;
+
+  // Extensions for which the PBX returned ANY password-shaped value (usable or hash).
+  // Those already have a SIP password and must never be rotated.
+  const pbxHasSecret = new Set<string>();
 
   const extensions: SyncedExtension[] = [];
   for (const item of extlist) {
@@ -788,6 +807,7 @@ export async function syncExtensionsFromYeastarApi(
               // The endpoint answered with extension data; keep using it for
               // other extensions even if this one only returned a web hash.
               singleQuerySupportsPlaintext = true;
+              if (hasPbxPasswordField(singleInfo)) pbxHasSecret.add(extNumber);
               const cand = extractSipPassword(singleInfo, disallowedSecretValues);
               if (isUsableSipSecretForExtension(cand, extNumber) && !disallowedSecretValues.has(cand.toLowerCase())) {
                 sipPassword = cand;
@@ -812,6 +832,7 @@ export async function syncExtensionsFromYeastarApi(
               const pwRes = await pbxHttpRequest(activeProto, host, activePort, pwReq.path, pwReq.method, pwReq.body, authToken, verifySsl, 3500, tokenParam);
               if (pwRes && (pwRes.password !== undefined || pwRes.secret !== undefined || pwRes.status === 'Success' || pwRes.errcode === 0 || pwRes.access_token !== undefined)) {
                 openApiGetPassSupported = true;
+                if (hasPbxPasswordField(pwRes)) pbxHasSecret.add(extNumber);
                 const cand = extractSipPassword(pwRes, disallowedSecretValues);
                 if (isUsableSipSecretForExtension(cand, extNumber) && !disallowedSecretValues.has(cand.toLowerCase())) {
                   sipPassword = cand;
@@ -838,6 +859,8 @@ export async function syncExtensionsFromYeastarApi(
     const maxRegs = parseInt(String(item.maxregistrations || '1'), 10) || 1;
     const hasVm = String(item.hasvoicemail || '').toLowerCase() === 'on' || String(item.hasvoicemail || '') === '1' ? 1 : 0;
 
+    if (sipPassword || hasPbxPasswordField(item)) pbxHasSecret.add(extNumber);
+
     extensions.push({
       extension: extNumber,
       username: registerName || extNumber,
@@ -857,8 +880,42 @@ export async function syncExtensionsFromYeastarApi(
     return { success: true, count: 0, message: 'Connected to Yeastar PBX, but 0 valid extension numbers could be parsed.' };
   }
 
-  // 3. STRICT READ-ONLY SYNC: Never modify or rotate extension passwords on the live PBX during sync.
-  //    Insert or update extension metadata in system.db while preserving any existing encrypted secrets.
+  // 3. Automatic provisioning, safely: only extensions for which the PBX returned NO
+  //    password field at all get a generated secret. If the PBX returned any password
+  //    value for an extension (even a hash we cannot read), it HAS one and is never
+  //    touched - rotating it would disconnect the registered phones.
+  //    If the API returned no password fields for ANY extension, it simply does not
+  //    expose passwords and nothing is written.
+  let autoProvisionedCount = 0;
+  const provablyPasswordless = pbxHasSecret.size > 0
+    ? extensions.filter(ext => !ext.password && !existingSecretsMap.has(ext.extension) && !pbxHasSecret.has(ext.extension))
+    : [];
+  if (provablyPasswordless.length > 0) {
+    const updStmt = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?');
+    let consecutiveFailures = 0;
+    for (const ext of provablyPasswordless) {
+      if (consecutiveFailures >= 5) break;
+      const generated = crypto.randomBytes(12).toString('base64url');
+      let ok = false;
+      try {
+        const updRes = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/update`, 'POST', { number: ext.extension, registerpassword: generated }, token, verifySsl, 4000);
+        if (updRes && (updRes.status === 'Success' || updRes.errcode === 0)) {
+          ext.password = generated;
+          autoProvisionedCount++;
+          consecutiveFailures = 0;
+          ok = true;
+          try { updStmt.run(encryptSecret(generated), ext.extension); } catch {}
+        }
+      } catch {}
+      if (!ok) consecutiveFailures++;
+    }
+    if (autoProvisionedCount > 0) {
+      try { await pbxHttpRequest(activeProto, host, activePort, `${basePath}/system/apply`, 'POST', {}, token, verifySsl, 6000); } catch {}
+      broadcastDeviceLog('PBX', 'SUCCESS', `[Auto-Secret] Set ${autoProvisionedCount} SIP secret(s) for extension(s) that had none on the PBX (all existing passwords untouched).`, { deviceIdentifier: host });
+    }
+  }
+
+  // 4. Insert or update extension metadata in system.db, preserving existing encrypted secrets.
   const pbxId = config.pbxId || 'default';
   let repairedHashCount = 0;
   let clearedHashCount = 0;
@@ -968,11 +1025,12 @@ export async function syncExtensionsFromYeastarApi(
     : '';
   const contactNote = syncedContacts > 0 ? `; ${syncedContacts} PBX directory contact(s) synced` : '';
   const recoveryNote = recoveredBackupCount > 0 ? `; ${recoveredBackupCount} secret(s) recovered from local backup` : '';
-  const summaryMsg = `Read-only sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; PBX passwords untouched${hashNote}${contactNote}${recoveryNote}).`;
+  const provisionNote = autoProvisionedCount > 0 ? `; ${autoProvisionedCount} new secret(s) set on the PBX for passwordless extension(s)` : '';
+  const summaryMsg = `Sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; existing PBX passwords untouched${provisionNote}${hashNote}${contactNote}${recoveryNote}).`;
 
   broadcastDeviceLog('PBX', 'SUCCESS', `[Fast Sync] ${summaryMsg}`, {
     deviceIdentifier: host,
-    metadata: { count: extensions.length, totalWithSecrets, elapsedSec, repairedHashCount, clearedHashCount, syncedContacts, recoveredBackupCount }
+    metadata: { count: extensions.length, totalWithSecrets, elapsedSec, repairedHashCount, clearedHashCount, syncedContacts, recoveredBackupCount, autoProvisionedCount }
   });
 
   return {
