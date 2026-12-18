@@ -43,6 +43,17 @@ function resolveAppSecretKey(): string {
 
 export const APP_SECRET_KEY = resolveAppSecretKey();
 
+// MSuite SIP desktop/mobile clients ship with this shared client token built in
+// (ChatConnectorService.DefaultToken). Installations now generate unique
+// APP_SECRET_KEY values, so the handler must recognize the shipped client token
+// explicitly to keep chat, media upload and socket presence working for stock
+// MSuite SIP builds. It grants only client socket/chat/media access for active
+// extensions; it is never used for at-rest encryption, admin auth or API keys.
+export const MSUITE_CLIENT_TOKEN = (
+  process.env.MSUITE_CLIENT_TOKEN ||
+  'UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE'
+).trim();
+
 export const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
 export const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
 

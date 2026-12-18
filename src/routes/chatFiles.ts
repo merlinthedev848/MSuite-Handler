@@ -3,7 +3,7 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
-import { UPLOADS_DIR, APP_SECRET_KEY } from '../config';
+import { UPLOADS_DIR, APP_SECRET_KEY, MSUITE_CLIENT_TOKEN } from '../config';
 import systemDb from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
 import { MediaVaultFileRow } from '../types/models';
@@ -28,7 +28,7 @@ function safeEqual(a: string, b: string): boolean {
 /**
  * Authenticates chat media upload/download requests using any valid MSuite credential:
  *   1. Authorization: Basic <extension>:<sip_password>
- *   2. Authorization: Bearer <admin_session_token | api_key | APP_SECRET_KEY>
+ *   2. Authorization: Bearer <admin_session_token | api_key | APP_SECRET_KEY | MSuite SIP client token>
  *   3. X-API-Key / X-CKM-App-Secret header
  */
 export function chatFileAuth(req: Request, res: Response, next: NextFunction) {
@@ -38,7 +38,7 @@ export function chatFileAuth(req: Request, res: Response, next: NextFunction) {
   const appSecretHeader = String(req.headers['x-ckm-app-secret'] || '').trim();
   const headerExt = String(req.headers['x-msuite-extension'] || req.query.extension || '').trim();
 
-  if (appSecretHeader && safeEqual(appSecretHeader, APP_SECRET_KEY)) {
+  if (appSecretHeader && (safeEqual(appSecretHeader, APP_SECRET_KEY) || safeEqual(appSecretHeader, MSUITE_CLIENT_TOKEN))) {
     authReq.isPrivilegedClient = true;
     if (headerExt && /^\d{2,10}$/.test(headerExt)) authReq.authenticatedExtension = headerExt;
     return next();
@@ -47,7 +47,7 @@ export function chatFileAuth(req: Request, res: Response, next: NextFunction) {
   const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
   const token = bearerMatch ? bearerMatch[1].trim() : apiKeyHeader;
   if (token) {
-    if (safeEqual(token, APP_SECRET_KEY)) {
+    if (safeEqual(token, APP_SECRET_KEY) || safeEqual(token, MSUITE_CLIENT_TOKEN)) {
       authReq.isPrivilegedClient = true;
       if (headerExt && /^\d{2,10}$/.test(headerExt)) authReq.authenticatedExtension = headerExt;
       return next();

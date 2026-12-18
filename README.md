@@ -128,6 +128,7 @@ SMTP_ALLOW_SELF_SIGNED=false
 - `ALLOWED_ORIGINS` is a comma-separated allowlist for cross-origin browser requests; leave it blank to deny them (same-origin admin UI still works).
 - Set `TRUST_PROXY=1` when running behind a single Nginx/Caddy/Cloudflare hop so client IP rate limits work.
 - Provisioning responses include the plaintext `sip` object MSuite SIP expects, plus a `CKM-ENC-V1` `encrypted_sip` envelope. Clients that only want the envelope send `X-CKM-Encryption: CKM-ENC-V1` on the provisioning request.
+- Stock MSuite SIP builds authenticate Socket.IO chat and `/files/upload` with their built-in client token. The handler accepts that token only for active-extension chat/media access (binding the extension from the client's `sender_id`/registration fields), accepts the client's snake_case message payloads, and keeps admin auth, API keys and at-rest encryption on unique deployment secrets. Set `MSUITE_CLIENT_TOKEN` only to override the token expected from stock clients.
 
 ### Nginx reverse proxy
 

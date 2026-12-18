@@ -771,3 +771,249 @@ test('config: deployment values come from the environment only (no built-in host
   assert.equal(defaultServerConfig.api_host, '');
   assert.equal(defaultServerConfig.api_user, '');
 });
+
+test('socketService: chat payload normalization accepts MSuite SIP snake_case and legacy camelCase', () => {
+  const { normalizeChatMessagePayload } = require('../dist/services/socketService');
+
+  const snake = normalizeChatMessagePayload({
+    conversation_id: ' 999922 ',
+    sender_id: '999921',
+    message_type: 'file',
+    content: '/files/abc',
+    file_name: 'report.pdf',
+    file_size: '2048'
+  });
+  assert.deepEqual(snake, {
+    conversationId: '999922',
+    senderId: '999921',
+    messageType: 'file',
+    content: '/files/abc',
+    fileName: 'report.pdf',
+    fileSize: 2048,
+    fileId: undefined
+  });
+
+  const camel = normalizeChatMessagePayload({
+    conversationId: 'dm_999921_999922',
+    senderId: '999921',
+    messageType: 'text',
+    content: 'hello',
+    fileName: 'a.txt',
+    fileSize: 12,
+    fileId: 'file-1'
+  });
+  assert.equal(camel.conversationId, 'dm_999921_999922');
+  assert.equal(camel.messageType, 'text');
+  assert.equal(camel.fileName, 'a.txt');
+  assert.equal(camel.fileSize, 12);
+  assert.equal(camel.fileId, 'file-1');
+});
+
+function connectRawSocketIo(wsUrl, auth) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const events = [];
+    const waiters = new Set();
+
+    const settle = (name, payload) => {
+      for (const waiter of Array.from(waiters)) {
+        if (waiter.name === name && waiter.predicate(payload)) {
+          waiters.delete(waiter);
+          clearTimeout(waiter.timer);
+          waiter.resolve(payload);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const connectTimer = setTimeout(() => reject(new Error('Socket.IO connect timeout')), 5000);
+    ws.addEventListener('message', (event) => {
+      const text = String(event.data);
+      if (text === '2') {
+        if (ws.readyState === 1) ws.send('3');
+        return;
+      }
+      if (text.startsWith('0')) {
+        if (ws.readyState === 1) ws.send('40' + JSON.stringify(auth));
+        return;
+      }
+      if (text.startsWith('44')) {
+        clearTimeout(connectTimer);
+        reject(new Error(`Socket.IO rejected connection: ${text}`));
+        return;
+      }
+      if (text.startsWith('40')) {
+        clearTimeout(connectTimer);
+        resolve({
+          emit(name, ...args) {
+            if (ws.readyState === 1) ws.send('42' + JSON.stringify([name, ...args]));
+          },
+          waitFor(name, predicate = () => true, timeoutMs = 4000) {
+            const index = events.findIndex((entry) => entry.name === name && predicate(entry.payload));
+            if (index >= 0) {
+              return Promise.resolve(events.splice(index, 1)[0].payload);
+            }
+            return new Promise((res, rej) => {
+              const waiter = { name, predicate, timer: null };
+              waiter.resolve = (payload) => {
+                clearTimeout(waiter.timer);
+                res(payload);
+              };
+              waiter.timer = setTimeout(() => {
+                waiters.delete(waiter);
+                rej(new Error(`Timed out waiting for ${name}; saw ${JSON.stringify(events.map((entry) => entry.name))}`));
+              }, timeoutMs);
+              waiters.add(waiter);
+            });
+          },
+          close() {
+            try { ws.close(); } catch {}
+          }
+        });
+        return;
+      }
+      if (text.startsWith('42')) {
+        try {
+          const [name, payload] = JSON.parse(text.slice(2));
+          if (name && !settle(name, payload)) {
+            events.push({ name, payload });
+          }
+        } catch {}
+      }
+    });
+    ws.addEventListener('error', () => {
+      clearTimeout(connectTimer);
+      reject(new Error('Socket.IO WebSocket connection error'));
+    });
+  });
+}
+
+test('end-to-end: stock MSuite SIP token supports socket chat and media upload', async (t) => {
+  if (typeof WebSocket === 'undefined') {
+    t.skip('Global WebSocket is unavailable on this Node.js version');
+    return;
+  }
+
+  const express = require('express');
+  const http = require('http');
+  const { initializeSocketService } = require('../dist/services/socketService');
+  const chatFilesRouter = require('../dist/routes/chatFiles').default;
+  const { MSUITE_CLIENT_TOKEN } = require('../dist/config');
+  const { VaultStore } = require('../dist/database/vaultDb');
+  const vaultDb = require('../dist/database/vaultDb').default;
+  const localSystemDb = require('../dist/database/systemDb').default;
+
+  const extA = '999921';
+  const extB = '999922';
+  const cleanup = () => {
+    localSystemDb.prepare('DELETE FROM extension_presence WHERE extension IN (?, ?)').run(extA, extB);
+    localSystemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?)').run(extA, extB);
+    vaultDb.prepare('DELETE FROM messages WHERE conversation_id IN (?, ?)').run(extA, extB);
+    const files = vaultDb.prepare('SELECT stored_path FROM media_vault_files WHERE uploaded_by IN (?, ?)').all(extA, extB);
+    for (const file of files) {
+      try { fs.unlinkSync(file.stored_path); } catch {}
+    }
+    vaultDb.prepare('DELETE FROM media_vault_files WHERE uploaded_by IN (?, ?)').run(extA, extB);
+  };
+
+  cleanup();
+  const insertExt = localSystemDb.prepare(
+    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active) VALUES (?, ?, ?, ?, 1)'
+  );
+  insertExt.run(extA, extA, encryptSecret('MSuitePassA!21'), 'MSuite Ext A');
+  insertExt.run(extB, extB, encryptSecret('MSuitePassB!22'), 'MSuite Ext B');
+
+  const app = express();
+  app.use(chatFilesRouter);
+  const server = http.createServer(app);
+  const io = initializeSocketService(server);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const wsUrl = `ws://127.0.0.1:${port}/socket.io/?EIO=4&transport=websocket`;
+  const sockets = [];
+
+  try {
+    assert.equal(MSUITE_CLIENT_TOKEN, 'UClDFZpFu1gj7I8oGmKVsOvzGTqSFwq3jpcgLoC2ApmkyZTjpq1ftIZmJ5EMoshE');
+    const sender = await connectRawSocketIo(wsUrl, { token: MSUITE_CLIENT_TOKEN });
+    sockets.push(sender);
+    const recipient = await connectRawSocketIo(wsUrl, { token: MSUITE_CLIENT_TOKEN });
+    sockets.push(recipient);
+
+    // Stock MSuite SIP joins its own extension inbox and the selected chat room before sending.
+    recipient.emit('join_conversation', extB);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    sender.emit('join_conversation', extA);
+    sender.emit('join_conversation', extB);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const content = 'Hello from MSuite SIP snake_case';
+    sender.emit('send_message', {
+      conversation_id: extB,
+      sender_id: extA,
+      message_type: 'text',
+      content
+    });
+
+    const [senderEcho, recipientMessage] = await Promise.all([
+      sender.waitFor('receive_message', (payload) => payload?.content === content && payload?.conversation_id === extB),
+      recipient.waitFor('receive_message', (payload) => payload?.content === content && payload?.conversation_id === extB)
+    ]);
+    assert.equal(senderEcho.sender_id, extA);
+    assert.equal(senderEcho.message_type, 'text');
+    assert.equal(recipientMessage.sender_id, extA);
+    assert.equal(recipientMessage.conversation_id, extB);
+
+    const history = VaultStore.getRecentMessages(extB, 1);
+    assert.equal(history.length, 1);
+    assert.equal(history[0].content, content);
+    assert.equal(history[0].sender_id, extA);
+
+    // Stock client uploads multipart media using Bearer <DefaultToken>.
+    const form = new FormData();
+    form.append('file', new Blob(['hello media'], { type: 'text/plain' }), 'hello.txt');
+    form.append('conversationId', extB);
+    form.append('senderId', extA);
+    const uploadResponse = await fetch(`${baseUrl}/files/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${MSUITE_CLIENT_TOKEN}` },
+      body: form
+    });
+    assert.equal(uploadResponse.status, 200);
+    const uploadBody = await uploadResponse.json();
+    assert.equal(uploadBody.success, true);
+    assert.match(uploadBody.url, /^\/files\//);
+    const storedFile = vaultDb.prepare(
+      'SELECT uploaded_by, conversation_id, original_name FROM media_vault_files WHERE file_id = ?'
+    ).get(uploadBody.fileId);
+    assert.equal(storedFile.uploaded_by, extA);
+    assert.equal(storedFile.conversation_id, extB);
+    assert.equal(storedFile.original_name, 'hello.txt');
+
+    // Stock client sends the uploaded URL as a snake_case file message.
+    const fileContent = uploadBody.url;
+    sender.emit('send_message', {
+      conversation_id: extB,
+      sender_id: extA,
+      message_type: 'file',
+      content: fileContent,
+      file_name: 'hello.txt',
+      file_size: 11
+    });
+    const fileBroadcast = await recipient.waitFor('receive_message', (payload) => payload?.content === fileContent);
+    assert.equal(fileBroadcast.message_type, 'file');
+    assert.equal(fileBroadcast.file_name, 'hello.txt');
+    assert.equal(fileBroadcast.file_size, 11);
+
+    // Bound extension still cannot join an unrelated direct conversation room.
+    sender.emit('join_conversation', `dm_${extB}_999999`);
+    const denied = await sender.waitFor('error', (payload) => /Not authorized/.test(payload?.message || ''));
+    assert.match(denied.message, /direct conversation/);
+  } finally {
+    for (const socket of sockets) socket.close();
+    await new Promise((resolve) => io.close(() => resolve()));
+    try { server.closeAllConnections(); } catch {}
+    cleanup();
+  }
+});
