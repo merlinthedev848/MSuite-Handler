@@ -88,6 +88,17 @@ export function isUsableSipSecret(value: string | null | undefined): boolean {
 }
 
 /**
+ * Also rejects a PBX placeholder that simply echoes the extension number as
+ * the password (e.g. masked/portal values) — not a real SIP credential.
+ */
+export function isUsableSipSecretForExtension(value: string | null | undefined, extension: string | null | undefined): boolean {
+  if (!isUsableSipSecret(value)) return false;
+  const ext = String(extension ?? '').trim().toLowerCase();
+  if (!ext) return true;
+  return String(value ?? '').trim().toLowerCase() !== ext;
+}
+
+/**
  * Encrypts a credential string for at-rest storage in system.db.
  * Idempotent: already-encrypted values ("enc:v1:...") are returned unchanged.
  */

@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, SoftphonePinRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { APP_SECRET_KEY, APP_VERSION } from '../config';
-import { decryptSecret, encryptTransportEnvelope, isUsableSipSecret } from '../services/credentialCrypto';
+import { decryptSecret, encryptTransportEnvelope, isUsableSipSecretForExtension } from '../services/credentialCrypto';
 import { authorizeExtensionLicense, recordLicenseActivation } from '../services/licenseService';
 import { hashPinCode, isPinCode, normalizePinCode, pinLogReference } from '../services/pinCrypto';
 import { resolvePublicBaseUrl } from '../services/publicUrl';
@@ -152,7 +152,7 @@ const handlePinProvision = (req: Request, res: Response) => {
   // Decrypt at-rest AES-256-GCM secret and reject empty values or 64-char
   // SHA-256 web hashes (MSuite SIP rejects those before SIP registration).
   const cleanPassword = decryptSecret(pinRecord.sip_password || '').trim();
-  if (!isUsableSipSecret(cleanPassword)) {
+  if (!isUsableSipSecretForExtension(cleanPassword, pinRecord.extension)) {
     recordFailedAttempt(clientIp, now);
     return rejectPinAttempt(res, clientIp, pinRef, 'no valid SIP registration secret stored');
   }

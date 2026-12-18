@@ -27,7 +27,7 @@ import {
   syncLicensesFromAccountsServer
 } from '../services/licenseService';
 import { syncExtensionsFromPbx, syncPbxInstance, PbxSyncConfig, resolvePbxSyncPort, updatePbxSyncSchedule } from '../services/pbxSyncService';
-import { encryptSecret, decryptSecret, isUsableSipSecret, isWebSha256Hash } from '../services/credentialCrypto';
+import { encryptSecret, decryptSecret, isUsableSipSecretForExtension, isWebSha256Hash } from '../services/credentialCrypto';
 import {
   getActivePinForExtension,
   replacePinForExtension,
@@ -1231,7 +1231,7 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
   const rows = rawRows.map(r => {
     const decryptedPass = decryptSecret(String(r.sip_password || '')).trim();
     const hasWebHash = isWebSha256Hash(decryptedPass) ? 1 : 0;
-    const passwordMissing = !isUsableSipSecret(decryptedPass) ? 1 : 0;
+    const passwordMissing = !isUsableSipSecretForExtension(decryptedPass, String(r.extension)) ? 1 : 0;
     const pState = presenceMap.get(String(r.extension));
     return {
       ...r,
@@ -1268,8 +1268,8 @@ router.post('/api/admin/extensions', adminAuth, requirePermission('manage_extens
   if (!EXTENSION_RE.test(cleanExt)) {
     return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
   }
-  if (!isUsableSipSecret(cleanPass)) {
-    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be the real plaintext PBX secret (not a 64-character web hash or placeholder).' });
+  if (!isUsableSipSecretForExtension(cleanPass, cleanExt)) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be the real plaintext PBX secret (not a 64-character web hash, extension-number placeholder, or placeholder).' });
   }
 
   const cleanUser = String(username || cleanExt).trim();
@@ -1341,8 +1341,8 @@ router.put('/api/admin/extensions/:ext/password', adminAuth, requirePermission('
   if (!password.trim()) {
     return res.status(400).json({ ok: false, error: 'Password cannot be empty.' });
   }
-  if (!isUsableSipSecret(password)) {
-    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be the real plaintext PBX secret (not a 64-character web hash or placeholder).' });
+  if (!isUsableSipSecretForExtension(password, String(ext))) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be the real plaintext PBX secret (not a 64-character web hash, extension-number placeholder, or placeholder).' });
   }
   const updated = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(encryptSecret(password), ext);
   if (updated.changes === 0) {
@@ -1364,8 +1364,8 @@ router.put('/api/admin/extensions/:ext', adminAuth, requirePermission('manage_ex
   }
   const cleanName = displayName !== undefined ? String(displayName).trim() : current.display_name;
   const cleanUser = username !== undefined ? String(username).trim() : current.sip_username;
-  if (password !== undefined && String(password).trim().length > 0 && !isUsableSipSecret(String(password))) {
-    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be the real plaintext PBX secret (not a 64-character web hash or placeholder).' });
+  if (password !== undefined && String(password).trim().length > 0 && !isUsableSipSecretForExtension(String(password), String(ext))) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be the real plaintext PBX secret (not a 64-character web hash, extension-number placeholder, or placeholder).' });
   }
   const cleanPass = password !== undefined && String(password).trim().length > 0 ? encryptSecret(String(password).trim()) : current.sip_password;
   const cleanEmail = email !== undefined ? String(email).trim() : (current.email || '');
@@ -1434,12 +1434,12 @@ router.post('/api/admin/pins', adminAuth, requirePermission('manage_extensions')
 
   const storedPass = decryptSecret(owned.sip_password || '').trim();
   const storedWebHash = isWebSha256Hash(storedPass);
-  if (!isUsableSipSecret(storedPass)) {
+  if (!isUsableSipSecretForExtension(storedPass, cleanExt)) {
     return res.status(400).json({
       ok: false,
-      code: storedWebHash ? 'SIP_SECRET_INVALID' : 'SIP_SECRET_MISSING',
+      code: 'SIP_SECRET_INVALID',
       has_web_hash: storedWebHash,
-      error: `Extension ${cleanExt} ${storedWebHash ? 'stores a 64-character web hash instead of a real SIP secret' : 'has no SIP secret stored in CKM Handler'}. CKM Handler is read-only against the PBX and does not generate or overwrite PBX secrets; sync the real extension data from the PBX API or record the existing PBX SIP password.`
+      error: `Extension ${cleanExt} ${storedWebHash ? 'stores a 64-character web hash instead of a real SIP secret' : 'has no valid plaintext SIP secret stored'}. CKM Handler is read-only against the PBX and does not generate or overwrite PBX secrets; sync the real extension data from the PBX API or record the existing PBX SIP password.`
     });
   }
 
@@ -1482,8 +1482,8 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
   if (sipPassword && !String(sipPassword).trim()) {
     return res.status(400).json({ ok: false, error: 'SIP password cannot be blank. Leave it empty to use the synced PBX secret.' });
   }
-  if (sipPassword && !isUsableSipSecret(String(sipPassword))) {
-    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'A 64-character hex value or placeholder cannot be used as a SIP password because MSuite SIP rejects it. Record the real existing PBX SIP secret or fix the PBX sync.' });
+  if (sipPassword && !isUsableSipSecretForExtension(String(sipPassword), cleanExt)) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'A 64-character hex value, extension-number placeholder, or placeholder cannot be used as a SIP password because MSuite SIP rejects it. Record the real existing PBX SIP secret or fix the PBX sync.' });
   }
 
   const serverCfg = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
@@ -1547,12 +1547,12 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
   }
 
   const quickSecret = decryptSecret(extRecord.sip_password || '').trim();
-  if (!isUsableSipSecret(quickSecret)) {
+  if (!isUsableSipSecretForExtension(quickSecret, cleanExt)) {
     return res.status(400).json({
       ok: false,
-      code: isWebSha256Hash(quickSecret) ? 'SIP_SECRET_INVALID' : 'SIP_SECRET_MISSING',
+      code: 'SIP_SECRET_INVALID',
       has_web_hash: isWebSha256Hash(quickSecret),
-      error: `Extension ${cleanExt} has no usable SIP secret stored (missing or a 64-character web hash). CKM Handler is read-only against the PBX; sync the real extension data from the PBX API or record the existing PBX SIP password.`
+      error: `Extension ${cleanExt} has no usable SIP secret stored (missing, web hash, or extension-number placeholder). CKM Handler is read-only against the PBX; sync the real extension data from the PBX API or record the existing PBX SIP password.`
     });
   }
 
@@ -3295,7 +3295,7 @@ router.post('/api/admin/extensions/import-csv', adminAuth, requirePermission('ma
         skipped++;
         continue;
       }
-      if (!isUsableSipSecret(pass)) {
+      if (!isUsableSipSecretForExtension(pass, ext)) {
         pass = '';
       }
       const encPass = pass ? encryptSecret(pass) : '';
@@ -3350,7 +3350,7 @@ router.post('/api/admin/extensions/:ext/email-pin', adminAuth, requirePermission
   }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
-  if (!isUsableSipSecret(plainPass)) {
+  if (!isUsableSipSecretForExtension(plainPass, cleanExt)) {
     return res.status(400).json({ ok: false, error: `Extension ${cleanExt} has no valid SIP secret stored yet.` });
   }
 

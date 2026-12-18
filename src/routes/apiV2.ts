@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
 import { APP_VERSION, APP_SECRET_KEY } from '../config';
 import { requireApiScope, ApiKeyRequest } from '../services/apiKeyService';
-import { encryptSecret, decryptSecret, encryptTransportEnvelope, isUsableSipSecret } from '../services/credentialCrypto';
+import { encryptSecret, decryptSecret, encryptTransportEnvelope, isUsableSipSecretForExtension } from '../services/credentialCrypto';
 import { syncPbxInstance } from '../services/pbxSyncService';
 import { createWebhook, listWebhooks, deleteWebhook, listWebhookDeliveries, dispatchWebhookEvent } from '../services/webhookService';
 import { getSocketStats } from '../services/socketService';
@@ -219,7 +219,7 @@ router.get('/api/v2/extensions/:ext', requireApiScope('read:extensions'), (req: 
   const ctx = (req as ApiKeyRequest).apiKeyContext;
   const wantsEncrypted = String(req.headers['x-ckm-encryption'] || '').trim().toUpperCase() === 'CKM-ENC-V1';
   const plainPass = decryptSecret(String(sip_password || '')).trim();
-  const hasUsableSecret = isUsableSipSecret(plainPass);
+  const hasUsableSecret = isUsableSipSecretForExtension(plainPass, String(row.extension));
 
   let encryptedCredentials: unknown = undefined;
   if (wantsEncrypted && hasUsableSecret && ctx && (ctx.scopes.includes('*') || ctx.scopes.includes('read:credentials'))) {
@@ -248,8 +248,8 @@ router.post('/api/v2/extensions', requireApiScope('write:extensions'), (req: Req
   const { extension, username, password, displayName, email, customerName, pbxId } = req.body || {};
   const cleanExt = String(extension || '').trim();
   const cleanPass = String(password || '').trim();
-  if (!EXTENSION_RE.test(cleanExt) || !isUsableSipSecret(cleanPass)) {
-    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'Valid extension (2-10 digits) and real plaintext SIP password are required (64-char web hashes/placeholders are rejected by MSuite SIP).' });
+  if (!EXTENSION_RE.test(cleanExt) || !isUsableSipSecretForExtension(cleanPass, cleanExt)) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'Valid extension (2-10 digits) and real plaintext SIP password are required (64-char web hashes/extension placeholders are rejected by MSuite SIP).' });
   }
   const existing = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?').get(cleanExt);
   if (existing) return res.status(409).json({ ok: false, error: `Extension ${cleanExt} already exists.` });
@@ -285,8 +285,8 @@ router.patch('/api/v2/extensions/:ext', requireApiScope('write:extensions'), (re
   if (!existing) return res.status(404).json({ ok: false, error: `Extension ${cleanExt} not found.` });
 
   const { displayName, username, password, email, customerName, isActive } = req.body || {};
-  if (password !== undefined && String(password).trim() && !isUsableSipSecret(String(password))) {
-    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be a real plaintext PBX secret (64-char web hashes/placeholders are rejected by MSuite SIP).' });
+  if (password !== undefined && String(password).trim() && !isUsableSipSecretForExtension(String(password), cleanExt)) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be a real plaintext PBX secret (64-char web hashes/extension placeholders are rejected by MSuite SIP).' });
   }
   const nextPass = password !== undefined && String(password).trim() ? encryptSecret(String(password).trim()) : existing.sip_password;
 
@@ -327,7 +327,7 @@ router.post('/api/v2/extensions/:ext/pin', requireApiScope('provision:pins'), (r
   }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
-  if (!isUsableSipSecret(plainPass)) {
+  if (!isUsableSipSecretForExtension(plainPass, cleanExt)) {
     return res.status(422).json({ ok: false, code: 'SIP_SECRET_INVALID', error: `Extension ${cleanExt} has no valid plaintext SIP secret stored.` });
   }
 

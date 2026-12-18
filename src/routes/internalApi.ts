@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import { APP_SECRET_KEY, APP_VERSION, SERVER_DOMAIN } from '../config';
 import { verifyApiKey, hasApiScope } from '../services/apiKeyService';
-import { decryptSecret, encryptTransportEnvelope, isUsableSipSecret } from '../services/credentialCrypto';
+import { decryptSecret, encryptTransportEnvelope, isUsableSipSecretForExtension } from '../services/credentialCrypto';
 import { getActiveSoftphones, getSocketStats, broadcastToSoftphones } from '../services/socketService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { dispatchWebhookEvent } from '../services/webhookService';
@@ -100,7 +100,7 @@ router.post('/api/internal/credentials/resolve', internalServiceAuth, (req: Requ
       continue;
     }
     const plainPass = decryptSecret(String(row.sip_password || '')).trim();
-    if (!isUsableSipSecret(plainPass)) {
+    if (!isUsableSipSecretForExtension(plainPass, String(row.extension))) {
       missing.push(extNum);
       continue;
     }
