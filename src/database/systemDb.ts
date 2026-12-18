@@ -469,11 +469,22 @@ try {
   `);
 } catch {}
 
-// Defensive auto-healing: ensure port 5080 is migrated to active SIP standard 5060
+// One-time migrations, tracked so they never re-run and override an operator's choice.
 try {
-  systemDb.prepare("UPDATE server_config SET pbx_port = 5060 WHERE pbx_port = 5080").run();
-  systemDb.prepare("UPDATE pbx_instances SET sip_port = 5060 WHERE sip_port = 5080").run();
-} catch {}
+  systemDb.exec(`CREATE TABLE IF NOT EXISTS applied_migrations (name TEXT PRIMARY KEY, applied_at DATETIME DEFAULT CURRENT_TIMESTAMP);`);
+  const runOnce = (name: string, fn: () => void) => {
+    if (systemDb.prepare('SELECT 1 FROM applied_migrations WHERE name = ?').get(name)) return;
+    fn();
+    systemDb.prepare('INSERT OR IGNORE INTO applied_migrations (name) VALUES (?)').run(name);
+  };
+  // Defensive auto-healing: ensure port 5080 is migrated to active SIP standard 5060
+  runOnce('5080-to-5060', () => {
+    systemDb.prepare("UPDATE server_config SET pbx_port = 5060 WHERE pbx_port = 5080").run();
+    systemDb.prepare("UPDATE pbx_instances SET sip_port = 5060 WHERE sip_port = 5080").run();
+  });
+} catch (err: unknown) {
+  console.warn('[SystemDB Migration] Notice running one-time migrations:', err);
+}
 
 // Generated placeholder names ("Extension 500") are not real user names and used to
 // leak into the global address book. Reduce them to the extension number; a real

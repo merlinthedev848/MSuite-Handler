@@ -177,10 +177,31 @@ function isCrossOriginRequest(req: Request): boolean {
   }
 }
 
+// Short-lived, stream-scoped tickets for the SSE endpoint: the long-lived admin
+// session token must never appear in a URL (and therefore in access logs).
+const shellStreamTickets = new Map<string, { sessionToken: string; expiresAt: number }>();
+const SHELL_STREAM_TICKET_TTL_MS = 60 * 60 * 1000;
+
+function issueShellStreamTicket(sessionToken: string): string {
+  const now = Date.now();
+  for (const [key, value] of shellStreamTickets) {
+    if (value.expiresAt <= now) shellStreamTickets.delete(key);
+  }
+  const ticket = crypto.randomBytes(32).toString('hex');
+  shellStreamTickets.set(ticket, { sessionToken, expiresAt: now + SHELL_STREAM_TICKET_TTL_MS });
+  return ticket;
+}
+
+function redeemShellStreamTicket(ticket: string): string | undefined {
+  const entry = shellStreamTickets.get(String(ticket || ''));
+  if (!entry || entry.expiresAt <= Date.now()) return undefined;
+  return entry.sessionToken;
+}
+
 export const adminAuth = (req: Request, res: Response, next: NextFunction) => {
-  // Allow query token only for EventSource SSE stream (which cannot set Authorization headers)
+  // Allow a short-lived ticket only for EventSource SSE stream (which cannot set Authorization headers)
   const isSseStream = req.path === '/api/admin/shell/stream';
-  const queryToken = isSseStream ? (req.query.token as string | undefined) : undefined;
+  const queryToken = isSseStream ? redeemShellStreamTicket(String(req.query.token || '')) : undefined;
   const authHeader = req.headers.authorization || (queryToken ? `Bearer ${queryToken}` : undefined);
   if (!authHeader) {
     res.setHeader('WWW-Authenticate', 'Basic realm="CKM Handler Admin"');
@@ -973,6 +994,11 @@ router.post('/api/admin/pbx-instances/:id/ping', adminAuth, async (req: Request,
 });
 
 // Live Shell Streaming Endpoints (Server-Sent Events + Buffer History)
+router.post('/api/admin/shell/stream-ticket', adminAuth, (req: Request, res: Response) => {
+  const sessionToken = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  return res.json({ ok: true, ticket: issueShellStreamTicket(sessionToken) });
+});
+
 router.get('/api/admin/shell/stream', adminAuth, (req: Request, res: Response) => {
   registerSseClient(res);
 });

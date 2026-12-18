@@ -6731,6 +6731,8 @@
 
   let shellEventSource = null;
 
+  let shellStreamPending = false;
+
   let activeDeviceModalFilter = '';
 
   let activeDeviceLogSource = 'shell';
@@ -6767,43 +6769,47 @@
 
     const token = getAuthToken();
 
-    if (!token || shellEventSource) return;
+    if (!token || shellEventSource || shellStreamPending) return;
 
+    shellStreamPending = true;
 
-
-    try {
-
-      shellEventSource = new EventSource(`/api/admin/shell/stream?token=${encodeURIComponent(token)}`);
-
-
-
-      shellEventSource.onmessage = (e) => {
-
-        if (!e.data || e.data.startsWith(':')) return;
-
+    // Exchange the long-lived bearer token for a short-lived, stream-scoped
+    // ticket: the session token must never end up in a URL (and access logs).
+    fetch('/api/admin/shell/stream-ticket', { method: 'POST', headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => r.json())
+      .then((ticketRes) => {
+        if (!ticketRes || !ticketRes.ok || !ticketRes.ticket) return;
         try {
+          shellEventSource = new EventSource(`/api/admin/shell/stream?token=${encodeURIComponent(ticketRes.ticket)}`);
 
-          const event = JSON.parse(e.data);
+          shellEventSource.onmessage = (e) => {
 
-          appendShellLog(event);
+            if (!e.data || e.data.startsWith(':')) return;
 
-        } catch {}
+            try {
 
-      };
+              const event = JSON.parse(e.data);
 
+              appendShellLog(event);
 
+            } catch {}
 
-      shellEventSource.onerror = () => {
+          };
 
-        // EventSource will automatically retry connection
+          shellEventSource.onerror = () => {
 
-      };
+            // EventSource will automatically retry connection
 
-    } catch (err) {
+          };
 
-      console.warn('Could not initialize SSE shell stream:', err);
+        } catch (err) {
 
-    }
+          console.warn('Could not initialize SSE shell stream:', err);
+
+        }
+      })
+      .catch(() => {})
+      .finally(() => { shellStreamPending = false; });
 
   }
 

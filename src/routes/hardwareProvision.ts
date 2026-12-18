@@ -54,6 +54,7 @@ export function substituteTemplateVariables(raw: string, config: Partial<ServerC
 }
 
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import { decryptSecret } from '../services/credentialCrypto';
 import { resolvePublicBaseUrl } from '../services/publicUrl';
@@ -218,14 +219,24 @@ function checkHardwareProvisionAccess(req: Request): boolean {
   const allowedIps = (process.env.PROVISION_ALLOWED_IPS || '').split(',').map(s => s.trim()).filter(Boolean);
   if (allowedIps.length > 0) {
     const clientIp = String(req.ip || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-    const ipOk = allowedIps.some(rule => clientIp === rule || clientIp.startsWith(rule));
+    // Exact match, or a prefix that ends on a boundary ('10.0.0.' / '2001:db8:').
+    // '10.0.0.1' must NOT allow 10.0.0.10.
+    const ipOk = allowedIps.some(rule => {
+      const r = rule.replace(/^::ffff:/, '');
+      if (!r) return false;
+      if (clientIp === r) return true;
+      if (r.endsWith('.') || r.endsWith(':')) return clientIp.startsWith(r);
+      return false;
+    });
     if (!ipOk) return false;
   }
 
   const provSecret = (process.env.PROVISION_SECRET || '').trim();
   if (provSecret) {
     const supplied = String(req.headers['x-provision-secret'] || req.query.secret || '').trim();
-    if (supplied !== provSecret) return false;
+    const suppliedBuf = Buffer.from(supplied);
+    const expectedBuf = Buffer.from(provSecret);
+    if (suppliedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(suppliedBuf, expectedBuf)) return false;
   }
 
   return true;
