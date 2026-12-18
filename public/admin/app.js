@@ -6895,11 +6895,14 @@
 
       const time = `${hours}:${minutes}:${seconds}.${ms}`;
 
-      const catClass = `shell-cat-${(item.category || 'system').toLowerCase()}`;
+      // Never interpolate log content raw: messages can embed PBX/device/URL input.
+      const safeCategory = String(item.category || 'SYSTEM').replace(/[^A-Za-z0-9 _-]/g, '') || 'SYSTEM';
 
-      const lvlClass = `shell-lvl-${item.level || 'INFO'}`;
+      const catClass = `shell-cat-${safeCategory.toLowerCase().replace(/\s+/g, '-')}`;
 
-      const devBadge = item.deviceIdentifier ? `<span class="shell-dev">[${item.deviceIdentifier}]</span> ` : '';
+      const lvlClass = `shell-lvl-${String(item.level || 'INFO').replace(/[^A-Za-z]/g, '') || 'INFO'}`;
+
+      const devBadge = item.deviceIdentifier ? `<span class="shell-dev">[${escapeHtmlSafe(item.deviceIdentifier)}]</span> ` : '';
 
 
 
@@ -6909,11 +6912,11 @@
 
           <span class="shell-time">${time}</span>
 
-          <span class="shell-cat ${catClass}">${item.category}</span>
+          <span class="shell-cat ${catClass}">${escapeHtmlSafe(safeCategory)}</span>
 
-          <span class="shell-msg ${lvlClass}">${devBadge}${item.message}</span>
+          <span class="shell-msg ${lvlClass}">${devBadge}${escapeHtmlSafe(item.message)}</span>
 
-          <span class="shell-ip">${item.ipAddress || ''}</span>
+          <span class="shell-ip">${escapeHtmlSafe(item.ipAddress || '')}</span>
 
         </div>
 

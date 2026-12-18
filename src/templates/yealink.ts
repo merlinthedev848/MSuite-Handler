@@ -3,7 +3,7 @@ import {
   ResolvedProfile,
   blfKeySlot,
   dscpToTos,
-  phonebookQuery,
+  phonebookQueryRaw,
   resolveProfile,
   transportCode,
   yealinkRing
@@ -158,7 +158,7 @@ export function generateYealinkCommonConfig(dataHandlerUrl: string): string {
 
 export function generateYealinkConfig(cfg: HandsetAccountConfig): string {
   const profile = resolveProfile(cfg);
-  const book = `${cfg.dataHandlerUrl}/phonebook/yealink.xml?${phonebookQuery(cfg)}`;
+  const book = `${cfg.dataHandlerUrl}/phonebook/yealink.xml?${phonebookQueryRaw(cfg)}`;
   const lines = [
     `#!version:1.0.0.1`,
     `# ==============================================================================`,

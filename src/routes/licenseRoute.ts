@@ -37,8 +37,10 @@ const handleLicenseCheck = (req: Request, res: Response) => {
   }
 
   const upperKey = key.toUpperCase();
+  // Never write a full license key to logs: keep a short reference only.
+  const keyRef = key.length > 8 ? `${key.slice(0, 4)}…${key.slice(-2)}` : '•••';
   if (upperKey === 'REVOKED' || upperKey === 'EXPIRED' || upperKey === 'SUSPENDED') {
-    broadcastDeviceLog('SECURITY', 'WARN', `License verification rejected explicitly suspended key: ${key}`, { ipAddress: clientIp });
+    broadcastDeviceLog('SECURITY', 'WARN', `License verification rejected explicitly suspended key [${keyRef}]`, { ipAddress: clientIp });
     return res.status(403).json({
       success: false,
       valid: false,
@@ -69,7 +71,7 @@ const handleLicenseCheck = (req: Request, res: Response) => {
         : userLicenseCheck.code === 'LICENSE_EXPIRED' ? 'Expired'
         : 'Invalid';
     const httpCode = userLicenseCheck.code === 'LICENSE_REQUIRED' ? 403 : 403;
-    broadcastDeviceLog('SECURITY', 'WARN', `License verification rejected [${key}] from ${clientIp}: ${userLicenseCheck.message}`, { ipAddress: clientIp });
+    broadcastDeviceLog('SECURITY', 'WARN', `License verification rejected [${keyRef}] from ${clientIp}: ${userLicenseCheck.message}`, { ipAddress: clientIp });
     return res.status(httpCode).json({
       success: false,
       valid: false,
@@ -87,7 +89,7 @@ const handleLicenseCheck = (req: Request, res: Response) => {
   const supportEmail = String(config.support_email || '').trim();
   const generatedLocalKey = localKey || `CKM-LOCAL-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
-  logActivity('LICENSE_VERIFIED', `License [${key || 'MANAGED'}] verified for ${productId} (v${softwareVersion}) from ${clientIp}`, clientIp);
+  logActivity('LICENSE_VERIFIED', `License [${keyRef}] verified for ${productId} (v${softwareVersion}) from ${clientIp}`, clientIp);
 
   return res.json({
     success: true,

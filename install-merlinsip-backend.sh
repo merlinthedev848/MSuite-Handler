@@ -165,6 +165,10 @@ ln -sfn "${APP_DIR}/update.sh" /usr/local/bin/update-ckm-handler 2>/dev/null || 
 
 # Create backwards compatibility symlink for legacy paths
 mkdir -p "$(dirname "${LEGACY_DIR}")"
+if [ -d "${LEGACY_DIR}" ] && [ ! -L "${LEGACY_DIR}" ]; then
+  # Keep the old tree (and its data) instead of nesting the link inside it.
+  mv "${LEGACY_DIR}" "${LEGACY_DIR}.pre-ckm-backup" 2>/dev/null || true
+fi
 ln -sfn "${APP_DIR}" "${LEGACY_DIR}"
 
 # Ensure data directories exist

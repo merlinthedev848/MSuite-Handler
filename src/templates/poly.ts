@@ -40,7 +40,7 @@ export function generatePolyConfig(cfg: HandsetAccountConfig): string {
       `    reg.${n}.displayName="${escapeXml(line.displayName)}"`,
       `    reg.${n}.label="${escapeXml(line.label)}"`,
       `    reg.${n}.type="private"`,
-      `    reg.${n}.lineKeys="1"`,
+      `    reg.${n}.lineKeys="${n}"`,
       `    reg.${n}.server.1.address="${escapeXml(cfg.sipServer)}"`,
       `    reg.${n}.server.1.port="${cfg.sipPort}"`,
       `    reg.${n}.server.1.transport="${transport}"`,

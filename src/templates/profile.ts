@@ -147,6 +147,15 @@ export function phonebookQuery(cfg: HandsetAccountConfig): string {
   return `extension=${encodeURIComponent(cfg.extension || '')}${token}`;
 }
 
+/**
+ * Same query for plain-text configs (e.g. Yealink .cfg): the phone does not
+ * XML-decode values, so the separator must be a raw '&'.
+ */
+export function phonebookQueryRaw(cfg: HandsetAccountConfig): string {
+  const token = cfg.directoryToken ? `&token=${encodeURIComponent(cfg.directoryToken)}` : '';
+  return `extension=${encodeURIComponent(cfg.extension || '')}${token}`;
+}
+
 export function transportCode(transport: string): '0' | '1' | '2' {
   const value = (transport || 'UDP').toUpperCase();
   if (value === 'TLS') return '2';

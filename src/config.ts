@@ -144,6 +144,10 @@ try {
         const oldSize = fs.statSync(oldPath).size;
         if (oldSize > 16384) {
           console.log(`[Auto-Recovery] Found populated database at ${oldPath} (${oldSize} bytes). Restoring to ${SYSTEM_DB_PATH}...`);
+          // Remove stale WAL/SHM of the target first: replaying them against a
+          // different database file can corrupt it.
+          fs.rmSync(`${SYSTEM_DB_PATH}-wal`, { force: true });
+          fs.rmSync(`${SYSTEM_DB_PATH}-shm`, { force: true });
           fs.copyFileSync(oldPath, SYSTEM_DB_PATH);
           if (fs.existsSync(`${oldPath}-wal`)) fs.copyFileSync(`${oldPath}-wal`, `${SYSTEM_DB_PATH}-wal`);
           if (fs.existsSync(`${oldPath}-shm`)) fs.copyFileSync(`${oldPath}-shm`, `${SYSTEM_DB_PATH}-shm`);
@@ -165,6 +169,9 @@ try {
         const oldSize = fs.statSync(oldPath).size;
         if (oldSize > 16384) {
           console.log(`[Auto-Recovery] Found populated vault at ${oldPath} (${oldSize} bytes). Restoring to ${VAULT_DB_PATH}...`);
+          // Same precaution: never replay a stale WAL against a replaced database.
+          fs.rmSync(`${VAULT_DB_PATH}-wal`, { force: true });
+          fs.rmSync(`${VAULT_DB_PATH}-shm`, { force: true });
           fs.copyFileSync(oldPath, VAULT_DB_PATH);
           if (fs.existsSync(`${oldPath}-wal`)) fs.copyFileSync(`${oldPath}-wal`, `${VAULT_DB_PATH}-wal`);
           if (fs.existsSync(`${oldPath}-shm`)) fs.copyFileSync(`${oldPath}-shm`, `${VAULT_DB_PATH}-shm`);

@@ -297,7 +297,9 @@ const handlePinPreview = (req: Request, res: Response) => {
 </body></html>`);
 
   if (!isPinCode(cleanedCode)) return notFoundPage();
-  if (isRateLimited(String(req.ip || req.socket.remoteAddress || 'unknown'), Date.now()) > 0) {
+  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+  const now = Date.now();
+  if (isRateLimited(clientIp, now) > 0) {
     return res.status(429).type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Too many requests</title></head><body style="font-family:sans-serif;padding:40px;text-align:center;"><h1>Too many requests</h1><p>Please wait a minute and try again.</p></body></html>`);
   }
 
@@ -305,10 +307,17 @@ const handlePinPreview = (req: Request, res: Response) => {
     | { extension: string; claimed: number; expires_at: string | null; display_name: string; is_active: number }
     | undefined;
 
-  if (!row || row.claimed === 1 || row.is_active !== 1) return notFoundPage();
+  // Count every unsuccessful lookup so this page cannot be used as a free PIN oracle.
+  if (!row || row.claimed === 1 || row.is_active !== 1) {
+    recordFailedAttempt(clientIp, now);
+    return notFoundPage();
+  }
   if (row.expires_at) {
     const expires = new Date(row.expires_at).getTime();
-    if (!Number.isFinite(expires) || Date.now() > expires) return notFoundPage();
+    if (!Number.isFinite(expires) || now > expires) {
+      recordFailedAttempt(clientIp, now);
+      return notFoundPage();
+    }
   }
 
   const config = (getServerConfigStmt.get() as ServerConfigRow | undefined) || defaultServerConfig;
