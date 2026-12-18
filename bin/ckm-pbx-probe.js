@@ -270,12 +270,16 @@ function amiProbe({ host, port, username, secret, ext }) {
         loggedIn = true;
         buffer = '';
         sendActions();
-        setTimeout(() => finish({ ok: true, findings }), 6000);
+        setTimeout(() => {
+          // Scan the whole accumulated response: TCP chunks can split AMI lines.
+          scan(buffer);
+          finish({ ok: true, findings });
+        }, 6000);
         return;
       }
       if (sent) {
-        scan(chunk);
-        buffer = '';
+        // Keep accumulating (capped); the full response is scanned once at the end.
+        if (buffer.length > 4 * 1024 * 1024) buffer = buffer.slice(-4 * 1024 * 1024);
       }
     });
     socket.connect(port, host);
