@@ -208,7 +208,8 @@ function pbxHttpRequest(
   payload?: unknown,
   token?: string,
   verifySsl: boolean = false,
-  timeoutMs: number = 6000
+  timeoutMs: number = 6000,
+  tokenParam: string = 'token'
 ): Promise<Record<string, any>> {
   return new Promise((resolve, reject) => {
     const isHttps = protocol === 'https';
@@ -217,7 +218,7 @@ function pbxHttpRequest(
 
     let urlPath = path;
     if (token) {
-      urlPath += (urlPath.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+      urlPath += (urlPath.includes('?') ? '&' : '?') + `${encodeURIComponent(tokenParam)}=` + encodeURIComponent(token);
     }
 
     const options: https.RequestOptions = {
@@ -228,8 +229,9 @@ function pbxHttpRequest(
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
+        'User-Agent': 'OpenAPI',
         'Host': host,
-        ...(token ? { 'token': token, 'Authorization': `Bearer ${token}` } : {}),
+        ...(token ? { 'token': token, 'Authorization': `Bearer ${token}`, ...(tokenParam !== 'token' ? { access_token: token } : {}) } : {}),
         ...(bodyStr ? { 'Content-Length': Buffer.byteLength(bodyStr) } : {})
       },
       timeout: timeoutMs,
@@ -517,6 +519,30 @@ export async function syncExtensionsFromYeastarApi(
   }
 
   const token = loginRes.token;
+  const rawConfigSecret = decryptSecret(config.secret || '').trim();
+  let openApiOAuthToken: string | null | undefined = undefined;
+  const getOpenApiOAuthToken = async (): Promise<string> => {
+    if (openApiOAuthToken !== undefined) return openApiOAuthToken || '';
+    try {
+      const res = await pbxHttpRequest(
+        activeProto,
+        host,
+        activePort,
+        '/openapi/v1.0/get_token',
+        'POST',
+        { username: String(config.username || '').trim(), password: rawConfigSecret },
+        undefined,
+        verifySsl,
+        3500
+      );
+      if (res && (res.access_token || res.errcode === 0 || res.status === 'Success')) {
+        openApiOAuthToken = String(res.access_token || res.token || '');
+        return openApiOAuthToken;
+      }
+    } catch {}
+    openApiOAuthToken = null;
+    return '';
+  };
 
   // 2. Fetch Extension List
   // Yeastar S-Series uses {} or { extid: '' } to return all extensions with full details.
@@ -718,18 +744,27 @@ export async function syncExtensionsFromYeastarApi(
           { method: 'GET', path: `/openapi/v1.0/extension/getpassword?id=${encodeURIComponent(extNumber)}&type=register_password` },
           { method: 'POST', path: '/openapi/v1.0/extension/getpassword', body: { id: extNumber, type: 'reg_password' } }
         ];
-        for (const pwReq of passwordRequests) {
-          try {
-            const pwRes = await pbxHttpRequest(activeProto, host, activePort, pwReq.path, pwReq.method, pwReq.body, token, verifySsl, 3500);
-            if (pwRes && (pwRes.password !== undefined || pwRes.secret !== undefined || pwRes.status === 'Success' || pwRes.errcode === 0)) {
-              openApiGetPassSupported = true;
-              const cand = extractSipPassword(pwRes, disallowedSecretValues);
-              if (isUsableSipSecretForExtension(cand, extNumber) && !disallowedSecretValues.has(cand.toLowerCase())) {
-                sipPassword = cand;
+        const tryPasswordRequests = async (authToken: string, tokenParam: string): Promise<void> => {
+          for (const pwReq of passwordRequests) {
+            if (sipPassword) break;
+            try {
+              const pwRes = await pbxHttpRequest(activeProto, host, activePort, pwReq.path, pwReq.method, pwReq.body, authToken, verifySsl, 3500, tokenParam);
+              if (pwRes && (pwRes.password !== undefined || pwRes.secret !== undefined || pwRes.status === 'Success' || pwRes.errcode === 0 || pwRes.access_token !== undefined)) {
+                openApiGetPassSupported = true;
+                const cand = extractSipPassword(pwRes, disallowedSecretValues);
+                if (isUsableSipSecretForExtension(cand, extNumber) && !disallowedSecretValues.has(cand.toLowerCase())) {
+                  sipPassword = cand;
+                  break;
+                }
               }
-              break;
-            }
-          } catch {}
+            } catch {}
+          }
+        };
+        // First try the legacy API v2 token, then the P-Series OpenAPI access token.
+        await tryPasswordRequests(token, 'token');
+        if (!sipPassword) {
+          const oauth = await getOpenApiOAuthToken();
+          if (oauth) await tryPasswordRequests(oauth, 'access_token');
         }
       }
     }
