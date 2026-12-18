@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
 import { APP_VERSION, APP_SECRET_KEY } from '../config';
 import { requireApiScope, ApiKeyRequest } from '../services/apiKeyService';
-import { encryptSecret, decryptSecret, encryptTransportEnvelope } from '../services/credentialCrypto';
+import { encryptSecret, decryptSecret, encryptTransportEnvelope, isUsableSipSecret } from '../services/credentialCrypto';
 import { syncPbxInstance } from '../services/pbxSyncService';
 import { createWebhook, listWebhooks, deleteWebhook, listWebhookDeliveries, dispatchWebhookEvent } from '../services/webhookService';
 import { getSocketStats } from '../services/socketService';
@@ -218,29 +218,28 @@ router.get('/api/v2/extensions/:ext', requireApiScope('read:extensions'), (req: 
   const { sip_password, ...safeMeta } = row;
   const ctx = (req as ApiKeyRequest).apiKeyContext;
   const wantsEncrypted = String(req.headers['x-ckm-encryption'] || '').trim().toUpperCase() === 'CKM-ENC-V1';
+  const plainPass = decryptSecret(String(sip_password || '')).trim();
+  const hasUsableSecret = isUsableSipSecret(plainPass);
 
   let encryptedCredentials: unknown = undefined;
-  if (wantsEncrypted && ctx && (ctx.scopes.includes('*') || ctx.scopes.includes('read:credentials'))) {
-    const plainPass = decryptSecret(String(sip_password || ''));
-    if (plainPass) {
-      const secretForTransport = String(req.headers['x-ckm-app-secret'] || '').trim() || APP_SECRET_KEY;
-      encryptedCredentials = encryptTransportEnvelope({
-        server: row.pbx_host,
-        port: row.pbx_port,
-        domain: row.pbx_host,
-        transport: row.pbx_transport,
-        extension: row.extension,
-        username: row.sip_username,
-        auth_name: row.sip_username,
-        password: plainPass,
-        display_name: row.display_name
-      }, secretForTransport, 'app_secret');
-    }
+  if (wantsEncrypted && hasUsableSecret && ctx && (ctx.scopes.includes('*') || ctx.scopes.includes('read:credentials'))) {
+    const secretForTransport = String(req.headers['x-ckm-app-secret'] || '').trim() || APP_SECRET_KEY;
+    encryptedCredentials = encryptTransportEnvelope({
+      server: row.pbx_host,
+      port: row.pbx_port,
+      domain: row.pbx_host,
+      transport: row.pbx_transport,
+      extension: row.extension,
+      username: row.sip_username,
+      auth_name: row.sip_username,
+      password: plainPass,
+      display_name: row.display_name
+    }, secretForTransport, 'app_secret');
   }
 
   return res.json({
     ok: true,
-    extension: { ...safeMeta, has_secret: Boolean(sip_password) },
+    extension: { ...safeMeta, has_secret: hasUsableSecret },
     ...(encryptedCredentials ? { encrypted_credentials: encryptedCredentials } : {})
   });
 });
@@ -249,8 +248,8 @@ router.post('/api/v2/extensions', requireApiScope('write:extensions'), (req: Req
   const { extension, username, password, displayName, email, customerName, pbxId } = req.body || {};
   const cleanExt = String(extension || '').trim();
   const cleanPass = String(password || '').trim();
-  if (!EXTENSION_RE.test(cleanExt) || !cleanPass) {
-    return res.status(400).json({ ok: false, error: 'Valid extension (2-10 digits) and password are required.' });
+  if (!EXTENSION_RE.test(cleanExt) || !isUsableSipSecret(cleanPass)) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'Valid extension (2-10 digits) and real plaintext SIP password are required (64-char web hashes/placeholders are rejected by MSuite SIP).' });
   }
   const existing = systemDb.prepare('SELECT extension FROM extensions WHERE extension = ?').get(cleanExt);
   if (existing) return res.status(409).json({ ok: false, error: `Extension ${cleanExt} already exists.` });
@@ -286,6 +285,9 @@ router.patch('/api/v2/extensions/:ext', requireApiScope('write:extensions'), (re
   if (!existing) return res.status(404).json({ ok: false, error: `Extension ${cleanExt} not found.` });
 
   const { displayName, username, password, email, customerName, isActive } = req.body || {};
+  if (password !== undefined && String(password).trim() && !isUsableSipSecret(String(password))) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be a real plaintext PBX secret (64-char web hashes/placeholders are rejected by MSuite SIP).' });
+  }
   const nextPass = password !== undefined && String(password).trim() ? encryptSecret(String(password).trim()) : existing.sip_password;
 
   systemDb.prepare(`
@@ -325,8 +327,8 @@ router.post('/api/v2/extensions/:ext/pin', requireApiScope('provision:pins'), (r
   }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
-  if (!plainPass) {
-    return res.status(422).json({ ok: false, error: `Extension ${cleanExt} has no valid SIP secret stored.` });
+  if (!isUsableSipSecret(plainPass)) {
+    return res.status(422).json({ ok: false, code: 'SIP_SECRET_INVALID', error: `Extension ${cleanExt} has no valid plaintext SIP secret stored.` });
   }
 
   const hours = Math.min(Math.max(1, parseInt(String(req.body?.expiryHours || '72'), 10) || 72), 8760);

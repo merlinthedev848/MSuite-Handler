@@ -6,6 +6,7 @@ import { decryptSecret, encryptTransportEnvelope, isUsableSipSecret } from '../s
 import { authorizeExtensionLicense, recordLicenseActivation } from '../services/licenseService';
 import { hashPinCode, isPinCode, normalizePinCode, pinLogReference } from '../services/pinCrypto';
 import { resolvePublicBaseUrl } from '../services/publicUrl';
+import { resolvePbxEndpoint } from '../services/pbxSyncService';
 
 type PinWithExtensionRow = SoftphonePinRow & Pick<ExtensionRow, 'sip_username' | 'sip_password' | 'display_name' | 'is_active' | 'pbx_id'>;
 import { broadcastDeviceLog } from '../services/telemetryStream';
@@ -200,20 +201,10 @@ const handlePinProvision = (req: Request, res: Response) => {
     logo_url: config.logo_url ? (config.logo_url.startsWith('http') ? config.logo_url : `${baseHandlerUrl}${config.logo_url}`) : `${baseHandlerUrl}/branding/logo`
   };
 
-  let pbxServer = config.pbx_server;
-  let pbxPort = config.pbx_port;
-  let pbxTransport = config.pbx_transport;
-
-  if (pinRecord.pbx_id) {
-    try {
-      const pbxRow = systemDb.prepare('SELECT host, sip_port, sip_transport FROM pbx_instances WHERE id = ? AND is_active = 1').get(pinRecord.pbx_id) as { host: string; sip_port: number; sip_transport: string } | undefined;
-      if (pbxRow) {
-        pbxServer = pbxRow.host;
-        pbxPort = pbxRow.sip_port;
-        pbxTransport = pbxRow.sip_transport;
-      }
-    } catch {}
-  }
+  const pbxEndpoint = resolvePbxEndpoint(pinRecord.pbx_id);
+  const pbxServer = pbxEndpoint.server || config.pbx_server;
+  let pbxPort = pbxEndpoint.port || config.pbx_port;
+  const pbxTransport = pbxEndpoint.transport || config.pbx_transport;
 
   // Defensive fallback: port 5080 is often misconfigured; active PBX SIP runs on port 5060
   if (pbxPort === 5080) {
@@ -379,6 +370,7 @@ router.get('/api/v1/config/sync', (req: Request, res: Response) => {
   const config = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
 
   const baseHandlerUrl = resolvePublicBaseUrl(config.data_handler_url);
+  const pbxEndpoint = resolvePbxEndpoint();
   const branding = {
     brand_name: config.brand_name || 'MerlinSIP',
     primary_color: config.primary_color || '#2563EB',
@@ -390,10 +382,10 @@ router.get('/api/v1/config/sync', (req: Request, res: Response) => {
     ok: true,
     version: APP_VERSION,
     sip: {
-      server: config.pbx_server,
-      port: config.pbx_port,
-      transport: config.pbx_transport,
-      domain: config.pbx_server
+      server: pbxEndpoint.server || config.pbx_server,
+      port: pbxEndpoint.port || config.pbx_port,
+      transport: pbxEndpoint.transport || config.pbx_transport,
+      domain: pbxEndpoint.server || config.pbx_server
     },
     data_handler: {
       socket_url: baseHandlerUrl,

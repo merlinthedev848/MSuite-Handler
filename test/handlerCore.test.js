@@ -740,12 +740,17 @@ test('pbxSyncService: AMI sync ignores FreePBX /AMPUSER/<ext>/password and store
       for (const action of chunk.toString('utf-8').split('\r\n\r\n').filter(Boolean)) {
         if (/^Action: Login/m.test(action)) {
           socket.write('Response: Success\r\nMessage: Authentication accepted\r\n\r\n');
+        } else if (/^Action: SIPpeers/m.test(action)) {
+          // Deliberately emit Secret before Peer to verify field-order independence.
+          socket.write('Event: PeerEntry\r\nDescription: Reverse Order\r\nSecret: RealSipSecret557\r\nPeer: 557\r\n\r\n');
         } else if (/database show AMPUSER/i.test(action)) {
           // FreePBX stores the portal/voicemail password here (often the
           // extension number) and the actual SIP credential under /secret.
           socket.write('Response: Follows\r\nPrivilege: Command\r\n');
           socket.write('/AMPUSER/555/password : 555\r\n');
           socket.write('/AMPUSER/555/secret : RealSipSecret555\r\n');
+          socket.write('/AMPUSER/556/secret : RealSipSecret556\r\n');
+          socket.write('/AMPUSER/556/password : 556\r\n');
           socket.write('--END COMMAND--\r\n\r\n');
         }
       }
@@ -755,11 +760,20 @@ test('pbxSyncService: AMI sync ignores FreePBX /AMPUSER/<ext>/password and store
   try {
     const res = await syncExtensionsFromAsterisk({ host: '127.0.0.1', port: server.address().port, username: 'admin', secret: 's3cret', pbxId: 'default' });
     assert.equal(res.success, true, res.message);
-    const row = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?').get('555');
-    assert.ok(row, 'extension 555 should be imported from AMPUSER');
-    assert.equal(decryptSecret(row.sip_password), 'RealSipSecret555', 'must use /secret, never /password');
+    const expected = {
+      '555': 'RealSipSecret555',
+      '556': 'RealSipSecret556',
+      '557': 'RealSipSecret557'
+    };
+    for (const [ext, secret] of Object.entries(expected)) {
+      const row = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?').get(ext);
+      assert.ok(row, `extension ${ext} should be imported`);
+      assert.equal(decryptSecret(row.sip_password), secret, `extension ${ext} must use its own real SIP secret`);
+    }
+    const row557 = systemDb.prepare('SELECT display_name FROM extensions WHERE extension = ?').get('557');
+    assert.equal(row557.display_name, 'Reverse Order');
   } finally {
-    systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run('555');
+    systemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?)').run('555', '556', '557');
     for (const socket of sockets) socket.destroy();
     await new Promise((resolve) => server.close(() => resolve()));
   }

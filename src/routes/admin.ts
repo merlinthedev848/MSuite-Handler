@@ -1199,10 +1199,10 @@ router.get('/api/admin/extensions', adminAuth, (req: Request, res: Response) => 
     SELECT e.extension, e.sip_username, e.sip_password, e.display_name, e.email, e.is_active, e.created_at,
            e.last_registered_at, e.last_ip, e.user_agent, e.pbx_id,
            e.caller_id, e.register_name, e.mobile, e.pbx_status, e.max_registrations, e.has_voicemail, e.customer_name,
-           COALESCE(p.name, 'Global Settings') as pbx_name,
-           COALESCE(p.host, (SELECT pbx_server FROM server_config WHERE id = 1), '') as pbx_host,
-           COALESCE(p.sip_port, 5060) as pbx_port,
-           COALESCE(p.sip_transport, 'UDP') as pbx_transport,
+           COALESCE(p.name, (SELECT name FROM pbx_instances WHERE is_active = 1 ORDER BY CASE WHEN is_default = 1 THEN 0 ELSE 1 END, id ASC LIMIT 1), 'Global Settings') as pbx_name,
+           COALESCE(p.host, (SELECT host FROM pbx_instances WHERE is_active = 1 ORDER BY CASE WHEN is_default = 1 THEN 0 ELSE 1 END, id ASC LIMIT 1), (SELECT pbx_server FROM server_config WHERE id = 1), '') as pbx_host,
+           COALESCE(p.sip_port, (SELECT sip_port FROM pbx_instances WHERE is_active = 1 ORDER BY CASE WHEN is_default = 1 THEN 0 ELSE 1 END, id ASC LIMIT 1), 5060) as pbx_port,
+           COALESCE(p.sip_transport, (SELECT sip_transport FROM pbx_instances WHERE is_active = 1 ORDER BY CASE WHEN is_default = 1 THEN 0 ELSE 1 END, id ASC LIMIT 1), 'UDP') as pbx_transport,
            (SELECT COALESCE(NULLIF(p2.code_enc, ''), p2.code) FROM softphone_pins p2
               WHERE p2.extension = e.extension AND p2.claimed = 0
                 AND (p2.expires_at IS NULL OR datetime(p2.expires_at) > datetime('now'))
@@ -1267,6 +1267,9 @@ router.post('/api/admin/extensions', adminAuth, requirePermission('manage_extens
   }
   if (!EXTENSION_RE.test(cleanExt)) {
     return res.status(400).json({ ok: false, error: 'Extension must be 2 to 10 digits.' });
+  }
+  if (!isUsableSipSecret(cleanPass)) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be the real plaintext PBX secret (not a 64-character web hash or placeholder).' });
   }
 
   const cleanUser = String(username || cleanExt).trim();
@@ -1338,6 +1341,9 @@ router.put('/api/admin/extensions/:ext/password', adminAuth, requirePermission('
   if (!password.trim()) {
     return res.status(400).json({ ok: false, error: 'Password cannot be empty.' });
   }
+  if (!isUsableSipSecret(password)) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be the real plaintext PBX secret (not a 64-character web hash or placeholder).' });
+  }
   const updated = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?').run(encryptSecret(password), ext);
   if (updated.changes === 0) {
     return res.status(404).json({ ok: false, error: `Extension ${ext} was not found.` });
@@ -1358,6 +1364,9 @@ router.put('/api/admin/extensions/:ext', adminAuth, requirePermission('manage_ex
   }
   const cleanName = displayName !== undefined ? String(displayName).trim() : current.display_name;
   const cleanUser = username !== undefined ? String(username).trim() : current.sip_username;
+  if (password !== undefined && String(password).trim().length > 0 && !isUsableSipSecret(String(password))) {
+    return res.status(400).json({ ok: false, code: 'SIP_SECRET_INVALID', error: 'SIP password must be the real plaintext PBX secret (not a 64-character web hash or placeholder).' });
+  }
   const cleanPass = password !== undefined && String(password).trim().length > 0 ? encryptSecret(String(password).trim()) : current.sip_password;
   const cleanEmail = email !== undefined ? String(email).trim() : (current.email || '');
   if (!validEmail(cleanEmail)) {
@@ -1484,23 +1493,33 @@ router.post('/api/admin/extensions/quick-provision', adminAuth, requirePermissio
   let pbxWarning = '';
 
   if (!extRecord && queryPbx) {
-    const effectiveType = (amiConfig?.type || serverCfg.pbx_type || 'yeastar_api') as PbxSyncConfig['type'];
+    const inst = systemDb.prepare(`
+      SELECT * FROM pbx_instances
+      WHERE is_active = 1
+      ORDER BY CASE WHEN is_default = 1 THEN 0 ELSE 1 END, id ASC
+      LIMIT 1
+    `).get() as PbxInstanceRow | undefined;
+    const effectiveType = (amiConfig?.type || inst?.pbx_type || serverCfg.pbx_type || 'yeastar_api') as PbxSyncConfig['type'];
     const syncConfig: PbxSyncConfig = {
       type: effectiveType,
-      host: amiConfig?.host || serverCfg.api_host || serverCfg.pbx_server,
-      port: resolvePbxSyncPort(effectiveType, amiConfig?.port, { type: serverCfg.pbx_type, port: serverCfg.api_port }),
-      username: amiConfig?.username || serverCfg.api_user || '',
-      secret: amiConfig?.secret || decryptSecret(serverCfg.api_secret || ''),
-      protocol: (amiConfig?.protocol || serverCfg.api_protocol) === 'http' ? 'http' : 'https',
-      apiPath: amiConfig?.apiPath || serverCfg.api_path || 'api/v2.0.0',
-      verifySsl: amiConfig?.verifySsl !== undefined ? Boolean(amiConfig.verifySsl) : Boolean(serverCfg.verify_ssl)
+      host: amiConfig?.host || inst?.api_host || inst?.host || serverCfg.api_host || serverCfg.pbx_server,
+      port: resolvePbxSyncPort(
+        effectiveType,
+        amiConfig?.port ?? inst?.api_port ?? serverCfg.api_port,
+        { type: inst?.pbx_type ?? serverCfg.pbx_type, port: inst?.api_port ?? serverCfg.api_port }
+      ),
+      username: amiConfig?.username || inst?.api_user || serverCfg.api_user || '',
+      secret: amiConfig?.secret || decryptSecret(inst?.api_secret || serverCfg.api_secret || ''),
+      protocol: (amiConfig?.protocol || inst?.api_protocol || serverCfg.api_protocol) === 'http' ? 'http' : 'https',
+      apiPath: amiConfig?.apiPath || inst?.api_path || serverCfg.api_path || 'api/v2.0.0',
+      verifySsl: amiConfig?.verifySsl !== undefined ? Boolean(amiConfig.verifySsl) : Boolean(inst?.verify_ssl ?? serverCfg.verify_ssl)
     };
     const pulled = await syncExtensionsFromPbx(syncConfig);
     extRecord = systemDb.prepare('SELECT * FROM extensions WHERE extension = ?').get(cleanExt) as ExtensionRow | undefined;
     if (!extRecord && !pulled.success) {
       return res.status(502).json({
         ok: false,
-        error: pulled.message || 'PBX query failed. Uncheck the PBX lookup to create the extension locally.'
+        error: pulled.message || 'PBX query failed. Confirm the PBX core credentials and sync again.'
       });
     }
     if (!extRecord) {

@@ -40,6 +40,51 @@ export interface SyncedExtension {
 // Standard Asterisk Manager Interface port and the timeout budget for one AMI sync.
 export const DEFAULT_AMI_PORT = 5038;
 export const DEFAULT_REST_API_PORT = 8260;
+
+/**
+ * Resolves the SIP endpoint for an extension consistently: exact active PBX
+ * core first, then the active default PBX core, then legacy server_config.
+ */
+export function resolvePbxEndpoint(pbxId?: string | null): { id: string; name: string; server: string; port: number; transport: string } {
+  const config = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+  const targetId = String(pbxId || '').trim();
+  try {
+    if (targetId) {
+      const exact = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ? AND is_active = 1').get(targetId) as PbxInstanceRow | undefined;
+      if (exact && String(exact.host || '').trim()) {
+        return {
+          id: exact.id,
+          name: exact.name,
+          server: String(exact.host).trim(),
+          port: Number(exact.sip_port) > 0 ? Number(exact.sip_port) : 5060,
+          transport: String(exact.sip_transport || 'UDP').trim() || 'UDP'
+        };
+      }
+    }
+    const active = systemDb.prepare(`
+      SELECT * FROM pbx_instances
+      WHERE is_active = 1 AND COALESCE(host, '') != ''
+      ORDER BY CASE WHEN is_default = 1 THEN 0 ELSE 1 END, id ASC
+      LIMIT 1
+    `).get() as PbxInstanceRow | undefined;
+    if (active) {
+      return {
+        id: active.id,
+        name: active.name,
+        server: String(active.host).trim(),
+        port: Number(active.sip_port) > 0 ? Number(active.sip_port) : 5060,
+        transport: String(active.sip_transport || 'UDP').trim() || 'UDP'
+      };
+    }
+  } catch {}
+  return {
+    id: targetId || 'default',
+    name: 'Primary PBX Core',
+    server: String(config?.pbx_server || '').trim(),
+    port: Number(config?.pbx_port) > 0 ? Number(config?.pbx_port) : 5060,
+    transport: String(config?.pbx_transport || 'UDP').trim() || 'UDP'
+  };
+}
 const AMI_TIMEOUT_MS = 10000;
 // Ports served by the Yeastar REST API / web stack. They never speak AMI, so an
 // AMI engine pointed at one of them connects and then times out waiting for a banner.
@@ -556,11 +601,11 @@ export async function syncExtensionsFromYeastarApi(
     // 1. Check direct SIP registration secret properties from bulk response
     let sipPassword = extractSipPassword(item);
 
-    // 2. If bulk response didn't include plaintext password (or only a 64-hex
-    //    web hash) and we don't already have a real secret stored, probe
-    //    single-extension endpoints to see if this firmware exposes plaintext
-    //    passwords.
-    if (!sipPassword && !existingSecretsMap.has(extNumber)) {
+    // 2. If bulk response didn't include a usable plaintext password (or only
+    //    a 64-hex web hash), probe single-extension endpoints for every
+    //    extension consistently. Existing valid secrets are preserved if the
+    //    PBX does not expose a replacement.
+    if (!sipPassword) {
       if (!singleQueryChecked || singleQuerySupportsPlaintext) {
         singleQueryChecked = true;
         for (const payload of [{ number: extNumber }, { extid: extNumber }]) {
@@ -858,7 +903,7 @@ export async function syncExtensionsFromAsterisk(
       if (completed || phase !== 'list') return;
       listedExtensions = parseAmiOutput(buffer);
       buffer = '';
-      const missing = listedExtensions.filter(ext => !ext.password).slice(0, 150);
+      const missing = listedExtensions.filter(ext => !ext.password);
       if (missing.length === 0) {
         complete(listedExtensions);
         return;
@@ -1004,7 +1049,10 @@ function parsePeerSecrets(raw: string): Map<string, string> {
     }
 
     const trimmed = line.trim();
-    if (!trimmed) continue;
+    if (!trimmed || trimmed === '--END COMMAND--' || /^(?:Response|Event|ActionID|Message|Privilege):/i.test(trimmed)) {
+      current = '';
+      continue;
+    }
 
     const owner = trimmed.match(/^\*?\s*(?:Peer|Name|ObjectName)\s*:\s*(\d{2,8})\b/i)
       || trimmed.match(/^Auth\s*:\s*(\d{2,8})\b/i);
@@ -1029,9 +1077,15 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
   let currentEmail = '';
   let currentSecret = '';
 
+  const cleanExtDigits = (value: string): string => {
+    const cleaned = String(value || '').trim().replace(/^(?:SIP|PJSIP)\//i, '');
+    const match = cleaned.match(/^(\d{2,8})(?:\D|$)/);
+    return match ? match[1] : '';
+  };
+
   const addOrUpdateExt = (ext: string, name?: string, email?: string, password?: string) => {
-    const cleanExt = ext.trim().replace(/^SIP\//i, '').replace(/^PJSIP\//i, '');
-    if (!/^\d{2,8}$/.test(cleanExt)) return;
+    const cleanExt = cleanExtDigits(ext);
+    if (!cleanExt) return;
     const cleanPassword = isUsableSipSecret(password) ? String(password).trim() : '';
 
     let existing = extMap.get(cleanExt);
@@ -1057,10 +1111,24 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
     }
   };
 
+  const flushStructured = () => {
+    if (currentExt) {
+      addOrUpdateExt(currentExt, currentName, currentEmail, currentSecret);
+    }
+    currentExt = '';
+    currentName = '';
+    currentEmail = '';
+    currentSecret = '';
+  };
+
   for (const line of lines) {
     const trimmed = line.trim();
+    if (!trimmed || trimmed === '--END COMMAND--') {
+      flushStructured();
+      continue;
+    }
 
-    // 1. FreePBX / Asterisk AstDB: /AMPUSER/709/secret : <password>
+    // 1. FreePBX / Asterisk AstDB: /AMPUSER/709/secret : <SIP password>
     const ampSecretMatch = trimmed.match(/^\/AMPUSER\/(\d{2,8})\/secret\s*:\s*(.+)/i);
     if (ampSecretMatch) {
       addOrUpdateExt(ampSecretMatch[1], undefined, undefined, ampSecretMatch[2].trim());
@@ -1091,59 +1159,64 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
       continue;
     }
 
-    // 4. Structured AMI Header Fields
-    if (trimmed.startsWith('ObjectName:') || trimmed.startsWith('Peer:')) {
-      const parts = trimmed.split(':');
-      currentExt = parts[1]?.trim().replace(/^SIP\//i, '').replace(/^PJSIP\//i, '') || '';
-    } else if (trimmed.startsWith('Callerid:') || trimmed.startsWith('Description:')) {
-      const parts = trimmed.split(':');
-      currentName = parts.slice(1).join(':').trim().replace(/["<>]/g, '') || '';
-    } else if (trimmed.startsWith('Email:') || trimmed.startsWith('UserEmail:')) {
-      const parts = trimmed.split(':');
-      currentEmail = parts.slice(1).join(':').trim() || '';
-    } else if (trimmed.startsWith('Secret:')) {
-      const parts = trimmed.split(':');
-      currentSecret = parts.slice(1).join(':').trim() || '';
-    } else if (trimmed.startsWith('Exten:')) {
-      const parts = trimmed.split(':');
-      const ext = parts[1]?.trim() || '';
-      addOrUpdateExt(ext, `Extension ${ext}`);
-    } else if (trimmed.startsWith('CallerIDNum:')) {
-      const parts = trimmed.split(':');
-      const ext = parts[1]?.trim() || '';
-      addOrUpdateExt(ext, `Extension ${ext}`);
+    // 4. Structured AMI header fields: accumulate one block until a blank
+    //    line/command boundary so field order never matters between extensions.
+    if (/^(?:ObjectName|Peer)\s*:/i.test(trimmed)) {
+      const nextExt = cleanExtDigits(trimmed.slice(trimmed.indexOf(':') + 1));
+      if (nextExt) {
+        if (currentExt && currentExt !== nextExt) flushStructured();
+        currentExt = nextExt;
+      }
+      continue;
+    }
+    if (/^(?:Callerid|Description)\s*:/i.test(trimmed)) {
+      currentName = trimmed.slice(trimmed.indexOf(':') + 1).trim().replace(/["<>]/g, '');
+      continue;
+    }
+    if (/^(?:Email|UserEmail)\s*:/i.test(trimmed)) {
+      currentEmail = trimmed.slice(trimmed.indexOf(':') + 1).trim();
+      continue;
+    }
+    if (/^Secret\s*:/i.test(trimmed)) {
+      currentSecret = trimmed.slice(trimmed.indexOf(':') + 1).trim();
+      continue;
+    }
+    if (/^Exten\s*:/i.test(trimmed)) {
+      const ext = cleanExtDigits(trimmed.slice(trimmed.indexOf(':') + 1));
+      if (ext) addOrUpdateExt(ext, `Extension ${ext}`);
+      continue;
+    }
+    if (/^CallerIDNum\s*:/i.test(trimmed)) {
+      const ext = cleanExtDigits(trimmed.slice(trimmed.indexOf(':') + 1));
+      if (ext) addOrUpdateExt(ext, `Extension ${ext}`);
+      continue;
     }
 
-    if (currentExt && /^\d{2,8}$/.test(currentExt)) {
-      addOrUpdateExt(currentExt, currentName, currentEmail, currentSecret);
-      currentExt = '';
-      currentName = '';
-      currentEmail = '';
-      currentSecret = '';
-    }
-
-    // 4. Asterisk CLI "sip show peers" table parsing fallback
+    // 5. Asterisk CLI "sip show peers" table parsing fallback
     const cliPeerMatch = trimmed.match(/^(\d{2,8})(?:\/\d+)?\s+/);
     if (cliPeerMatch) {
       const ext = cliPeerMatch[1];
       const tokens = trimmed.split(/\s+/);
       const possibleName = tokens.length > 5 ? tokens.slice(6).join(' ') : '';
       addOrUpdateExt(ext, possibleName || `Extension ${ext}`);
+      continue;
     }
 
-    // 5. Asterisk CLI "pjsip show endpoints" table parsing fallback
+    // 6. Asterisk CLI "pjsip show endpoints" table parsing fallback
     const cliEndpointMatch = trimmed.match(/^Endpoint:\s*(\d{2,8})(?:\/\d+)?/i);
     if (cliEndpointMatch) {
       addOrUpdateExt(cliEndpointMatch[1], `Extension ${cliEndpointMatch[1]}`);
+      continue;
     }
 
-    // 6. Asterisk CLI "core show hints" parsing
+    // 7. Asterisk CLI "core show hints" parsing
     const hintMatch = trimmed.match(/^(\d{2,8})@/);
     if (hintMatch) {
       addOrUpdateExt(hintMatch[1], `Extension ${hintMatch[1]}`);
     }
   }
 
+  flushStructured();
   return Array.from(extMap.values());
 }
 

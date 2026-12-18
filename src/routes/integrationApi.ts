@@ -1,9 +1,9 @@
-import { ServerConfigRow, ExtensionRow, PbxInstanceRow, defaultServerConfig } from '../types/models';
+import { ServerConfigRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
-import { syncExtensionsFromAsterisk, AmiConfig } from '../services/pbxSyncService';
+import { syncExtensionsFromAsterisk, AmiConfig, resolvePbxEndpoint } from '../services/pbxSyncService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { sendEmail, SmtpConfig } from '../services/emailService';
 import { encryptSecret, decryptSecret, isUsableSipSecret, isWebSha256Hash } from '../services/credentialCrypto';
@@ -66,29 +66,7 @@ export const apiKeyAuth = (req: Request, res: Response, next: NextFunction) => {
 // Helper: Resolve PBX Instance Details for Extension
 // ==============================================================================
 function resolvePbxForExtension(pbxId?: string): { id: string; name: string; server: string; port: number; transport: string } {
-  const config = (systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined) || defaultServerConfig;
-  const targetId = pbxId || 'default';
-
-  try {
-    const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ? AND is_active = 1').get(targetId) as PbxInstanceRow | undefined;
-    if (inst) {
-      return {
-        id: inst.id,
-        name: inst.name,
-        server: inst.host,
-        port: inst.sip_port,
-        transport: inst.sip_transport
-      };
-    }
-  } catch {}
-
-  return {
-    id: 'default',
-    name: 'Primary PBX Core',
-    server: config.pbx_server,
-    port: config.pbx_port,
-    transport: config.pbx_transport
-  };
+  return resolvePbxEndpoint(pbxId);
 }
 
 // ==============================================================================

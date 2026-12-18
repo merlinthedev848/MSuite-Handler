@@ -3,12 +3,12 @@ import crypto from 'crypto';
 import systemDb, { logActivity } from '../database/systemDb';
 import { APP_SECRET_KEY, APP_VERSION, SERVER_DOMAIN } from '../config';
 import { verifyApiKey, hasApiScope } from '../services/apiKeyService';
-import { decryptSecret, encryptTransportEnvelope } from '../services/credentialCrypto';
+import { decryptSecret, encryptTransportEnvelope, isUsableSipSecret } from '../services/credentialCrypto';
 import { getActiveSoftphones, getSocketStats, broadcastToSoftphones } from '../services/socketService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { dispatchWebhookEvent } from '../services/webhookService';
 import { resolvePublicBaseUrl } from '../services/publicUrl';
-import { runAutoPbxSync } from '../services/pbxSyncService';
+import { runAutoPbxSync, resolvePbxEndpoint } from '../services/pbxSyncService';
 import { runDatabaseBackup } from '../services/backupService';
 import { ServerConfigRow } from '../types/models';
 
@@ -85,10 +85,8 @@ router.post('/api/internal/credentials/resolve', internalServiceAuth, (req: Requ
 
   const cfg = systemDb.prepare('SELECT data_handler_url, pbx_server, pbx_port, pbx_transport FROM server_config WHERE id = 1').get() as Partial<ServerConfigRow> | undefined;
   const stmt = systemDb.prepare(`
-    SELECT e.extension, e.sip_username, e.sip_password, e.display_name, e.email, e.customer_name, e.is_active,
-           COALESCE(p.host, ?) as pbx_host, COALESCE(p.sip_port, ?) as pbx_port, COALESCE(p.sip_transport, ?) as pbx_transport
+    SELECT e.extension, e.sip_username, e.sip_password, e.display_name, e.email, e.customer_name, e.is_active, e.pbx_id
     FROM extensions e
-    LEFT JOIN pbx_instances p ON e.pbx_id = p.id
     WHERE e.extension = ?
   `);
 
@@ -96,16 +94,18 @@ router.post('/api/internal/credentials/resolve', internalServiceAuth, (req: Requ
   const missing: string[] = [];
 
   for (const extNum of rawList) {
-    const row = stmt.get(cfg?.pbx_server || '', cfg?.pbx_port || 5060, cfg?.pbx_transport || 'UDP', extNum) as Record<string, any> | undefined;
+    const row = stmt.get(extNum) as Record<string, any> | undefined;
     if (!row) {
       missing.push(extNum);
       continue;
     }
     const plainPass = decryptSecret(String(row.sip_password || '')).trim();
-    if (!plainPass) {
+    if (!isUsableSipSecret(plainPass)) {
       missing.push(extNum);
       continue;
     }
+    const endpoint = resolvePbxEndpoint(row.pbx_id);
+    const port = endpoint.port === 5080 ? 5060 : endpoint.port;
     resolved.push({
       extension: row.extension,
       username: row.sip_username,
@@ -114,10 +114,10 @@ router.post('/api/internal/credentials/resolve', internalServiceAuth, (req: Requ
       display_name: row.display_name,
       email: row.email || '',
       customer_name: row.customer_name || '',
-      server: row.pbx_host,
-      port: row.pbx_port === 5080 ? 5060 : row.pbx_port,
-      domain: row.pbx_host,
-      transport: row.pbx_transport,
+      server: endpoint.server || cfg?.pbx_server || '',
+      port: port || cfg?.pbx_port || 5060,
+      domain: endpoint.server || cfg?.pbx_server || '',
+      transport: endpoint.transport || cfg?.pbx_transport || 'UDP',
       data_handler_url: resolvePublicBaseUrl(cfg?.data_handler_url)
     });
   }

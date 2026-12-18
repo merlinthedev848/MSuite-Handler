@@ -5,6 +5,7 @@ import { decryptSecret } from '../services/credentialCrypto';
 import { APP_SECRET_KEY } from '../config';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { getPresenceMap } from '../services/presenceService';
+import { resolvePbxEndpoint } from '../services/pbxSyncService';
 
 const router = Router();
 
@@ -252,7 +253,7 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
   if (authExt !== '__admin__') {
     try {
       const extRow = systemDb.prepare('SELECT pbx_id FROM extensions WHERE extension = ?').get(authExt) as { pbx_id?: string } | undefined;
-      const pbxId = String(extRow?.pbx_id || 'default').trim() || 'default';
+      const pbxId = resolvePbxEndpoint(extRow?.pbx_id).id;
       const pbxContactRows = systemDb.prepare(`
         SELECT id, name, number, extension, mobile, email, company, department, notes
         FROM pbx_directory_contacts
