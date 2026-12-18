@@ -258,7 +258,7 @@ function amiProbe({ host, port, username, secret, ext }) {
       for (const action of actions) socket.write(action);
     };
 
-    socket.setTimeout(12000, () => finish({ ok: false, error: 'AMI timeout (12s)' }));
+    socket.setTimeout(15000, () => finish({ ok: false, error: 'AMI timeout (15s)' }));
     socket.on('error', (err) => finish({ ok: false, error: err.message }));
     socket.on('data', (data) => {
       const chunk = data.toString('utf-8');
@@ -287,7 +287,7 @@ function amiProbe({ host, port, username, secret, ext }) {
           // Scan the whole accumulated response: TCP chunks can split AMI lines.
           scan(buffer);
           finish({ ok: true, findings, raw: buffer });
-        }, 6000);
+        }, 10000);
         return;
       }
       if (sent) {
@@ -307,7 +307,32 @@ function amiProbe({ host, port, username, secret, ext }) {
       for (const line of unique.slice(0, 60)) console.log(`    - ${line}`);
     }
     if (DUMP_MODE && summary.ok) {
-      const dumpLines = String(summary.raw || '').split(/\r?\n/).filter((line) => line.trim()).slice(0, 800);
+      // Collapse repetitive endpoint blocks so the auth/config replies fit in the dump.
+      const compact = [];
+      let endpoint = null;
+      for (const line of String(summary.raw || '').split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (endpoint) {
+          if (!trimmed) {
+            compact.push(`Event: EndpointList ObjectName=${endpoint.name || '?'} Auths=${endpoint.auths || '-'}`);
+            endpoint = null;
+          } else {
+            const name = trimmed.match(/^ObjectName\s*:\s*(\S+)/i);
+            const auths = trimmed.match(/^Auths\s*:\s*(\S+)/i);
+            if (name) endpoint.name = name[1];
+            if (auths) endpoint.auths = auths[1];
+          }
+          continue;
+        }
+        if (/^Event: EndpointList$/i.test(trimmed)) {
+          endpoint = { name: '', auths: '' };
+          continue;
+        }
+        if (trimmed) compact.push(line);
+      }
+      if (endpoint) compact.push(`Event: EndpointList ObjectName=${endpoint.name || '?'} Auths=${endpoint.auths || '-'}`);
+
+      const dumpLines = compact.slice(0, 1500);
       console.log('');
       console.log(`  Raw AMI response (${dumpLines.length} line(s) shown, secret values redacted):`);
       for (const line of dumpLines) console.log(`    ${redactSecrets(line)}`);
