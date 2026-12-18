@@ -970,6 +970,22 @@ test('end-to-end: stock MSuite SIP token supports socket chat and media upload',
     assert.equal(history[0].content, content);
     assert.equal(history[0].sender_id, extA);
 
+    // Two-way chat: the recipient's reply to the sender's extension must be
+    // delivered to the sender's own-extension room and echoed to the recipient.
+    const reply = 'Reply from MSuite SIP recipient';
+    recipient.emit('send_message', {
+      conversation_id: extA,
+      sender_id: extB,
+      message_type: 'text',
+      content: reply
+    });
+    const [replyEcho, replyReceived] = await Promise.all([
+      recipient.waitFor('receive_message', (payload) => payload?.content === reply && payload?.conversation_id === extA),
+      sender.waitFor('receive_message', (payload) => payload?.content === reply && payload?.conversation_id === extA)
+    ]);
+    assert.equal(replyEcho.sender_id, extB);
+    assert.equal(replyReceived.sender_id, extB);
+
     // Stock client uploads multipart media using Bearer <DefaultToken>.
     const form = new FormData();
     form.append('file', new Blob(['hello media'], { type: 'text/plain' }), 'hello.txt');
@@ -1014,6 +1030,210 @@ test('end-to-end: stock MSuite SIP token supports socket chat and media upload',
     for (const socket of sockets) socket.close();
     await new Promise((resolve) => io.close(() => resolve()));
     try { server.closeAllConnections(); } catch {}
+    cleanup();
+  }
+});
+
+test('MSuite SIP contract: provisioning decrypts with X-CKM-App-Secret on every POST endpoint', async () => {
+  const express = require('express');
+  const http = require('http');
+  const { encryptSecret, decryptTransportEnvelope } = require('../dist/services/credentialCrypto');
+  const { assignUserLicense } = require('../dist/services/licenseService');
+  const { replacePinForExtension } = require('../dist/services/pinService');
+  const { MSUITE_CLIENT_TOKEN } = require('../dist/config');
+  const softphoneProvisionRouter = require('../dist/routes/softphoneProvision').default;
+  const localSystemDb = require('../dist/database/systemDb').default;
+
+  const ext = '999931';
+  const sipSecret = 'MSuiteSipSecret!31';
+  const cleanup = () => {
+    localSystemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(ext);
+    localSystemDb.prepare('DELETE FROM user_licenses WHERE extension = ?').run(ext);
+    localSystemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
+  };
+  cleanup();
+  localSystemDb.prepare(
+    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active) VALUES (?, ?, ?, ?, 1)'
+  ).run(ext, ext, encryptSecret(sipSecret), 'MSuite Contract');
+  assignUserLicense({ extension: ext, plan: 'standard', maxDevices: 0 });
+
+  const app = express();
+  app.use(express.json());
+  app.use(softphoneProvisionRouter);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const endpoints = [
+      (pin) => `/sip/provision/${pin}`,
+      (pin) => `/sip/register/${pin}`,
+      (pin) => `/sip/autoprovision/${pin}`,
+      (pin) => `/sip/details/${pin}`,
+      () => '/api/v1/provision'
+    ];
+
+    for (const buildPath of endpoints) {
+      const pin = replacePinForExtension(ext, new Date(Date.now() + 3600_000).toISOString());
+      const pathName = buildPath(pin);
+      const res = await fetch(`${baseUrl}${pathName}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'MerlinSIP/1.4.1',
+          'X-CKM-Encryption': 'CKM-ENC-V1',
+          'X-CKM-App-Secret': MSUITE_CLIENT_TOKEN
+        },
+        body: JSON.stringify({ code: pin })
+      });
+      assert.equal(res.status, 200, `${pathName} must provision successfully`);
+      const body = await res.json();
+      assert.equal(body.ok, true, `${pathName} ok flag`);
+      assert.equal(body.success, true, `${pathName} success flag`);
+      assert.equal(body.sip, undefined, `${pathName} must honour X-CKM-Encryption strict mode`);
+
+      // Mirror ProvisioningService.TryDecryptEnvelope: key uses the app secret
+      // sent in X-CKM-App-Secret plus the 8-digit PIN, not a server-only secret.
+      const decrypted = decryptTransportEnvelope(body.encrypted_sip, `${MSUITE_CLIENT_TOKEN}:${pin}`);
+      assert.equal(decrypted.extension, ext);
+      assert.equal(decrypted.username, ext);
+      assert.equal(decrypted.auth_name, ext);
+      assert.equal(decrypted.password, sipSecret);
+      assert.equal(decrypted.display_name, 'MSuite Contract');
+      assert.ok(Number.isInteger(decrypted.port) && decrypted.port > 0, 'decrypted SIP port');
+      assert.equal(typeof decrypted.server, 'string');
+
+      assert.equal(body.license.active, true);
+      assert.match(body.license.local_key, /^CKM-LOCAL-PIN-/);
+      assert.equal(typeof body.license.license_key, 'string');
+      assert.equal(typeof body.branding.brand_name, 'string');
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    cleanup();
+  }
+});
+
+test('MSuite SIP contract: config sync, contacts, and presence auth match the desktop client', async () => {
+  const express = require('express');
+  const http = require('http');
+  const { encryptSecret } = require('../dist/services/credentialCrypto');
+  const { MSUITE_CLIENT_TOKEN } = require('../dist/config');
+  const softphoneProvisionRouter = require('../dist/routes/softphoneProvision').default;
+  const directoryRouter = require('../dist/routes/directory').default;
+  const clientCommsRouter = require('../dist/routes/clientComms').default;
+  const localSystemDb = require('../dist/database/systemDb').default;
+
+  const extA = '999932';
+  const extB = '999933';
+  const extC = '999934';
+  const passA = 'MSuitePassA!32';
+  const bookName = `MSuite Contract Book ${Date.now()}`;
+  let bookId = null;
+
+  const cleanup = () => {
+    localSystemDb.prepare('DELETE FROM extension_presence WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
+    if (bookId) {
+      localSystemDb.prepare('DELETE FROM address_book_contacts WHERE address_book_id = ?').run(bookId);
+      localSystemDb.prepare('DELETE FROM address_book_extensions WHERE address_book_id = ?').run(bookId);
+      localSystemDb.prepare('DELETE FROM shared_address_books WHERE id = ?').run(bookId);
+    }
+    localSystemDb.prepare('DELETE FROM address_book_extensions WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
+    localSystemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
+  };
+  cleanup();
+
+  const insertExt = localSystemDb.prepare(
+    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, is_active) VALUES (?, ?, ?, ?, ?, 1)'
+  );
+  // Deliberately use a SIP auth username that differs from the extension to
+  // prove the client's Basic auth works with its provisioned username.
+  insertExt.run(extA, 'auth932', encryptSecret(passA), 'MSuite Contact A', 'a@example.com');
+  insertExt.run(extB, extB, encryptSecret('MSuitePassB!33'), 'MSuite Contact B', 'b@example.com');
+  insertExt.run(extC, extC, encryptSecret('MSuitePassC!34'), 'MSuite Desk C', 'desk@example.com');
+
+  const book = localSystemDb.prepare(
+    'INSERT INTO shared_address_books (name, description, include_assigned_extensions) VALUES (?, ?, 1)'
+  ).run(bookName, 'Contract test');
+  bookId = book.lastInsertRowid;
+  localSystemDb.prepare('INSERT INTO address_book_extensions (address_book_id, extension) VALUES (?, ?)').run(bookId, extA);
+  localSystemDb.prepare('INSERT INTO address_book_extensions (address_book_id, extension) VALUES (?, ?)').run(bookId, extB);
+  localSystemDb.prepare(`
+    INSERT INTO address_book_contacts (address_book_id, name, number, extension, mobile, email, company, department, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(bookId, 'Desk Contact', extC, extC, '555-0199', 'desk@example.com', 'ACME', 'Ops', 'Contract note');
+
+  const app = express();
+  app.use(express.json());
+  app.use(softphoneProvisionRouter);
+  app.use(directoryRouter);
+  app.use(clientCommsRouter);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    // 1. Config sync consumed by MainWindow.CheckRemoteConfigAsync
+    const syncRes = await fetch(`${baseUrl}/api/v1/config/sync`, {
+      headers: { 'User-Agent': 'MerlinSIP/1.4.1' }
+    });
+    assert.equal(syncRes.status, 200);
+    const syncBody = await syncRes.json();
+    assert.equal(syncBody.ok, true);
+    assert.equal(typeof syncBody.sip, 'object');
+    assert.equal(typeof syncBody.data_handler.socket_url, 'string');
+    assert.equal(syncBody.features.chat_enabled, true);
+    assert.equal(syncBody.features.presence_enabled, true);
+    assert.equal(typeof syncBody.branding.brand_name, 'string');
+
+    // 2. Contacts request exactly as MainWindow.SyncRemoteDirectoryContactsAsync builds it
+    const basicA = 'Basic ' + Buffer.from(`auth932:${passA}`).toString('base64');
+    const contactsRes = await fetch(`${baseUrl}/api/v1/contacts?extension=${extA}`, {
+      headers: {
+        Authorization: basicA,
+        'X-MerlinSIP-Extension': extA,
+        'User-Agent': 'MerlinSIP/1.4.1'
+      }
+    });
+    assert.equal(contactsRes.status, 200);
+    const contactsBody = await contactsRes.json();
+    assert.equal(Array.isArray(contactsBody.contacts), true);
+    const colleague = contactsBody.contacts.find((c) => c.extension === extB);
+    assert.ok(colleague, 'assigned colleague extension must be present');
+    assert.equal(colleague.number, extB);
+    assert.equal(colleague.address_book_name, bookName);
+    const desk = contactsBody.contacts.find((c) => c.extension === extC);
+    assert.ok(desk, 'address book contact must be present');
+    assert.equal(desk.name, 'Desk Contact');
+    assert.equal(desk.phone, '555-0199');
+    assert.equal(desk.email, 'desk@example.com');
+    assert.equal(desk.company, 'ACME');
+
+    const noAuth = await fetch(`${baseUrl}/api/v1/contacts?extension=${extA}`);
+    assert.equal(noAuth.status, 401);
+
+    // 3. Presence REST auth: Basic for extension writes and the shipped client
+    // token for reads.
+    const setPresenceRes = await fetch(`${baseUrl}/api/v1/presence`, {
+      method: 'POST',
+      headers: { Authorization: basicA, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'busy', note: 'On a call' })
+    });
+    assert.equal(setPresenceRes.status, 200);
+    const setPresenceBody = await setPresenceRes.json();
+    assert.equal(setPresenceBody.presence.extension, extA);
+    assert.equal(setPresenceBody.presence.status, 'busy');
+
+    const getPresenceRes = await fetch(`${baseUrl}/api/v1/presence?extension=${extA}`, {
+      headers: { Authorization: `Bearer ${MSUITE_CLIENT_TOKEN}` }
+    });
+    assert.equal(getPresenceRes.status, 200);
+    const getPresenceBody = await getPresenceRes.json();
+    assert.equal(getPresenceBody.presence.extension, extA);
+    assert.equal(getPresenceBody.presence.status, 'busy');
+    assert.equal(getPresenceBody.presence.note, 'On a call');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
     cleanup();
   }
 });
