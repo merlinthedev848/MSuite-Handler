@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import systemDb, { logActivity } from '../database/systemDb';
+import systemDb from '../database/systemDb';
 import { APP_VERSION, APP_SECRET_KEY } from '../config';
 import { requireApiScope, ApiKeyRequest } from '../services/apiKeyService';
 import { encryptSecret, decryptSecret, encryptTransportEnvelope, isUsableSipSecretForExtension } from '../services/credentialCrypto';
@@ -12,7 +12,7 @@ import { assignUserLicense, authorizeExtensionLicense } from '../services/licens
 import { replacePinForExtension } from '../services/pinService';
 import { pinLogReference } from '../services/pinCrypto';
 import { resolvePublicBaseUrl, resolvePublicHostname } from '../services/publicUrl';
-import { ExtensionRow, PbxInstanceRow, ServerConfigRow } from '../types/models';
+import { ExtensionRow } from '../types/models';
 
 const router = Router();
 const EXTENSION_RE = /^\d{2,10}$/;

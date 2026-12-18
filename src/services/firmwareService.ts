@@ -33,15 +33,6 @@ export interface FirmwareRecord {
 // --------------------------------------------------------------------------
 // Database Prepared Statements
 // --------------------------------------------------------------------------
-const getFirmwareStmt = systemDb.prepare(`
-  SELECT * FROM firmware_binaries 
-  WHERE LOWER(brand) = LOWER(?) AND LOWER(model) = LOWER(?)
-`);
-
-const getFirmwareByFilenameStmt = systemDb.prepare(`
-  SELECT * FROM firmware_binaries 
-  WHERE LOWER(brand) = LOWER(?) AND LOWER(filename) = LOWER(?)
-`);
 
 const upsertFirmwareStmt = systemDb.prepare(`
   INSERT INTO firmware_binaries (
@@ -606,7 +597,7 @@ export async function syncAllStableFirmwares(): Promise<{ queued: number; messag
       try {
         await downloadFirmwareForModel(t.brand, t.model, t.directUrl);
         successCount++;
-      } catch (err) {
+      } catch {
         failCount++;
       }
     }

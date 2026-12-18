@@ -1081,7 +1081,6 @@ export async function syncExtensionsFromAsterisk(
     const socket = new net.Socket();
     let buffer = '';
     let loggedIn = false;
-    let timeoutTimer: NodeJS.Timeout;
     let collectTimer: NodeJS.Timeout | null = null;
     let completed = false;
     let phase: 'login' | 'list' | 'secrets' = 'login';
@@ -1209,7 +1208,7 @@ export async function syncExtensionsFromAsterisk(
       collectTimer = setTimeout(finalizeSecrets, 2500);
     };
 
-    timeoutTimer = setTimeout(() => {
+    const timeoutTimer = setTimeout(() => {
       if (completed) return;
       // The extension listing is already in hand: store it rather than losing it.
       if (phase === 'secrets') {

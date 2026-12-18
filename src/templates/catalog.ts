@@ -5,7 +5,6 @@ import { generatePolyConfig } from './poly';
 import { generateCiscoPhoneConfig } from './ciscoPhone';
 import { generateSnomConfig } from './snom';
 import { generateGigasetConfig } from './gigaset';
-import { RouterConfigParams, generateRouterConfig } from './routerTemplates';
 
 export interface DeviceModelMeta {
   id: string;
@@ -51,7 +50,7 @@ export const HANDSET_CATALOG: DeviceBrandMeta[] = [
       { id: 'T42S', name: 'Yealink T42S', series: 'T4 Business Series', firmwareVersion: '66.86.0.15', firmwareUrl: 'https://support.yealink.com/en/portal/docList?archiveType=software&productCode=6b82542a78b4a2bf', firmwareFilename: 'T42S-66.86.0.15.rom' },
       { id: 'T42U', name: 'Yealink T42U (Dual USB)', series: 'T4 Business Series', firmwareVersion: '108.86.0.70', firmwareUrl: 'https://support.yealink.com/en/portal/docList?archiveType=software&productCode=7cf8d01d51a6d459', firmwareFilename: 'T42U-108.86.0.70.rom' },
       { id: 'T43U', name: 'Yealink T43U', series: 'T4 Business Series', firmwareVersion: '108.86.0.70', firmwareUrl: 'https://support.yealink.com/en/portal/docList?archiveType=software&productCode=7cf8d01d51a6d459', firmwareFilename: 'T43U-108.86.0.70.rom' },
-            { id: 'T46G', name: 'Yealink T46G (Color Display Gigabit)', series: 'T4 Executive Series', firmwareVersion: '28.83.0.120', firmwareUrl: 'https://support.yealink.com/en/portal/docList?archiveType=software&productCode=7cf8d01d51a6d459', firmwareFilename: 'T46G-28.83.0.120.rom', firmwareNotes: '4.3\" 480x272-pixel color display, dual-port Gigabit Ethernet, 16 VoIP accounts, Optima HD voice, 27 DSS keys' },
+            { id: 'T46G', name: 'Yealink T46G (Color Display Gigabit)', series: 'T4 Executive Series', firmwareVersion: '28.83.0.120', firmwareUrl: 'https://support.yealink.com/en/portal/docList?archiveType=software&productCode=7cf8d01d51a6d459', firmwareFilename: 'T46G-28.83.0.120.rom', firmwareNotes: '4.3" 480x272-pixel color display, dual-port Gigabit Ethernet, 16 VoIP accounts, Optima HD voice, 27 DSS keys' },
       { id: 'T46S', name: 'Yealink T46S (Color Display)', series: 'T4 Executive Series', firmwareVersion: '66.86.0.15', firmwareUrl: 'https://support.yealink.com/en/portal/docList?archiveType=software&productCode=6b82542a78b4a2bf', firmwareFilename: 'T46S-66.86.0.15.rom' },
       { id: 'T46U', name: 'Yealink T46U (Dual USB Gigabit)', series: 'T4 Executive Series', firmwareVersion: '108.86.0.70', firmwareUrl: 'https://support.yealink.com/en/portal/docList?archiveType=software&productCode=7cf8d01d51a6d459', firmwareFilename: 'T46U-108.86.0.70.rom', firmwareNotes: 'Latest stable release with acoustic shield support' },
       { id: 'T48S', name: 'Yealink T48S (7" Touchscreen)', series: 'T4 Touch Series', firmwareVersion: '66.86.0.15', firmwareUrl: 'https://support.yealink.com/en/portal/docList?archiveType=software&productCode=6b82542a78b4a2bf', firmwareFilename: 'T48S-66.86.0.15.rom' },

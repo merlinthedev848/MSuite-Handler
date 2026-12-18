@@ -67,7 +67,7 @@ export function sanitizeTimezone(value: unknown): string {
 export function sanitizeDialPlan(value: unknown): string {
   const raw = String(value ?? '').trim();
   if (!raw) return DEFAULT_DIAL_PLAN;
-  if (raw.length > 160 || !/^[0-9*#+.\[\]|TSxX\-(),]+$/.test(raw)) {
+  if (raw.length > 160 || !/^[0-9*#+.[\]|TSxX\-(),]+$/.test(raw)) {
     return DEFAULT_DIAL_PLAN;
   }
   return raw;

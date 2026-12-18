@@ -35,7 +35,7 @@ import {
 } from '../services/pinService';
 import { decryptPinCode, pinLogReference } from '../services/pinCrypto';
 import { resolvePublicBaseUrl, resolvePublicHostname, resolveNoReplyHostname } from '../services/publicUrl';
-import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, RouterRow, DiscoveredDeviceRow, GdprRetentionPolicyRow, PhysicalHandsetRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
+import { AdminRequest, AdminRole, ServerConfigRow, PbxInstanceRow, AdminUserRow, AdminSessionRow, CountRow, TotalBytesRow, GdprRetentionPolicyRow, HandsetWithExtensionRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { getSocketStats, getActiveSoftphones } from '../services/socketService';
 import { runDatabaseBackup, listBackups, resolveBackupPath, verifyBackupIntegrity } from '../services/backupService';
 import { createScopedApiKey, listScopedApiKeys, revokeScopedApiKey, VALID_API_SCOPES } from '../services/apiKeyService';
@@ -591,16 +591,15 @@ export function probePbxLatency(
   return new Promise((resolve) => {
     const client = dgram.createSocket('udp4');
     let settled = false;
-    let timer: NodeJS.Timeout | undefined;
     const waitMs = Math.min(Math.max(timeoutMs, 500), 5000);
 
-    const finish = (result: { reachable: boolean; latencyMs: string; message: string; error?: string }) => {
+    function finish(result: { reachable: boolean; latencyMs: string; message: string; error?: string }) {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       try { client.close(); } catch { /* socket may already be closed */ }
       resolve(result);
-    };
+    }
 
     const sipPacket = `OPTIONS sip:${host}:${port} SIP/2.0\r\n` +
       `Via: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-${Date.now()}\r\n` +
@@ -612,7 +611,7 @@ export function probePbxLatency(
       `User-Agent: CKM-Handler-Probe/1.4.1\r\n` +
       `Content-Length: 0\r\n\r\n`;
 
-    timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       finish({
         reachable: false,
         latencyMs: '-',
@@ -3270,7 +3269,7 @@ router.post('/api/admin/extensions/import-csv', adminAuth, requirePermission('ma
   systemDb.transaction(() => {
     for (let i = startRow; i < lines.length; i++) {
       const line = lines[i];
-      let ext = '', name = '', pass = '', email = '', customer = '';
+      let ext: string, name: string, pass: string, email: string, customer: string;
 
       if (!hasHeader && line.includes('|')) {
         // Pipe-delimited format: 500 | Display Name | Secret [| Email | Customer]

@@ -1,4 +1,3 @@
-import http from 'http';
 import https from 'https';
 import { LICENSE_KEY, SERVER_DOMAIN, APP_VERSION } from '../config';
 import { Request, Response, NextFunction } from 'express';
@@ -53,7 +52,6 @@ export async function validateContainerLicense(): Promise<void> {
   });
 
   try {
-    const isHttps = true;
     const client = https;
 
     const options = {
@@ -111,7 +109,7 @@ export async function validateContainerLicense(): Promise<void> {
 
     req.write(payload);
     req.end();
-  } catch (err: unknown) {
+  } catch {
     handleOfflineGrace();
   }
 }

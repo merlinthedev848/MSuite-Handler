@@ -606,9 +606,9 @@ export function generateRouterConfig(
   const b = (brandId || cfg.brand || '').toLowerCase();
   const safeSite = (cfg.siteName || 'site').toLowerCase().replace(/[^a-z0-9]/g, '-');
 
-  let filename = `ckm-router-${safeSite}.txt`;
-  let mimeType = 'text/plain';
-  let content = '';
+  let filename: string;
+  let mimeType: string;
+  let content: string;
 
   if (b.includes('technicolor') || b.includes('thomson')) {
     filename = `ckm-technicolor-${safeSite}.sh`;

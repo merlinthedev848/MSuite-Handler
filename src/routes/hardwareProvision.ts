@@ -263,7 +263,7 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
 
   // 2. Extract MAC address from filename
   // Examples: "001565a1b2c3.cfg", "cfg000b82a1b2c3.xml", "spa001565a1b2c3.cfg", "snom000413112233.xml", "0004f2112233-phone.cfg"
-  let cleanMac = filename
+  const cleanMac = filename
     .replace(/^(cfg|spa|snom|cp-)/i, '')
     .replace(/-phone/i, '')
     .replace(/\.(cfg|xml|txt|ini|boot|htm)$/i, '')
@@ -411,7 +411,7 @@ router.get('/provision/:filename', (req: Request, res: Response) => {
 
   // 5. Otherwise generate standard manufacturer template and resolve variables
   const brand = (handset.brand || '').toLowerCase();
-  let rawContent = '';
+  let rawContent: string;
   try {
     rawContent = generateDefaultHandsetConfig(brand, accountCfg, handset.model);
   } catch (err: unknown) {
@@ -450,7 +450,7 @@ router.get('/provision/router/:identifier', (req: Request, res: Response) => {
   const raw = String(req.params.identifier || '').toLowerCase();
   const cleanId = raw.replace(/\.(rsc|sh|cfg|txt|xml|conf)$/i, '');
 
-  let routerRec = null;
+  let routerRec: RouterRow | undefined;
   if (/^\d+$/.test(cleanId)) {
     routerRec = getRouterByIdStmt.get(parseInt(cleanId, 10)) as RouterRow | undefined;
   } else {
