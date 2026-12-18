@@ -20,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const https = require('https');
+const net = require('net');
 const crypto = require('crypto');
 
 const APP_DIR = path.resolve(__dirname, '..');
@@ -30,6 +31,8 @@ const argValue = (name) => {
 };
 const TARGET_EXT = argValue('--ext').trim();
 const TARGET_PBX = argValue('--pbx').trim();
+const AMI_MODE = argv.includes('--ami');
+const AMI_PORT = Number(argValue('--ami-port')) || 5038;
 
 function parseEnvFile(file) {
   const out = {};
@@ -167,10 +170,132 @@ function summarizeExtension(extInfo) {
   }
 }
 
+/**
+ * READ-ONLY AMI probe: Login, then the same read actions the sync uses
+ * (SIPshowpeer, sip show peer, pjsip show auth, GetConfig, database show
+ * AMPUSER). Secret values are classified, never printed.
+ */
+function amiProbe({ host, port, username, secret, ext }) {
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    let buffer = '';
+    let loggedIn = false;
+    let sent = false;
+    let done = false;
+    let currentExt = '';
+    const findings = [];
+
+    const finish = (summary) => {
+      if (done) return;
+      done = true;
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(summary);
+    };
+
+    const classifyAmiValue = (value) => {
+      const text = String(value || '').trim();
+      if (!text) return 'empty';
+      if (/^[a-f0-9]{64}$/i.test(text)) return '64-hex (rejected by MSuite SIP)';
+      if (/^<.*>$/.test(text)) return 'placeholder (<...>)';
+      if (ext && text.toLowerCase() === ext.toLowerCase()) return 'equals extension (rejected)';
+      return `len=${text.length}`;
+    };
+
+    const scan = (chunk) => {
+      for (const line of chunk.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const owner = trimmed.match(/^\*?\s*(?:Peer|Name|ObjectName)\s*:\s*(\d{2,10})\b/i) || trimmed.match(/^Auth\s*:\s*(\d{2,10})\b/i);
+        if (owner) { currentExt = owner[1]; continue; }
+        const secretLine = trimmed.match(/^Secret\s*:\s*(\S+)/i) || trimmed.match(/^password\s*:\s*(\S+)/i);
+        if (secretLine) {
+          findings.push(`${currentExt || '?'} ${secretLine[0].split(':')[0]}: ${classifyAmiValue(secretLine[1])}`);
+          continue;
+        }
+        const cfgLine = trimmed.match(/^Line-\d+-\d+:\s?(.*)$/);
+        if (cfgLine) {
+          const content = cfgLine[1].trim();
+          const header = content.match(/^\[(.+)\]$/);
+          if (header) { const digits = header[1].match(/\d{2,10}/); currentExt = digits ? digits[0] : ''; continue; }
+          const kv = content.match(/^(?:password|secret)\s*=\s*(.+)$/i);
+          if (kv) findings.push(`${currentExt || '?'} config: ${classifyAmiValue(kv[1])}`);
+          continue;
+        }
+        const amp = trimmed.match(/^\/AMPUSER\/(\d{2,10})\/(secret|password)\s*:\s*(.+)/i);
+        if (amp) {
+          findings.push(`${amp[1]} AMPUSER/${amp[2].toLowerCase()}: ${classifyAmiValue(amp[3])}${amp[2].toLowerCase() === 'password' ? ' (portal password, never used)' : ''}`);
+        }
+      }
+    };
+
+    const sendActions = () => {
+      sent = true;
+      const actions = [
+        'Action: SIPpeers\r\n\r\n',
+        'Action: PJSIPShowEndpoints\r\n\r\n',
+        'Action: Command\r\nCommand: sip show peers\r\n\r\n',
+        'Action: Command\r\nCommand: pjsip show endpoints\r\n\r\n',
+        'Action: Command\r\nCommand: database show AMPUSER\r\n\r\n',
+        'Action: GetConfig\r\nFilename: sip_additional.conf\r\n\r\n',
+        'Action: GetConfig\r\nFilename: sip.conf\r\n\r\n',
+        'Action: GetConfig\r\nFilename: pjsip.auth.conf\r\n\r\n'
+      ];
+      if (ext) {
+        actions.push(
+          `Action: SIPshowpeer\r\nPeer: ${ext}\r\n\r\n`,
+          `Action: Command\r\nCommand: sip show peer ${ext}\r\n\r\n`,
+          `Action: Command\r\nCommand: pjsip show auth ${ext}\r\n\r\n`
+        );
+      }
+      for (const action of actions) socket.write(action);
+    };
+
+    socket.setTimeout(12000, () => finish({ ok: false, error: 'AMI timeout (12s)' }));
+    socket.on('error', (err) => finish({ ok: false, error: err.message }));
+    socket.on('data', (data) => {
+      const chunk = data.toString('utf-8');
+      buffer += chunk;
+      if (!loggedIn && buffer.includes('Asterisk Call Manager')) {
+        socket.write(`Action: Login\r\nUsername: ${username}\r\nSecret: ${secret}\r\nEvents: off\r\n\r\n`);
+        buffer = '';
+        return;
+      }
+      if (!loggedIn && /Response:\s*Error/i.test(buffer)) {
+        finish({ ok: false, error: 'AMI authentication failed' });
+        return;
+      }
+      if (!loggedIn && /Response:\s*Success/i.test(buffer) && /Authentication accepted/i.test(buffer)) {
+        loggedIn = true;
+        buffer = '';
+        sendActions();
+        setTimeout(() => finish({ ok: true }), 6000);
+        return;
+      }
+      if (sent) {
+        scan(chunk);
+        buffer = '';
+      }
+    });
+    socket.connect(port, host);
+  }).then((summary) => {
+    console.log(`AMI probe ${host}:${port} as "${username}" -> ${summary.ok ? 'login accepted' : `FAILED: ${summary.error}`}`);
+    if (findings.length === 0) {
+      console.log('  no Secret/password/config values were returned by the read actions.');
+    } else {
+      const unique = [...new Set(findings)];
+      console.log(`  ${unique.length} secret-shaped field(s) returned (classified, values hidden):`);
+      for (const line of unique.slice(0, 60)) console.log(`    - ${line}`);
+    }
+    console.log('  Note: AMI reads never modify the PBX. 64-hex and equals-extension values are unusable for MSuite SIP.');
+    console.log('');
+  });
+}
+
 async function main() {
   console.log('MSuite-Handler PBX API probe (READ-ONLY; secret values are never printed)');
   console.log(`PBX instance: ${pbxId}${inst ? ` (${inst.name})` : ' (server_config only)'}`);
-  console.log(`Target: ${protocol}://${host}:${port}${basePath}`);
+  console.log(AMI_MODE ? `Target: ami://${host}:${AMI_PORT}` : `Target: ${protocol}://${host}:${port}${basePath}`);
   console.log(`API user: ${username || '(not configured)'}`);
   console.log(`API secret configured: ${rawSecret ? 'yes' : 'NO'}`);
   console.log('');
@@ -178,6 +303,11 @@ async function main() {
   if (!host || !username || !rawSecret) {
     console.log('FAIL: PBX API host, username or secret is not configured in the handler database.');
     process.exitCode = 1;
+    return;
+  }
+
+  if (AMI_MODE) {
+    await amiProbe({ host, port: AMI_PORT, username, secret: rawSecret, ext: TARGET_EXT });
     return;
   }
 
