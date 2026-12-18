@@ -69,13 +69,19 @@ test('credentialCrypto: 64-char SHA-256 web hash detection', () => {
   assert.equal(isWebSha256Hash('PbH3jcHa6F2R7enfZi'), false);
 });
 
-test('pbxSyncService: syncExtensionsFromYeastarApi is strictly read-only (never calls extension/update)', () => {
-  const src = fs.readFileSync(path.resolve(__dirname, '../src/services/pbxSyncService.ts'), 'utf8');
-  const start = src.indexOf('export async function syncExtensionsFromYeastarApi');
-  const end = src.indexOf('export function generateStrongSipSecret');
-  assert.ok(start > 0 && end > start, 'Could not locate syncExtensionsFromYeastarApi bounds');
-  const fnBody = src.slice(start, end);
-  assert.equal(fnBody.includes('extension/update'), false, 'syncExtensionsFromYeastarApi must NEVER call extension/update');
+test('pbx sync and PIN issuance are strictly read-only against the PBX (no secret creation/rotation)', () => {
+  const syncSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/pbxSyncService.ts'), 'utf8');
+  for (const forbidden of ['extension/update', 'extension/create', 'extension/delete', 'system/apply']) {
+    assert.equal(syncSrc.includes(forbidden), false, `PBX sync must NEVER call ${forbidden}`);
+  }
+  for (const removed of ['generateStrongSipSecret', 'pushExtensionSecretToYeastar', 'bulkProvisionMissingYeastarSecrets']) {
+    assert.equal(syncSrc.includes(removed), false, `${removed} must not exist: handler must not create or overwrite PBX secrets`);
+  }
+  const adminSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/admin.ts'), 'utf8');
+  assert.equal(adminSrc.includes('pushExtensionSecretToYeastar'), false);
+  assert.equal(adminSrc.includes('generateStrongSipSecret'), false);
+  assert.equal(adminSrc.includes('provisionSecret'), false);
+  assert.equal(adminSrc.includes('extension/update'), false);
 });
 
 test('alertService: detects online -> offline transitions with cooldown deduplication', async () => {
@@ -1139,6 +1145,7 @@ test('MSuite SIP contract: config sync, contacts, and presence auth match the de
       localSystemDb.prepare('DELETE FROM shared_address_books WHERE id = ?').run(bookId);
     }
     localSystemDb.prepare('DELETE FROM address_book_extensions WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
+    localSystemDb.prepare("DELETE FROM pbx_directory_contacts WHERE pbx_id = 'default' AND number = '5557777'").run();
     localSystemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?)').run(extA, extB, extC);
   };
   cleanup();
@@ -1162,6 +1169,10 @@ test('MSuite SIP contract: config sync, contacts, and presence auth match the de
     INSERT INTO address_book_contacts (address_book_id, name, number, extension, mobile, email, company, department, notes)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(bookId, 'Desk Contact', extC, extC, '555-0199', 'desk@example.com', 'ACME', 'Ops', 'Contract note');
+  localSystemDb.prepare(`
+    INSERT INTO pbx_directory_contacts (pbx_id, external_id, name, number, extension, mobile, email, company, department, notes)
+    VALUES ('default', 'pbx-row-1', 'PBX Synced Contact', '5557777', '', '', 'pbx@example.com', 'PBX Co', 'Support', 'From PBX API')
+  `).run();
 
   const app = express();
   app.use(express.json());
@@ -1208,6 +1219,13 @@ test('MSuite SIP contract: config sync, contacts, and presence auth match the de
     assert.equal(desk.phone, '555-0199');
     assert.equal(desk.email, 'desk@example.com');
     assert.equal(desk.company, 'ACME');
+    const pbxContact = contactsBody.contacts.find((c) => c.number === '5557777');
+    assert.ok(pbxContact, 'PBX directory contacts pulled from the PBX API must be served to MSuite SIP');
+    assert.equal(pbxContact.name, 'PBX Synced Contact');
+    assert.equal(pbxContact.email, 'pbx@example.com');
+    assert.equal(pbxContact.company, 'PBX Co');
+    assert.equal(pbxContact.department, 'Support');
+    assert.equal(pbxContact.address_book_name, 'PBX Directory');
 
     const noAuth = await fetch(`${baseUrl}/api/v1/contacts?extension=${extA}`);
     assert.equal(noAuth.status, 401);
@@ -1267,6 +1285,7 @@ test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plain
   const hashTwo = 'b'.repeat(64);
   const hashThree = 'c'.repeat(64);
   const cleanup = () => {
+    localSystemDb.prepare("DELETE FROM pbx_directory_contacts WHERE pbx_id = 'pbx_contract'").run();
     localSystemDb.prepare('DELETE FROM extensions WHERE extension IN (?, ?, ?)').run(ext1, ext2, ext3);
   };
   cleanup();
@@ -1308,6 +1327,19 @@ test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plain
       const id = query.get('id');
       return { password: openApiSecrets[id] ?? '' };
     }
+    if (path.endsWith('/phonebook/query')) {
+      return {
+        contacts: [{
+          id: 'pbx-c1',
+          name: 'PBX Front Desk',
+          number: '5551234',
+          email: 'frontdesk@example.com',
+          company: 'Acme',
+          department: 'Reception',
+          notes: 'Pulled from PBX'
+        }]
+      };
+    }
     return {};
   });
 
@@ -1333,6 +1365,16 @@ test('pbxSyncService: Yeastar sync ignores 64-char web hashes and recovers plain
     assert.equal(decryptSecret(stored2.sip_password), 'RealSecretTwo2', 'web hash must be replaced via openapi getpassword');
     assert.equal(decryptSecret(stored3.sip_password), '', 'unresolvable web hash must be cleared, never stored/served');
     assert.equal(stored1.pbx_id, 'pbx_contract');
+    assert.match(res.message, /PBX directory contact\(s\) synced/);
+    const storedContact = localSystemDb.prepare(
+      "SELECT name, number, email, company, department, notes FROM pbx_directory_contacts WHERE pbx_id = 'pbx_contract' AND number = '5551234'"
+    ).get();
+    assert.ok(storedContact, 'PBX directory contacts must be stored locally');
+    assert.equal(storedContact.name, 'PBX Front Desk');
+    assert.equal(storedContact.email, 'frontdesk@example.com');
+    assert.equal(storedContact.company, 'Acme');
+    assert.equal(storedContact.department, 'Reception');
+    assert.equal(storedContact.notes, 'Pulled from PBX');
     assert.ok(seenPaths.some((p) => p.startsWith('/openapi/v1.0/extension/getpassword')), 'openapi getpassword must be attempted for hash-only extensions');
   } finally {
     await new Promise((resolve) => server.close(resolve));
@@ -1403,7 +1445,7 @@ test('provisioning rejects 64-char web-hash secrets without claiming the PIN and
   }
 });
 
-test('admin PIN flow rotates a web-hash extension to a non-hex secret on confirmation', async () => {
+test('admin PIN flow refuses web-hash secrets without generating or overwriting a PBX secret', async () => {
   const express = require('express');
   const http = require('http');
   const localSystemDb = require('../dist/database/systemDb').default;
@@ -1413,19 +1455,7 @@ test('admin PIN flow rotates a web-hash extension to a non-hex secret on confirm
 
   const ext = '999945';
   const webHash = 'e'.repeat(64);
-  const pbxId = `pbx_contract_${Date.now()}`;
   const sessionToken = `contract-admin-${Date.now()}`;
-  const updates = [];
-
-  const fakePbx = await startJsonContractServer(({ path, body }) => {
-    if (path.endsWith('/login')) return { status: 'Success', token: 'tok' };
-    if (path.endsWith('/extension/update')) {
-      updates.push(body);
-      return { status: 'Success' };
-    }
-    if (path.endsWith('/system/apply')) return { status: 'Success' };
-    return {};
-  });
 
   const adminUser = localSystemDb.prepare('SELECT id, role, permissions FROM admin_users WHERE is_active = 1 ORDER BY id LIMIT 1').get();
   assert.ok(adminUser, 'test database must have an admin user');
@@ -1434,17 +1464,12 @@ test('admin PIN flow rotates a web-hash extension to a non-hex secret on confirm
     localSystemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(ext);
     localSystemDb.prepare('DELETE FROM user_licenses WHERE extension = ?').run(ext);
     localSystemDb.prepare('DELETE FROM extensions WHERE extension = ?').run(ext);
-    localSystemDb.prepare('DELETE FROM pbx_instances WHERE id = ?').run(pbxId);
     localSystemDb.prepare('DELETE FROM admin_sessions WHERE token = ?').run(sessionToken);
   };
   cleanup();
-  localSystemDb.prepare(`
-    INSERT INTO pbx_instances (id, name, host, sip_port, sip_transport, pbx_type, api_host, api_port, api_protocol, api_path, api_user, api_secret, verify_ssl, is_active, auto_sync_enabled)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(pbxId, 'Contract Yeastar', '127.0.0.1', 5060, 'UDP', 'yeastar_api', '127.0.0.1', fakePbx.address().port, 'http', 'api/v2.0.0', 'api', encryptSecret('apipass'), 0, 1, 0);
   localSystemDb.prepare(
-    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, pbx_id, is_active) VALUES (?, ?, ?, ?, ?, 1)'
-  ).run(ext, ext, encryptSecret(webHash), 'Hash Rotate User', pbxId);
+    'INSERT INTO extensions (extension, sip_username, sip_password, display_name, is_active) VALUES (?, ?, ?, ?, 1)'
+  ).run(ext, ext, encryptSecret(webHash), 'Hash Readonly User');
   assignUserLicense({ extension: ext, plan: 'standard', maxDevices: 0 });
   localSystemDb.prepare('INSERT INTO admin_sessions (token, user_id, expires_at) VALUES (?, ?, ?)')
     .run(sessionToken, adminUser.id, new Date(Date.now() + 3600_000).toISOString());
@@ -1457,36 +1482,28 @@ test('admin PIN flow rotates a web-hash extension to a non-hex secret on confirm
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   try {
-    const first = await fetch(`${baseUrl}/api/admin/pins`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ extension: ext, expiryHours: 1 })
-    });
-    assert.equal(first.status, 400);
-    const firstBody = await first.json();
-    assert.equal(firstBody.code, 'SIP_SECRET_MISSING');
-    assert.equal(firstBody.canProvision, true);
-    assert.equal(firstBody.has_web_hash, true);
-    assert.equal(updates.length, 0, 'must not rotate the PBX secret without confirmation');
-
-    const second = await fetch(`${baseUrl}/api/admin/pins`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ extension: ext, expiryHours: 1, provisionSecret: true })
-    });
-    assert.equal(second.status, 200);
-    const secondBody = await second.json();
-    assert.equal(secondBody.ok, true);
-    assert.equal(secondBody.secretAutoProvisioned, true);
-    assert.match(secondBody.code, /^\d{8}$/);
-    assert.equal(updates.length, 1);
-    const newSecret = String(updates[0].registerpassword || '');
-    assert.ok(newSecret.length >= 8 && newSecret.length !== 64, 'rotated secret must not be a 64-char web hash');
+    for (const payload of [
+      { extension: ext, expiryHours: 1 },
+      { extension: ext, expiryHours: 1, provisionSecret: true }
+    ]) {
+      const res = await fetch(`${baseUrl}/api/admin/pins`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      assert.equal(res.status, 400);
+      const body = await res.json();
+      assert.equal(body.code, 'SIP_SECRET_INVALID');
+      assert.equal(body.has_web_hash, true);
+      assert.equal(body.canProvision, undefined, 'handler must not offer to rotate PBX secrets');
+      assert.equal(body.secretAutoProvisioned, undefined);
+    }
     const stored = localSystemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?').get(ext);
-    assert.equal(decryptSecret(stored.sip_password), newSecret);
+    assert.equal(decryptSecret(stored.sip_password), webHash, 'stored extension data must be untouched');
+    const pin = localSystemDb.prepare('SELECT COUNT(*) AS c FROM softphone_pins WHERE extension = ?').get(ext);
+    assert.equal(Number(pin.c), 0, 'no PIN may be issued for an unusable secret');
   } finally {
     await new Promise((resolve) => server.close(resolve));
-    await new Promise((resolve) => fakePbx.close(resolve));
     cleanup();
   }
 });

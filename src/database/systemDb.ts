@@ -127,6 +127,25 @@ systemDb.exec(`
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS pbx_directory_contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pbx_id TEXT NOT NULL DEFAULT 'default',
+    external_id TEXT DEFAULT '',
+    name TEXT NOT NULL,
+    number TEXT NOT NULL,
+    extension TEXT DEFAULT '',
+    mobile TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    company TEXT DEFAULT '',
+    department TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    synced_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(pbx_id, number)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_pbx_directory_contacts_pbx
+    ON pbx_directory_contacts (pbx_id, number);
+
   CREATE TABLE IF NOT EXISTS softphone_pins (
     code TEXT PRIMARY KEY,
     extension TEXT NOT NULL,

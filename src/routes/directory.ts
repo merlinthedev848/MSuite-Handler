@@ -176,10 +176,6 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
     return { authorized: true, contacts: [] };
   }
 
-  if (!books.length) {
-    return { authorized: true, contacts: [] };
-  }
-
   const results: ScopedDirectoryContact[] = [];
   const seenNumbers = new Set<string>();
   const presenceMap = getPresenceMap();
@@ -250,6 +246,52 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
         addressBookName: book.name
       });
     }
+  }
+
+  // 3. Read-only directory contacts pulled from the extension's PBX API sync.
+  if (authExt !== '__admin__') {
+    try {
+      const extRow = systemDb.prepare('SELECT pbx_id FROM extensions WHERE extension = ?').get(authExt) as { pbx_id?: string } | undefined;
+      const pbxId = String(extRow?.pbx_id || 'default').trim() || 'default';
+      const pbxContactRows = systemDb.prepare(`
+        SELECT id, name, number, extension, mobile, email, company, department, notes
+        FROM pbx_directory_contacts
+        WHERE pbx_id = ?
+        ORDER BY name COLLATE NOCASE ASC, id ASC
+      `).all(pbxId) as Array<{
+        id: number;
+        name: string;
+        number: string;
+        extension: string;
+        mobile: string;
+        email: string;
+        company: string;
+        department: string;
+        notes: string;
+      }>;
+      for (const c of pbxContactRows) {
+        const primaryNum = String(c.number || c.extension || '').trim();
+        if (!primaryNum) continue;
+        const numKey = primaryNum.toLowerCase();
+        if (seenNumbers.has(numKey)) continue;
+        seenNumbers.add(numKey);
+        const livePresence = presenceMap.get(String(c.extension || primaryNum)) || null;
+        results.push({
+          id: `pbx_${pbxId}_${c.id}`,
+          name: c.name || primaryNum,
+          number: primaryNum,
+          extension: c.extension || primaryNum,
+          mobile: c.mobile || '',
+          email: c.email || '',
+          company: c.company || 'PBX Directory',
+          department: c.department || '',
+          notes: c.notes || '',
+          addressBookId: 0,
+          addressBookName: 'PBX Directory',
+          presence: livePresence ? { status: livePresence.status, note: livePresence.note, updatedAt: livePresence.updatedAt } : null
+        });
+      }
+    } catch {}
   }
 
   return { authorized: true, contacts: results };

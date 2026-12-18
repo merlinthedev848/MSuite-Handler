@@ -2122,27 +2122,15 @@
 
   window.generatePin = async (ext) => {
 
-    const requestPin = (provisionSecret) => fetchJson('/api/admin/pins', {
+    const res = await fetchJson('/api/admin/pins', {
 
       method: 'POST',
 
       headers: { 'Content-Type': 'application/json' },
 
-      body: JSON.stringify(provisionSecret ? { extension: ext, expiryHours: 72, provisionSecret: true } : { extension: ext, expiryHours: 72 })
+      body: JSON.stringify({ extension: ext, expiryHours: 72 })
 
     });
-
-    let res = await requestPin(false);
-
-    // The PBX hides the SIP password or returns a web hash: offer to set a new
-    // non-hex secret for this extension only.
-    if (res && !res.ok && res.code === 'SIP_SECRET_MISSING' && res.canProvision) {
-
-      if (!confirm(`${res.error}\n\nSet a new SIP secret on the PBX for Ext ${ext} now?`)) return;
-
-      res = await requestPin(true);
-
-    }
 
     if (res && res.ok) {
 

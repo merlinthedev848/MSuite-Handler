@@ -173,6 +173,183 @@ function pbxHttpRequest(
   });
 }
 
+export interface PbxDirectoryContact {
+  externalId?: string;
+  name: string;
+  number: string;
+  extension?: string;
+  mobile?: string;
+  email?: string;
+  company?: string;
+  department?: string;
+  notes?: string;
+}
+
+function firstNonEmptyString(...values: unknown[]): string {
+  for (const value of values) {
+    if (value === undefined || value === null) continue;
+    const text = String(value).trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+function parsePbxDirectoryContacts(payload: unknown): PbxDirectoryContact[] {
+  const collectItems = (value: unknown): unknown[] => {
+    if (Array.isArray(value)) return value;
+    if (!value || typeof value !== 'object') return [];
+    const obj = value as Record<string, unknown>;
+    for (const key of ['contacts', 'contact', 'phonebook', 'phonebooks', 'contactlist', 'contact_list', 'data', 'list', 'items', 'extinfos', 'result']) {
+      const candidate = obj[key];
+      if (Array.isArray(candidate)) return candidate;
+      if (candidate && typeof candidate === 'object') {
+        const nested = collectItems(candidate);
+        if (nested.length > 0) return nested;
+      }
+    }
+    return [];
+  };
+
+  const items = collectItems(payload);
+  const contacts: PbxDirectoryContact[] = [];
+  const seenNumbers = new Set<string>();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const firstName = firstNonEmptyString(obj.firstname, obj.first_name, obj.givenname);
+    const lastName = firstNonEmptyString(obj.lastname, obj.last_name, obj.surname);
+    const name = firstNonEmptyString(
+      obj.name,
+      obj.fullname,
+      obj.full_name,
+      obj.displayname,
+      obj.display_name,
+      `${firstName} ${lastName}`.trim(),
+      obj.username,
+      obj.callerid,
+      obj.title
+    );
+    const number = firstNonEmptyString(
+      obj.number,
+      obj.phone,
+      obj.phonenumber,
+      obj.phone_number,
+      obj.telephone,
+      obj.mobile,
+      obj.cell,
+      obj.office,
+      obj.work,
+      obj.extension,
+      obj.extnumber,
+      obj.ext
+    );
+    if (!name && !number) continue;
+    const finalNumber = number || name;
+    const dedupeKey = finalNumber.toLowerCase();
+    if (seenNumbers.has(dedupeKey)) continue;
+    seenNumbers.add(dedupeKey);
+    const extension = firstNonEmptyString(
+      obj.extension,
+      obj.extnumber,
+      /^\d{2,8}$/.test(finalNumber) ? finalNumber : ''
+    );
+    contacts.push({
+      externalId: firstNonEmptyString(obj.id, obj.uid, obj.contactid, obj.contact_id, obj.uuid),
+      name: name || finalNumber,
+      number: finalNumber,
+      extension,
+      mobile: firstNonEmptyString(obj.mobile, obj.cell, obj.mobilephone, obj.mobile_phone),
+      email: firstNonEmptyString(obj.email, obj.mail, obj.emailaddress, obj.email_address),
+      company: firstNonEmptyString(obj.company, obj.companyname, obj.company_name, obj.organization),
+      department: firstNonEmptyString(obj.department, obj.dept, obj.group, obj.groupname, obj.group_name),
+      notes: firstNonEmptyString(obj.notes, obj.note, obj.memo, obj.remark, obj.description)
+    });
+  }
+  return contacts;
+}
+
+/**
+ * Read-only pull of PBX directory contacts. Tries the common Yeastar S-Series
+ * and OpenAPI read endpoints and uses the first one that returns contacts.
+ * Never writes to the PBX.
+ */
+async function pullYeastarDirectoryContacts(params: {
+  basePath: string;
+  host: string;
+  port: number;
+  protocol: string;
+  verifySsl: boolean;
+  token: string;
+}): Promise<{ contacts: PbxDirectoryContact[]; source: string }> {
+  const candidates: Array<{ method: 'POST' | 'GET'; path: string; body?: unknown }> = [
+    { method: 'POST', path: `${params.basePath}/phonebook/query`, body: {} },
+    { method: 'POST', path: `${params.basePath}/phonebook/list`, body: {} },
+    { method: 'POST', path: `${params.basePath}/contact/query`, body: {} },
+    { method: 'POST', path: `${params.basePath}/contact/list`, body: {} },
+    { method: 'GET', path: '/openapi/v1.0/phonebook/list' },
+    { method: 'GET', path: '/openapi/v1.0/contacts' }
+  ];
+  for (const candidate of candidates) {
+    try {
+      const res = await pbxHttpRequest(
+        params.protocol,
+        params.host,
+        params.port,
+        candidate.path,
+        candidate.method,
+        candidate.body,
+        params.token,
+        params.verifySsl,
+        2500
+      );
+      if (!res || res.status === 'Error' || res.error) continue;
+      const contacts = parsePbxDirectoryContacts(res);
+      if (contacts.length > 0) {
+        return { contacts, source: candidate.path };
+      }
+    } catch {
+      // Unsupported endpoint / firmware: try the next read-only endpoint
+    }
+  }
+  return { contacts: [], source: '' };
+}
+
+function storePbxDirectoryContacts(pbxId: string, contacts: PbxDirectoryContact[]): void {
+  if (contacts.length === 0) return;
+  const storeTx = systemDb.transaction((rows: PbxDirectoryContact[]) => {
+    systemDb.prepare('DELETE FROM pbx_directory_contacts WHERE pbx_id = ?').run(pbxId);
+    const stmt = systemDb.prepare(`
+      INSERT INTO pbx_directory_contacts (pbx_id, external_id, name, number, extension, mobile, email, company, department, notes, synced_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(pbx_id, number) DO UPDATE SET
+        external_id = excluded.external_id,
+        name = excluded.name,
+        extension = excluded.extension,
+        mobile = excluded.mobile,
+        email = excluded.email,
+        company = excluded.company,
+        department = excluded.department,
+        notes = excluded.notes,
+        synced_at = CURRENT_TIMESTAMP
+    `);
+    for (const contact of rows) {
+      stmt.run(
+        pbxId,
+        contact.externalId || '',
+        contact.name,
+        contact.number,
+        contact.extension || '',
+        contact.mobile || '',
+        contact.email || '',
+        contact.company || '',
+        contact.department || '',
+        contact.notes || ''
+      );
+    }
+  });
+  storeTx(contacts);
+}
+
 /**
  * Yeastar S-Series / P-Series REST API Sync (API v2.0.0 / OpenAPI)
  */
@@ -500,6 +677,25 @@ export async function syncExtensionsFromYeastarApi(
 
   syncTx(extensions);
 
+  // Read-only PBX directory contacts pull (never writes to the PBX).
+  let syncedContacts = 0;
+  try {
+    const pulledContacts = await pullYeastarDirectoryContacts({
+      basePath,
+      host,
+      port: activePort,
+      protocol: activeProto,
+      verifySsl,
+      token
+    });
+    if (pulledContacts.contacts.length > 0) {
+      storePbxDirectoryContacts(pbxId, pulledContacts.contacts);
+      syncedContacts = pulledContacts.contacts.length;
+    }
+  } catch {
+    // Directory endpoint unsupported/unavailable: keep existing cached contacts
+  }
+
   // Trigger non-blocking offline transition alerting for MSP monitoring
   try {
     const customerMap = new Map<string, string>();
@@ -518,11 +714,12 @@ export async function syncExtensionsFromYeastarApi(
   const hashNote = (repairedHashCount || clearedHashCount)
     ? `; ${repairedHashCount} web-hash secret(s) replaced with real SIP secret(s), ${clearedHashCount} invalid web hash(es) cleared`
     : '';
-  const summaryMsg = `Read-only sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; PBX passwords untouched${hashNote}).`;
+  const contactNote = syncedContacts > 0 ? `; ${syncedContacts} PBX directory contact(s) synced` : '';
+  const summaryMsg = `Read-only sync completed for ${extensions.length} extension(s) in ${elapsedSec}s (${totalWithSecrets}/${extensions.length} encrypted secrets stored; PBX passwords untouched${hashNote}${contactNote}).`;
 
   broadcastDeviceLog('PBX', 'SUCCESS', `[Fast Sync] ${summaryMsg}`, {
     deviceIdentifier: host,
-    metadata: { count: extensions.length, totalWithSecrets, elapsedSec, repairedHashCount, clearedHashCount }
+    metadata: { count: extensions.length, totalWithSecrets, elapsedSec, repairedHashCount, clearedHashCount, syncedContacts }
   });
 
   return {
@@ -530,115 +727,6 @@ export async function syncExtensionsFromYeastarApi(
     count: extensions.length,
     message: summaryMsg
   };
-}
-
-/**
- * Generates a Yeastar-compliant, XML/SIP-safe 16-character strong SIP registration secret
- * containing uppercase, lowercase, and numeric characters.
- */
-export function generateStrongSipSecret(): string {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const lower = 'abcdefghijkmnopqrstuvwxyz';
-  const digits = '23456789';
-  const all = upper + lower + digits;
-  const chars: string[] = [
-    upper[crypto.randomInt(0, upper.length)],
-    upper[crypto.randomInt(0, upper.length)],
-    lower[crypto.randomInt(0, lower.length)],
-    lower[crypto.randomInt(0, lower.length)],
-    digits[crypto.randomInt(0, digits.length)],
-    digits[crypto.randomInt(0, digits.length)],
-  ];
-  for (let i = chars.length; i < 16; i++) {
-    chars.push(all[crypto.randomInt(0, all.length)]);
-  }
-  // Fisher-Yates shuffle
-  for (let i = chars.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(0, i + 1);
-    [chars[i], chars[j]] = [chars[j], chars[i]];
-  }
-  return chars.join('');
-}
-
-/**
- * Pushes a new plaintext SIP registration password (`registerpassword`) to a Yeastar S-Series / P-Series
- * extension via REST API (`extension/update` + `system/apply`) so CKM Handler and the PBX share the exact secret.
- */
-export async function pushExtensionSecretToYeastar(
-  config: PbxSyncConfig,
-  extNumber: string,
-  newSecret: string
-): Promise<{ ok: boolean; error?: string }> {
-  const host = (config.host || '').replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
-  if (!host || !config.username || !config.secret) {
-    return { ok: false, error: 'Yeastar API host, username, or secret is not configured.' };
-  }
-  const protocol = config.protocol || (config.port === 8088 ? 'http' : 'https');
-  const port = config.port || 8260;
-  const rawPath = config.apiPath ? config.apiPath.trim() : 'api/v2.0.0';
-  const basePath = '/' + rawPath.replace(/^\/+|\/+$/g, '');
-  const verifySsl = Boolean(config.verifySsl);
-
-  let pw = decryptSecret(config.secret || '').trim();
-  if (!/^[a-f0-9]{32}$/i.test(pw)) {
-    pw = crypto.createHash('md5').update(pw).digest('hex').toLowerCase();
-  } else {
-    pw = pw.toLowerCase();
-  }
-
-  let loginRes: Record<string, any> | null = null;
-  let activeProto = protocol;
-  let activePort = port;
-  try {
-    loginRes = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/login`, 'POST', { username: config.username, password: pw }, undefined, verifySsl);
-  } catch {
-    activeProto = activeProto === 'https' ? 'http' : 'https';
-    try {
-      loginRes = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/login`, 'POST', { username: config.username, password: pw }, undefined, verifySsl);
-    } catch (err: unknown) {
-      return { ok: false, error: `Failed to connect to Yeastar API at ${host}:${activePort}: ${err instanceof Error ? err.message : String(err)}` };
-    }
-  }
-
-  if (!loginRes || (loginRes.status !== 'Success' && !loginRes.token)) {
-    return { ok: false, error: `Yeastar API login failed: ${loginRes?.errmsg || loginRes?.error || loginRes?.message || 'Invalid credentials'}` };
-  }
-
-  const token = loginRes.token;
-  let updated = false;
-  let lastError = 'Yeastar extension/update did not return Success.';
-
-  for (const payload of [
-    { number: extNumber, registerpassword: newSecret },
-    { extid: extNumber, registerpassword: newSecret },
-    { number: extNumber, regpassword: newSecret },
-  ]) {
-    try {
-      const updRes = await pbxHttpRequest(activeProto, host, activePort, `${basePath}/extension/update`, 'POST', payload, token, verifySsl);
-      if (updRes && (updRes.status === 'Success' || updRes.errcode === 0)) {
-        updated = true;
-        break;
-      }
-      if (updRes?.errmsg || updRes?.error || updRes?.message) {
-        lastError = String(updRes.errmsg || updRes.error || updRes.message);
-      }
-    } catch (err: unknown) {
-      lastError = err instanceof Error ? err.message : String(err);
-    }
-  }
-
-  if (!updated) {
-    return { ok: false, error: lastError };
-  }
-
-  // Apply configuration changes on Yeastar PBX so SIP registration accepts the new secret immediately
-  try {
-    await pbxHttpRequest(activeProto, host, activePort, `${basePath}/system/apply`, 'POST', {}, token, verifySsl);
-  } catch {
-    // Non-fatal: some P-Series firmwares auto-apply on update
-  }
-
-  return { ok: true };
 }
 
 /**
@@ -1247,147 +1335,4 @@ export function stopPbxSyncDaemon(): void {
   }
 }
 
-/**
- * Bulk-provisions strong 16-character SIP secrets onto Yeastar PBX for EVERY extension
- * on the target PBX core that currently lacks a stored secret, storing all secrets
- * encrypted at rest (AES-256-GCM) in system.db with a single login + single system/apply.
- */
-export async function bulkProvisionMissingYeastarSecrets(
-  pbxId: string = 'default'
-): Promise<{ ok: boolean; provisioned: number; skipped: number; failed: number; errors: string[]; message: string }> {
-  const inst = systemDb.prepare('SELECT * FROM pbx_instances WHERE id = ?').get(pbxId) as PbxInstanceRow | undefined;
-  const cfg = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
 
-  const pbxType = (inst?.pbx_type || cfg?.pbx_type || 'yeastar_api') as PbxSyncConfig['type'];
-  const apiHost = (inst?.api_host || inst?.host || cfg?.api_host || cfg?.pbx_server || '').trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
-  const apiPort = Number(inst?.api_port || cfg?.api_port || 8260);
-  const apiUser = (inst?.api_user || cfg?.api_user || '').trim();
-  const apiSecret = decryptSecret(inst?.api_secret || cfg?.api_secret || '').trim();
-  const protocol = ((inst?.api_protocol || cfg?.api_protocol || (apiPort === 8088 ? 'http' : 'https')) as 'http' | 'https');
-  const rawPath = (inst?.api_path || cfg?.api_path || 'api/v2.0.0').trim();
-  const basePath = '/' + rawPath.replace(/^\/+|\/+$/g, '');
-  const verifySsl = Boolean(inst?.verify_ssl ?? cfg?.verify_ssl ?? 0);
-
-  if (pbxType !== 'yeastar_api' || !apiHost || !apiUser || !apiSecret) {
-    return {
-      ok: false,
-      provisioned: 0,
-      skipped: 0,
-      failed: 0,
-      errors: ['Yeastar REST API host, username, or secret is not configured.'],
-      message: 'Yeastar REST API credentials must be configured to bulk-provision extension secrets.'
-    };
-  }
-
-  const allExts = systemDb.prepare('SELECT extension, sip_password FROM extensions WHERE COALESCE(pbx_id, \'default\') = ? ORDER BY extension ASC').all(pbxId) as { extension: string; sip_password: string }[];
-  const missingExts: string[] = [];
-  let skipped = 0;
-
-  for (const row of allExts) {
-    const plain = decryptSecret(row.sip_password || '').trim();
-    if (!isUsableSipSecret(plain)) {
-      missingExts.push(row.extension);
-    } else {
-      skipped++;
-    }
-  }
-
-  if (missingExts.length === 0) {
-    return {
-      ok: true,
-      provisioned: 0,
-      skipped,
-      failed: 0,
-      errors: [],
-      message: `All ${skipped} extension(s) already have encrypted SIP secrets stored.`
-    };
-  }
-
-  // Single login to Yeastar API
-  let pw = apiSecret;
-  if (!/^[a-f0-9]{32}$/i.test(pw)) {
-    pw = crypto.createHash('md5').update(pw).digest('hex').toLowerCase();
-  } else {
-    pw = pw.toLowerCase();
-  }
-
-  let activeProto = protocol;
-  let loginRes: Record<string, any> | null = null;
-  try {
-    loginRes = await pbxHttpRequest(activeProto, apiHost, apiPort, `${basePath}/login`, 'POST', { username: apiUser, password: pw }, undefined, verifySsl);
-  } catch {
-    activeProto = activeProto === 'https' ? 'http' : 'https';
-    try {
-      loginRes = await pbxHttpRequest(activeProto, apiHost, apiPort, `${basePath}/login`, 'POST', { username: apiUser, password: pw }, undefined, verifySsl);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { ok: false, provisioned: 0, skipped, failed: missingExts.length, errors: [msg], message: `Failed to connect to Yeastar API: ${msg}` };
-    }
-  }
-
-  if (!loginRes || (loginRes.status !== 'Success' && !loginRes.token)) {
-    const errMsg = String(loginRes?.errmsg || loginRes?.error || loginRes?.message || 'Invalid API credentials');
-    return { ok: false, provisioned: 0, skipped, failed: missingExts.length, errors: [errMsg], message: `Yeastar API login failed: ${errMsg}` };
-  }
-
-  const token = loginRes.token;
-  const updStmt = systemDb.prepare('UPDATE extensions SET sip_password = ? WHERE extension = ?');
-  let provisioned = 0;
-  let failed = 0;
-  const errors: string[] = [];
-
-  for (const extNumber of missingExts) {
-    const generatedSecret = generateStrongSipSecret();
-    let updated = false;
-    let lastErr = 'extension/update rejected';
-
-    for (const payload of [
-      { number: extNumber, registerpassword: generatedSecret },
-      { extid: extNumber, registerpassword: generatedSecret },
-    ]) {
-      try {
-        const updRes = await pbxHttpRequest(activeProto, apiHost, apiPort, `${basePath}/extension/update`, 'POST', payload, token, verifySsl);
-        if (updRes && (updRes.status === 'Success' || updRes.errcode === 0)) {
-          updated = true;
-          break;
-        }
-        if (updRes?.errmsg || updRes?.error || updRes?.message) {
-          lastErr = String(updRes.errmsg || updRes.error || updRes.message);
-        }
-      } catch (err: unknown) {
-        lastErr = err instanceof Error ? err.message : String(err);
-      }
-    }
-
-    if (updated) {
-      updStmt.run(encryptSecret(generatedSecret), extNumber);
-      provisioned++;
-    } else {
-      failed++;
-      if (errors.length < 10) errors.push(`Ext ${extNumber}: ${lastErr}`);
-    }
-  }
-
-  // Single system/apply at end of batch
-  if (provisioned > 0) {
-    try {
-      await pbxHttpRequest(activeProto, apiHost, apiPort, `${basePath}/system/apply`, 'POST', {}, token, verifySsl);
-    } catch {
-      // non-fatal
-    }
-    broadcastDeviceLog('PBX', 'SUCCESS', `[Bulk Auto-Secret] Provisioned & encrypted ${provisioned} extension SIP secret(s) on Yeastar PBX (${skipped} already stored, ${failed} failed).`, {
-      deviceIdentifier: apiHost,
-      metadata: { pbxId, provisioned, skipped, failed }
-    });
-    logActivity('PBX_BULK_SECRETS', `Provisioned & encrypted ${provisioned} extension SIP secret(s) on [${pbxId}] (${skipped} skipped, ${failed} failed).`, '127.0.0.1');
-  }
-
-  return {
-    ok: failed === 0 || provisioned > 0,
-    provisioned,
-    skipped,
-    failed,
-    errors,
-    message: `Provisioned & encrypted ${provisioned} extension secret(s) on Yeastar PBX (${skipped} already had secrets${failed > 0 ? `, ${failed} failed` : ''}).`
-  };
-}

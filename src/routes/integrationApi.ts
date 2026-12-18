@@ -6,7 +6,7 @@ import vaultDb from '../database/vaultDb';
 import { syncExtensionsFromAsterisk, AmiConfig } from '../services/pbxSyncService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
 import { sendEmail, SmtpConfig } from '../services/emailService';
-import { encryptSecret, decryptSecret } from '../services/credentialCrypto';
+import { encryptSecret, decryptSecret, isUsableSipSecret, isWebSha256Hash } from '../services/credentialCrypto';
 import { assignUserLicense, authorizeExtensionLicense, getLicenseForExtension } from '../services/licenseService';
 import {
   activePinExpirySql,
@@ -207,7 +207,14 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
     extRecord = systemDb.prepare('SELECT * FROM extensions WHERE extension = ?').get(cleanExt) as any;
 
     if (!extRecord && (autoCreate || displayName || sipPassword)) {
-      const generatedPwd = sipPassword || crypto.randomBytes(8).toString('hex');
+      const existingSecret = String(sipPassword || '').trim();
+      if (!isUsableSipSecret(existingSecret)) {
+        return res.status(400).json({
+          ok: false,
+          code: 'SIP_SECRET_REQUIRED',
+          error: 'Extension not found in CKM Handler. CKM Handler does not create extensions or generate SIP secrets; sync the extension from the PBX API or supply the existing PBX SIP password.'
+        });
+      }
       const name = displayName || `Extension ${cleanExt}`;
       const targetPbx = pbxId || 'default';
       const cleanEmail = email ? String(email).trim().toLowerCase() : '';
@@ -215,12 +222,12 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
       systemDb.prepare(`
         INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, pbx_id)
         VALUES (?, ?, ?, ?, ?, ?)
-      `).run(cleanExt, cleanExt, encryptSecret(generatedPwd), name, cleanEmail, targetPbx);
+      `).run(cleanExt, cleanExt, encryptSecret(existingSecret), name, cleanEmail, targetPbx);
 
       extRecord = {
         extension: cleanExt,
         sip_username: cleanExt,
-        sip_password: generatedPwd,
+        sip_password: existingSecret,
         display_name: name,
         email: cleanEmail,
         pbx_id: targetPbx,
@@ -267,6 +274,15 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
     return res.status(403).json({
       ok: false,
       error: `Extension ${extRecord.extension} is currently suspended. Reactivate the extension before resetting its PIN.`
+    });
+  }
+
+  const storedSecret = decryptSecret(extRecord.sip_password || '').trim();
+  if (!isUsableSipSecret(storedSecret)) {
+    return res.status(400).json({
+      ok: false,
+      code: isWebSha256Hash(storedSecret) ? 'SIP_SECRET_INVALID' : 'SIP_SECRET_MISSING',
+      error: `Extension ${extRecord.extension} has no usable SIP secret stored (missing or a 64-character web hash). CKM Handler is read-only against the PBX; sync the real extension data from the PBX API.`
     });
   }
 
@@ -820,18 +836,25 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
   }
 
   if (!extRecord) {
-    const generatedPwd = sipPassword || crypto.randomBytes(8).toString('hex');
+    const existingSecret = String(sipPassword || '').trim();
+    if (!isUsableSipSecret(existingSecret)) {
+      return res.status(400).json({
+        ok: false,
+        code: 'SIP_SECRET_REQUIRED',
+        error: `Extension ${cleanExt} was not found on the PBX or in CKM Handler. CKM Handler does not create extensions or generate SIP secrets; sync the extension from the PBX API or supply the existing PBX SIP password.`
+      });
+    }
     const name = displayName || `Extension ${cleanExt}`;
 
     systemDb.prepare(`
       INSERT INTO extensions (extension, sip_username, sip_password, display_name)
       VALUES (?, ?, ?, ?)
-    `).run(cleanExt, cleanExt, encryptSecret(generatedPwd), name);
+    `).run(cleanExt, cleanExt, encryptSecret(existingSecret), name);
 
     extRecord = {
       extension: cleanExt,
       sip_username: cleanExt,
-      sip_password: generatedPwd,
+      sip_password: existingSecret,
       display_name: name,
       is_active: 1
     };
@@ -844,6 +867,15 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
       SET display_name = ?, sip_password = ?
       WHERE extension = ?
     `).run(extRecord.display_name, extRecord.sip_password, cleanExt);
+  }
+
+  const storedSecret = decryptSecret(extRecord.sip_password || '').trim();
+  if (!isUsableSipSecret(storedSecret)) {
+    return res.status(400).json({
+      ok: false,
+      code: isWebSha256Hash(storedSecret) ? 'SIP_SECRET_INVALID' : 'SIP_SECRET_MISSING',
+      error: `Extension ${cleanExt} has no usable SIP secret stored (missing or a 64-character web hash). CKM Handler is read-only against the PBX; sync the real extension data from the PBX API.`
+    });
   }
 
   // Ensure extension has an active per-user license (auto-issue if missing unless explicitly disabled)
