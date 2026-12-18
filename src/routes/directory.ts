@@ -196,36 +196,9 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
     ORDER BY CAST(e.extension AS INTEGER) ASC, e.extension ASC
   `);
 
+  // 1. Curated contacts first: they are the authoritative data for a number, so
+  //    auto-generated colleague entries can never shadow them in the de-dupe below.
   for (const book of books) {
-    // 1. If enabled on this address book, include colleague extensions assigned to this same book
-    if (book.include_assigned_extensions === 1) {
-      const extRows = getBookExtensionsStmt.all(book.id) as Array<{ extension: string; display_name: string; email: string; mobile: string; customer_name: string }>;
-      for (const e of extRows) {
-        if (authExt !== '__admin__' && e.extension === authExt) continue;
-        const numKey = e.extension.toLowerCase();
-        if (seenNumbers.has(numKey)) continue;
-        seenNumbers.add(numKey);
-
-        const livePresence = presenceMap.get(e.extension) || null;
-        results.push({
-          id: `ab_${book.id}_ext_${e.extension}`,
-          name: e.display_name || e.extension,
-          number: e.extension,
-          extension: e.extension,
-          mobile: e.mobile || '',
-          email: e.email || '',
-          // Real data only: never present the address book's own name as the company.
-          company: e.customer_name || '',
-          department: '',
-          notes: '',
-          addressBookId: book.id,
-          addressBookName: book.name,
-          presence: livePresence ? { status: livePresence.status, note: livePresence.note, updatedAt: livePresence.updatedAt } : null
-        });
-      }
-    }
-
-    // 2. Include all contacts in this address book
     const contactRows = getBookContactsStmt.all(book.id) as AddressBookContactRow[];
     for (const c of contactRows) {
       const primaryNum = (c.number || c.extension || c.mobile || '').trim();
@@ -241,11 +214,41 @@ function getScopedContactsForRequest(req: Request): { authorized: boolean; conta
         extension: c.extension || primaryNum,
         mobile: c.mobile || '',
         email: c.email || '',
-        company: c.company || book.name,
+        company: c.company || '',
         department: c.department || '',
         notes: c.notes || '',
         addressBookId: book.id,
         addressBookName: book.name
+      });
+    }
+  }
+
+  // 2. Colleague extensions assigned to a book with "include assigned extensions"
+  //    enabled fill the remaining gaps only.
+  for (const book of books) {
+    if (book.include_assigned_extensions !== 1) continue;
+    const extRows = getBookExtensionsStmt.all(book.id) as Array<{ extension: string; display_name: string; email: string; mobile: string; customer_name: string }>;
+    for (const e of extRows) {
+      if (authExt !== '__admin__' && e.extension === authExt) continue;
+      const numKey = e.extension.toLowerCase();
+      if (seenNumbers.has(numKey)) continue;
+      seenNumbers.add(numKey);
+
+      const livePresence = presenceMap.get(e.extension) || null;
+      results.push({
+        id: `ab_${book.id}_ext_${e.extension}`,
+        name: e.display_name || e.extension,
+        number: e.extension,
+        extension: e.extension,
+        mobile: e.mobile || '',
+        email: e.email || '',
+        // Real data only: never present the address book's own name as the company.
+        company: e.customer_name || '',
+        department: '',
+        notes: '',
+        addressBookId: book.id,
+        addressBookName: book.name,
+        presence: livePresence ? { status: livePresence.status, note: livePresence.note, updatedAt: livePresence.updatedAt } : null
       });
     }
   }
