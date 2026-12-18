@@ -74,28 +74,19 @@ export function isWebSha256Hash(value: string | null | undefined): boolean {
 }
 
 /**
- * MSuite SIP explicitly rejects any 64-character hex value as a "web portal
- * hash" before attempting SIP registration. The handler must therefore never
- * store such a value as a provisionable SIP secret and must not return it from
- * provisioning; real plaintext SIP secrets must come from the PBX sync API/AMI.
+ * The PBX is the authority for SIP credentials: whatever it reports is stored
+ * and served verbatim. Only an empty value is unusable.
  */
 export function isUsableSipSecret(value: string | null | undefined): boolean {
-  const s = String(value ?? '').trim();
-  if (!s) return false;
-  if (isWebSha256Hash(s)) return false;
-  if (/^<.*>$/.test(s)) return false;
-  return true;
+  return Boolean(String(value ?? '').trim());
 }
 
 /**
- * Also rejects a PBX placeholder that simply echoes the extension number as
- * the password (e.g. masked/portal values) — not a real SIP credential.
+ * Kept for call-site compatibility. The extension number is not filtered out:
+ * the PBX's value is authoritative even if it echoes the extension.
  */
-export function isUsableSipSecretForExtension(value: string | null | undefined, extension: string | null | undefined): boolean {
-  if (!isUsableSipSecret(value)) return false;
-  const ext = String(extension ?? '').trim().toLowerCase();
-  if (!ext) return true;
-  return String(value ?? '').trim().toLowerCase() !== ext;
+export function isUsableSipSecretForExtension(value: string | null | undefined, _extension: string | null | undefined): boolean {
+  return isUsableSipSecret(value);
 }
 
 /**

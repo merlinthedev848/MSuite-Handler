@@ -219,7 +219,7 @@ router.get('/api/v2/extensions/:ext', requireApiScope('read:extensions'), (req: 
   const ctx = (req as ApiKeyRequest).apiKeyContext;
   const wantsEncrypted = String(req.headers['x-ckm-encryption'] || '').trim().toUpperCase() === 'CKM-ENC-V1';
   const plainPass = decryptSecret(String(sip_password || '')).trim();
-  const hasUsableSecret = isUsableSipSecretForExtension(plainPass, String(row.extension));
+  const hasUsableSecret = Boolean(plainPass);
 
   let encryptedCredentials: unknown = undefined;
   if (wantsEncrypted && hasUsableSecret && ctx && (ctx.scopes.includes('*') || ctx.scopes.includes('read:credentials'))) {
@@ -328,8 +328,8 @@ router.post('/api/v2/extensions/:ext/pin', requireApiScope('provision:pins'), (r
   }
 
   const plainPass = decryptSecret(ext.sip_password || '').trim();
-  if (!isUsableSipSecretForExtension(plainPass, cleanExt)) {
-    return res.status(422).json({ ok: false, code: 'SIP_SECRET_INVALID', error: `Extension ${cleanExt} has no valid plaintext SIP secret stored.` });
+  if (!plainPass) {
+    return res.status(422).json({ ok: false, code: 'SIP_SECRET_MISSING', error: `Extension ${cleanExt} has no SIP secret stored.` });
   }
 
   const hours = Math.min(Math.max(1, parseInt(String(req.body?.expiryHours || '72'), 10) || 72), 8760);
