@@ -121,15 +121,13 @@ ALLOWED_ORIGINS=
 TRUST_PROXY=1
 CENTRAL_HANDLER_HOST=
 SMTP_ALLOW_SELF_SIGNED=false
-ALLOW_PLAINTEXT_PIN_RESPONSE=false
-ALLOW_INSECURE_PIN_HTTP=false
 ```
 
 - Fresh installs automatically generate a random initial admin password, write it to `.env`, and print it at the end of installation. Change it after first login from the admin dashboard.
 - For manual deployments, leave `ADMIN_PASS` and `APP_SECRET_KEY` blank to let the app generate unique values and persist them under `DATA_DIR` (`.admin_initial_pass` / `.app_secret_key`).
 - `ALLOWED_ORIGINS` is a comma-separated allowlist for cross-origin browser requests; leave it blank to deny them (same-origin admin UI still works).
 - Set `TRUST_PROXY=1` when running behind a single Nginx/Caddy/Cloudflare hop so client IP rate limits work.
-- Provisioning clients receive an encrypted `CKM-ENC-V1` envelope by default. Only enable plaintext SIP credentials for legacy clients that cannot decrypt.
+- Provisioning responses include the plaintext `sip` object MSuite SIP expects, plus a `CKM-ENC-V1` `encrypted_sip` envelope. Clients that only want the envelope send `X-CKM-Encryption: CKM-ENC-V1` on the provisioning request.
 
 ### Nginx reverse proxy
 

@@ -45,8 +45,6 @@ export const APP_SECRET_KEY = resolveAppSecretKey();
 
 export const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
 export const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
-export const ALLOW_PLAINTEXT_PIN_RESPONSE = process.env.ALLOW_PLAINTEXT_PIN_RESPONSE === 'true';
-export const ALLOW_INSECURE_PIN_HTTP = process.env.ALLOW_INSECURE_PIN_HTTP === 'true';
 
 function parseTrustProxy(value: string | undefined): boolean | number | string {
   const raw = String(value || '').trim();

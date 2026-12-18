@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import systemDb, { logActivity } from '../database/systemDb';
 import { ServerConfigRow, SoftphonePinRow, ExtensionRow, defaultServerConfig } from '../types/models';
-import { APP_SECRET_KEY, APP_VERSION, ALLOW_PLAINTEXT_PIN_RESPONSE, ALLOW_INSECURE_PIN_HTTP } from '../config';
+import { APP_SECRET_KEY, APP_VERSION } from '../config';
 import { decryptSecret, encryptTransportEnvelope } from '../services/credentialCrypto';
 import { authorizeExtensionLicense, recordLicenseActivation } from '../services/licenseService';
 import { hashPinCode, isPinCode, normalizePinCode, pinLogReference } from '../services/pinCrypto';
@@ -267,11 +267,11 @@ const handlePinProvision = (req: Request, res: Response) => {
     branding
   };
 
-  // Plaintext SIP credentials are opt-in only; the encrypted envelope is always present.
-  // Even when enabled, refuse to expose credentials over an unencrypted transport
-  // unless the operator has explicitly acknowledged the risk.
-  const allowPlaintext = ALLOW_PLAINTEXT_PIN_RESPONSE && (req.secure || ALLOW_INSECURE_PIN_HTTP);
-  if (allowPlaintext) {
+  // Original MSuite SIP contract: return the plaintext `sip` object by default.
+  // Clients that can decrypt the CKM-ENC-V1 envelope opt out of plaintext by
+  // sending `X-CKM-Encryption: CKM-ENC-V1` on the request.
+  const strictEncrypted = String(req.headers['x-ckm-encryption'] || '').trim().toUpperCase() === 'CKM-ENC-V1';
+  if (!strictEncrypted) {
     response.sip = sipPayload;
   }
 

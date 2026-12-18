@@ -417,9 +417,13 @@ test('end-to-end: generate and claim multiple PINs sequentially via HTTP /api/v1
     for (let attempt = 0; attempt < 4; attempt++) {
       const expiresAt = new Date(Date.now() + 3600 * 1000).toISOString();
       const pin = replacePinForExtension(ext, expiresAt);
+      const strictEncrypted = attempt === 3;
       const res = await fetch(`${baseUrl}/api/v1/provision`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(strictEncrypted ? { 'X-CKM-Encryption': 'CKM-ENC-V1' } : {})
+        },
         body: JSON.stringify({ code: pin })
       });
       assert.equal(res.status, 200);
@@ -429,6 +433,14 @@ test('end-to-end: generate and claim multiple PINs sequentially via HTTP /api/v1
       const dec = decryptTransportEnvelope(body.encrypted_sip, `${APP_SECRET_KEY}:${pin}`);
       assert.equal(dec.extension, ext);
       assert.equal(dec.password, sipSecret);
+      if (strictEncrypted) {
+        assert.equal(body.sip, undefined, 'clients opting into CKM-ENC-V1 must not receive plaintext sip credentials');
+      } else {
+        assert.equal(body.sip.password, sipSecret, 'MSuite SIP expects the plaintext sip object by default');
+        assert.equal(body.sip.extension, ext);
+        assert.equal(body.sip.username, ext);
+        assert.equal(body.sip.display_name, 'E2E User');
+      }
     }
   } finally {
     await new Promise((resolve) => server.close(resolve));
@@ -491,7 +503,8 @@ test('provisioning endpoints: GET preview never claims a PIN and expiry SQL is t
   assert.equal(provisionSrc.includes("router.get('/sip/provision/:code', handlePinPreview)"), true);
   assert.equal(provisionSrc.includes("router.get('/sip/provision/:code', handlePinProvision)"), false);
   assert.equal(provisionSrc.includes('handlePinPreview'), true);
-  assert.equal(provisionSrc.includes('ALLOW_PLAINTEXT_PIN_RESPONSE'), true);
+  assert.equal(provisionSrc.includes("req.headers['x-ckm-encryption']"), true);
+  assert.equal(provisionSrc.includes('response.sip = sipPayload'), true);
 
   const files = [
     '../src/routes/integrationApi.ts',
