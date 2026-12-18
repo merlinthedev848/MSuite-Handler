@@ -543,7 +543,8 @@ router.get('/api/v1/billing/extensions', apiKeyAuth, (req: Request, res: Respons
   const emailFilter = req.query.email ? String(req.query.email).trim().toLowerCase() : null;
   const pbxFilter = req.query.pbxId ? String(req.query.pbxId).trim() : null;
   const statusFilter = req.query.status ? String(req.query.status).trim().toLowerCase() : null;
-  const limit = Math.min(500, Math.max(1, parseInt(String(req.query.limit || 100), 10)));
+  const limitRaw = parseInt(String(req.query.limit || '100'), 10);
+  const limit = Math.min(500, Math.max(1, Number.isFinite(limitRaw) ? limitRaw : 100));
 
   let query = `
     SELECT e.extension, e.display_name, e.sip_username, e.email, e.is_active, e.pbx_id,
@@ -766,7 +767,7 @@ class MerlinSipBillingClient {
 // Example Usage:
 // ==============================================================================
 /*
-$client = new MerlinSipBillingClient('${serverCfg.api_key || 'YOUR_CKM_LIVE_API_KEY'}');
+$client = new MerlinSipBillingClient('YOUR_CKM_LIVE_API_KEY');
 
 // 1. Reset PIN by extension:
 $result = $client->resetPin('101', 'client@company.com', true);

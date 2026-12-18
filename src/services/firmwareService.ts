@@ -65,7 +65,13 @@ const getAllFirmwaresStmt = systemDb.prepare(`
 // Directory & Path Helpers
 // --------------------------------------------------------------------------
 export function sanitizeFolder(name: string): string {
-  return name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  // Keep it a single path segment: no separators, no leading/trailing dots (so '.'
+  // and '..' can never escape the firmware directory).
+  const cleaned = String(name || '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^\.+/, '')
+    .replace(/\.+$/, '');
+  return cleaned || '_';
 }
 
 export function getModelFirmwareDir(brand: string, model: string): string {
@@ -459,7 +465,8 @@ export function saveUploadedFirmware(
 ): { ok: boolean; filename: string; size: number; sha256: string; path: string } {
   const modelInfo = lookupModelMeta(brand, model);
   const category = modelInfo ? modelInfo.category : 'handset';
-  const targetFilename = modelInfo?.meta.firmwareFilename || originalFilename;
+  // Never trust a client-supplied filename as a path: keep the basename only.
+  const targetFilename = path.basename(modelInfo?.meta.firmwareFilename || originalFilename || 'firmware.bin');
 
   const dir = getModelFirmwareDir(brand, model);
   const destPath = path.join(dir, targetFilename);
@@ -531,27 +538,33 @@ export function deleteFirmwareFile(brand: string, model: string): boolean {
 export function findFirmwareFile(brand: string, filename: string, model?: string): string | null {
   const cleanBrand = sanitizeFolder(brand.toLowerCase());
   const cleanFilename = path.basename(filename);
+  // Defence in depth: never return a path outside the firmware directory.
+  const firmwareRoot = path.resolve(FIRMWARE_DIR);
+  const isInsideFirmwareDir = (candidate: string): boolean => {
+    const resolved = path.resolve(candidate);
+    return resolved.startsWith(firmwareRoot + path.sep);
+  };
 
   // 1. Check direct model directory if model is specified
   if (model) {
     const cleanModel = sanitizeFolder(model.toUpperCase());
     const candidate = path.join(FIRMWARE_DIR, cleanBrand, cleanModel, cleanFilename);
-    if (fs.existsSync(candidate)) return candidate;
+    if (isInsideFirmwareDir(candidate) && fs.existsSync(candidate)) return candidate;
   }
 
   // 2. Search all model subdirectories under brand
   const brandDir = path.join(FIRMWARE_DIR, cleanBrand);
-  if (fs.existsSync(brandDir)) {
+  if (isInsideFirmwareDir(brandDir) && fs.existsSync(brandDir)) {
     const entries = fs.readdirSync(brandDir, { withFileTypes: true });
     for (const ent of entries) {
       if (ent.isDirectory()) {
         const candidate = path.join(brandDir, ent.name, cleanFilename);
-        if (fs.existsSync(candidate)) return candidate;
+        if (isInsideFirmwareDir(candidate) && fs.existsSync(candidate)) return candidate;
       }
     }
     // Also check brand root
     const rootCandidate = path.join(brandDir, cleanFilename);
-    if (fs.existsSync(rootCandidate)) return rootCandidate;
+    if (isInsideFirmwareDir(rootCandidate) && fs.existsSync(rootCandidate)) return rootCandidate;
   }
 
   return null;

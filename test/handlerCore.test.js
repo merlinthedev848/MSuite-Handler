@@ -838,6 +838,16 @@ test('pbxSyncService: extensions deleted by an admin stay ignored until re-added
   assert.deepEqual(filterIgnoredExtensions(exts).map((e) => e.extension), ['104', '500'], 're-adding clears the ignore entry');
 });
 
+test('firmwareService: firmware paths can never escape the firmware directory', () => {
+  const { sanitizeFolder, findFirmwareFile } = require('../dist/services/firmwareService');
+  assert.equal(sanitizeFolder('..'), '_');
+  assert.equal(sanitizeFolder('.'), '_');
+  assert.equal(sanitizeFolder('../..'), '_');
+  assert.equal(sanitizeFolder('yealink'), 'yealink');
+  assert.equal(findFirmwareFile('..', 'system.db'), null, 'path traversal must be rejected');
+  assert.equal(findFirmwareFile('..', '..'), null);
+});
+
 test('config: deployment values come from the environment only (no built-in host, account or license key)', () => {
   const cfg = require('../dist/config');
   assert.equal(cfg.SERVER_DOMAIN, (process.env.SERVER_DOMAIN || '').trim());

@@ -248,7 +248,13 @@ export async function syncLicensesFromAccountsServer(
       path: parsed.pathname + parsed.search,
       method: 'GET',
       timeout: 10000,
-      lookup: (_h, _o, cb) => cb(null, pinned.address, pinned.family),
+      lookup: (_h, opts, cb) => {
+        if (opts && (opts as { all?: boolean }).all) {
+          (cb as unknown as (err: Error | null, addresses: Array<{ address: string; family: number }>) => void)(null, [{ address: pinned.address, family: pinned.family }]);
+        } else {
+          cb(null, pinned.address, pinned.family);
+        }
+      },
       headers: {
         'Accept': 'application/json',
         ...(apiKey ? { 'Authorization': `Bearer ${apiKey}`, 'X-API-Key': apiKey } : {})

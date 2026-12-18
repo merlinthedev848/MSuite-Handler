@@ -940,6 +940,7 @@ export async function syncExtensionsFromYeastarApi(
       .map(ext => ext.extension)
   );
   const syncTx = systemDb.transaction((exts: SyncedExtension[]) => {
+    const getCurrentStmt = systemDb.prepare('SELECT sip_password FROM extensions WHERE extension = ?');
     const stmt = systemDb.prepare(`
       INSERT INTO extensions (
         extension, sip_username, sip_password, display_name, email, pbx_id,
@@ -971,9 +972,19 @@ export async function syncExtensionsFromYeastarApi(
       // shadow a valid secret already stored locally or recovered from backup.
       const recoveredPlain = hasValidIncoming ? incomingPlain : (existingPlain || backupPlain);
 
-      const finalStoredSecret = isUsableSipSecretForExtension(recoveredPlain, ext.extension)
+      let finalStoredSecret = isUsableSipSecretForExtension(recoveredPlain, ext.extension)
         ? encryptSecret(recoveredPlain)
         : '';
+
+      // Never wipe a secret that is valid right now (for example one written by a
+      // concurrent sync after this sync took its snapshot): decide from the current row.
+      if (!finalStoredSecret) {
+        const currentRow = getCurrentStmt.get(ext.extension) as { sip_password?: string } | undefined;
+        const currentStored = String(currentRow?.sip_password || '');
+        if (currentStored && isUsableSipSecretForExtension(decryptSecret(currentStored), ext.extension)) {
+          finalStoredSecret = currentStored;
+        }
+      }
 
       if (!hasValidIncoming && !existingPlain && backupPlain && isUsableSipSecretForExtension(backupPlain, ext.extension)) {
         recoveredBackupCount++;
@@ -1161,9 +1172,17 @@ export async function syncExtensionsFromAsterisk(
           const finalPlain = isUsableSipSecretForExtension(incomingPlain, ext.extension)
             ? incomingPlain
             : (isUsableSipSecretForExtension(existingPlain, ext.extension) ? existingPlain : backupPlain);
-          const finalStoredSecret = isUsableSipSecretForExtension(finalPlain, ext.extension)
+          let finalStoredSecret = isUsableSipSecretForExtension(finalPlain, ext.extension)
             ? encryptSecret(finalPlain)
             : '';
+          // Never wipe a secret that is valid right now (e.g. written by a concurrent sync).
+          if (!finalStoredSecret) {
+            const currentRow = getExistingStmt.get(ext.extension) as { sip_password?: string } | undefined;
+            const currentStored = String(currentRow?.sip_password || '');
+            if (currentStored && isUsableSipSecretForExtension(decryptSecret(currentStored), ext.extension)) {
+              finalStoredSecret = currentStored;
+            }
+          }
           if (!isUsableSipSecretForExtension(incomingPlain, ext.extension) && !isUsableSipSecretForExtension(existingPlain, ext.extension) && backupPlain && finalStoredSecret !== '') {
             recoveredBackupCount++;
           }

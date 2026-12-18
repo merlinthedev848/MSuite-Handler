@@ -23,7 +23,7 @@ export const AdminConfigInputSchema: SchemaValidator<{
   apiPath: string;
   apiUser?: string | null;
   apiSecret?: string | null;
-  verifySsl: number;
+  verifySsl?: number;
   smtpHost?: string | null;
   smtpPort?: number;
   smtpSecure?: number;
@@ -55,7 +55,9 @@ export const AdminConfigInputSchema: SchemaValidator<{
     const apiPath = String(b.apiPath || 'api/v2.0.0').trim();
     const apiUser = b.apiUser !== undefined && b.apiUser !== null ? String(b.apiUser).trim() : null;
     const apiSecret = b.apiSecret !== undefined && b.apiSecret !== null ? String(b.apiSecret) : null;
-    const verifySsl = b.verifySsl === 1 || b.verifySsl === true || String(b.verifySsl) === '1' ? 1 : 0;
+    const verifySsl = b.verifySsl === undefined || b.verifySsl === null
+      ? undefined
+      : (b.verifySsl === 1 || b.verifySsl === true || String(b.verifySsl) === '1' ? 1 : 0);
     const smtpHost = b.smtpHost !== undefined && b.smtpHost !== null ? String(b.smtpHost).trim() : undefined;
     const smtpPort = b.smtpPort ? Math.max(1, Math.min(65535, parseInt(String(b.smtpPort), 10) || 587)) : 587;
     const smtpSecure = b.smtpSecure === 1 || b.smtpSecure === true || String(b.smtpSecure) === '1' ? 1 : 0;

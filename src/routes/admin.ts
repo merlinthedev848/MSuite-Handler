@@ -830,7 +830,7 @@ router.put('/api/admin/pbx-instances/:id', adminAuth, requirePermission('manage_
   const transport = String(sip_transport || existing.sip_transport).toUpperCase();
   const type = String(pbx_type || existing.pbx_type);
 
-  if (is_default === 1 && !existing.is_default) {
+  if ((is_default === 1 || is_default === true || String(is_default) === '1') && !existing.is_default) {
     systemDb.prepare('UPDATE pbx_instances SET is_default = 0').run();
   }
 
@@ -864,7 +864,7 @@ router.put('/api/admin/pbx-instances/:id', adminAuth, requirePermission('manage_
   );
 
   // If this is default, keep server_config in sync
-  if (existing.is_default || is_default === 1 || id === 'default') {
+  if (existing.is_default || is_default === 1 || is_default === true || String(is_default) === '1' || id === 'default') {
     systemDb.prepare(`
       UPDATE server_config SET
         pbx_server = ?, pbx_port = ?, pbx_transport = ?, pbx_type = ?,
@@ -1984,10 +1984,21 @@ router.delete('/api/admin/handsets/:mac', adminAuth, requirePermission('manage_h
 // 5. PBX Server & Global Config
 router.get('/api/admin/config', adminAuth, (req: Request, res: Response) => {
   const raw = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
+  const adminUser = (req as AdminRequest).adminUser;
+  // Secrets and keys are only returned to administrators who can manage them.
+  const canSeeKeys = Boolean(adminUser && (
+    adminUser.role === 'superadmin' ||
+    adminUser.permissions.includes('*') ||
+    adminUser.permissions.includes('manage_settings') ||
+    adminUser.permissions.includes('manage_pbx')
+  ));
   const config = raw ? {
     ...raw,
     has_api_secret: Boolean(raw.api_secret && String(raw.api_secret).trim()),
     has_smtp_pass: Boolean(raw.smtp_pass && String(raw.smtp_pass).trim()),
+    has_api_key: Boolean(raw.api_key),
+    api_key: canSeeKeys ? raw.api_key : '',
+    license_key: canSeeKeys ? raw.license_key : '',
     api_secret: '',
     smtp_pass: ''
   } : raw;
@@ -2019,7 +2030,7 @@ router.post('/api/admin/config', adminAuth, requirePermission('manage_pbx'), (re
   const cleanApiProto = String(apiProtocol || 'https').toLowerCase();
   const cleanApiPath = String(apiPath || 'api/v2.0.0').trim();
   const cleanApiUser = String(apiUser || existing?.api_user || '').trim();
-  const cleanVerifySsl = verifySsl ? 1 : 0;
+  const cleanVerifySsl = verifySsl !== undefined ? verifySsl : (existing?.verify_ssl ?? 0);
 
   systemDb.transaction(() => {
     systemDb.prepare(`

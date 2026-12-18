@@ -144,7 +144,13 @@ async function sendSingleDelivery(
         path: parsed.pathname + parsed.search,
         method: 'POST',
         timeout: 6000,
-        lookup: (_hostname, _opts, cb) => cb(null, pinned.address, pinned.family),
+        lookup: (_hostname, opts, cb) => {
+          if (opts && (opts as { all?: boolean }).all) {
+            (cb as unknown as (err: Error | null, addresses: Array<{ address: string; family: number }>) => void)(null, [{ address: pinned.address, family: pinned.family }]);
+          } else {
+            cb(null, pinned.address, pinned.family);
+          }
+        },
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(rawBody),
