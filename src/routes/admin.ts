@@ -7,7 +7,7 @@ import path from 'path';
 import net from 'net';
 import dgram from 'dgram';
 import multer from 'multer';
-import systemDb, { hashPassword, verifyPassword, logActivity } from '../database/systemDb';
+import systemDb, { hashPassword, verifyPassword, logActivity, ignoreExtension, clearIgnoredExtension } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
 import { ADMIN_USER, ADMIN_PASS, UPLOADS_DIR, PORT, SERVER_DOMAIN, DEFAULT_PBX_SERVER, DEFAULT_PBX_TRANSPORT, APP_VERSION } from '../config';
 import { generateRouterConfig, RouterConfigParams } from '../templates/routerTemplates';
@@ -1287,6 +1287,7 @@ router.post('/api/admin/extensions', adminAuth, requirePermission('manage_extens
     INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, pbx_id)
     VALUES (?, ?, ?, ?, ?, ?)
   `).run(cleanExt, cleanUser, encryptSecret(cleanPass), cleanName, cleanEmail, targetPbxId);
+  clearIgnoredExtension(cleanExt);
 
   let assignedLicense = null;
   if (issueLicense === true || issueLicense === 1 || String(issueLicense) === 'true') {
@@ -1392,14 +1393,16 @@ router.delete('/api/admin/extensions/:ext', adminAuth, requirePermission('manage
   if (removed.changes === 0) {
     return res.status(404).json({ ok: false, error: `Extension ${ext} was not found.` });
   }
+  // Remember the deletion so the next PBX sync does not recreate it.
+  ignoreExtension(ext, 'Deleted by administrator');
   try { systemDb.prepare('DELETE FROM softphone_pins WHERE extension = ?').run(ext); } catch {}
   try { systemDb.prepare('DELETE FROM address_book_extensions WHERE extension = ?').run(ext); } catch {}
   try { vaultDb.prepare('DELETE FROM contacts WHERE extension = ?').run(ext); } catch {}
-  broadcastDeviceLog('SOFTPHONE', 'WARN', `[Extension Removed] Extension ${ext} deleted from directory`, {
+  broadcastDeviceLog('SOFTPHONE', 'WARN', `[Extension Removed] Extension ${ext} deleted from directory (ignored by future PBX syncs)`, {
     deviceIdentifier: `Ext ${ext}`,
     ipAddress: req.ip
   });
-  return res.json({ ok: true, message: `Extension ${ext} removed.` });
+  return res.json({ ok: true, message: `Extension ${ext} removed. It will be ignored by PBX syncs until you add it again.` });
 });
 
 // 3. Generate 8-Digit Softphone PIN (requires active per-user license)
@@ -3303,7 +3306,8 @@ router.post('/api/admin/extensions/import-csv', adminAuth, requirePermission('ma
         updExtStmt.run(encPass, encPass, name, name, email, email, customer, customer, ext);
         updated++;
       } else {
-        insExtStmt.run(ext, ext, encPass, name || `Extension ${ext}`, email, customer);
+        insExtStmt.run(ext, ext, encPass, name || ext, email, customer);
+        clearIgnoredExtension(ext);
         if (req.body?.issueLicense !== false && !getLicenseForExtension(ext)) {
           assignUserLicense({
             extension: ext,

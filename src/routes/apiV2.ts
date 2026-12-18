@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import systemDb from '../database/systemDb';
+import systemDb, { clearIgnoredExtension } from '../database/systemDb';
 import { APP_VERSION, APP_SECRET_KEY } from '../config';
 import { requireApiScope, ApiKeyRequest } from '../services/apiKeyService';
 import { encryptSecret, decryptSecret, encryptTransportEnvelope, isUsableSipSecretForExtension } from '../services/credentialCrypto';
@@ -264,6 +264,7 @@ router.post('/api/v2/extensions', requireApiScope('write:extensions'), (req: Req
     INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, customer_name, pbx_id)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run(cleanExt, cleanUser, encryptSecret(cleanPass), cleanName, cleanEmail, cleanCust, cleanPbx);
+  clearIgnoredExtension(cleanExt);
 
   let issuedLicense = null;
   if (req.body?.issueLicense !== false) {

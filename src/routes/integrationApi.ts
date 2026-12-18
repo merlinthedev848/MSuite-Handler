@@ -1,7 +1,7 @@
 import { ServerConfigRow, ExtensionRow, defaultServerConfig } from '../types/models';
 import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
-import systemDb, { logActivity } from '../database/systemDb';
+import systemDb, { logActivity, clearIgnoredExtension } from '../database/systemDb';
 import vaultDb from '../database/vaultDb';
 import { syncExtensionsFromAsterisk, AmiConfig, resolvePbxEndpoint } from '../services/pbxSyncService';
 import { broadcastDeviceLog } from '../services/telemetryStream';
@@ -201,6 +201,7 @@ router.post('/api/v1/billing/reset-pin', apiKeyAuth, async (req: Request, res: R
         INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, pbx_id)
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(cleanExt, cleanExt, encryptSecret(existingSecret), name, cleanEmail, targetPbx);
+      clearIgnoredExtension(cleanExt);
 
       extRecord = {
         extension: cleanExt,
@@ -828,6 +829,7 @@ router.post('/api/v1/integrations/provision-user', apiKeyAuth, async (req: Reque
       INSERT INTO extensions (extension, sip_username, sip_password, display_name)
       VALUES (?, ?, ?, ?)
     `).run(cleanExt, cleanExt, encryptSecret(existingSecret), name);
+    clearIgnoredExtension(cleanExt);
 
     extRecord = {
       extension: cleanExt,

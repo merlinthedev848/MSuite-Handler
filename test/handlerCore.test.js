@@ -822,6 +822,22 @@ test('pbxSyncService: AMI sync names the target and a hint when the connection i
   assert.match(res.message, /AMI port/);
 });
 
+test('pbxSyncService: extensions deleted by an admin stay ignored until re-added', () => {
+  const { filterIgnoredExtensions } = require('../dist/services/pbxSyncService');
+  const { ignoreExtension, clearIgnoredExtension } = require('../dist/database/systemDb');
+  const exts = [
+    { extension: '104', username: '104', displayName: '104' },
+    { extension: '500', username: '500', displayName: '500' }
+  ];
+  ignoreExtension('104', 'unit test');
+  try {
+    assert.deepEqual(filterIgnoredExtensions(exts).map((e) => e.extension), ['500'], 'a deleted extension must not be recreated by sync');
+  } finally {
+    clearIgnoredExtension('104');
+  }
+  assert.deepEqual(filterIgnoredExtensions(exts).map((e) => e.extension), ['104', '500'], 're-adding clears the ignore entry');
+});
+
 test('config: deployment values come from the environment only (no built-in host, account or license key)', () => {
   const cfg = require('../dist/config');
   assert.equal(cfg.SERVER_DOMAIN, (process.env.SERVER_DOMAIN || '').trim());

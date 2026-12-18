@@ -309,6 +309,23 @@ export function logActivity(eventType: string, details: string, ipAddress: strin
   } catch {}
 }
 
+/** Deleted extensions are ignored by PBX syncs until they are created again. */
+export function ignoreExtension(extension: string, reason: string = ''): void {
+  const ext = String(extension || '').trim();
+  if (!ext) return;
+  try {
+    systemDb.prepare('INSERT OR REPLACE INTO ignored_extensions (extension, reason) VALUES (?, ?)').run(ext, reason);
+  } catch {}
+}
+
+export function clearIgnoredExtension(extension: string): void {
+  const ext = String(extension || '').trim();
+  if (!ext) return;
+  try {
+    systemDb.prepare('DELETE FROM ignored_extensions WHERE extension = ?').run(ext);
+  } catch {}
+}
+
 // Seed default server config if missing (values come from the environment; no built-in host)
 const checkConfig = systemDb.prepare('SELECT * FROM server_config WHERE id = 1').get() as ServerConfigRow | undefined;
 if (!checkConfig) {
@@ -402,6 +419,14 @@ try {
   systemDb.exec(`
     CREATE INDEX IF NOT EXISTS idx_extensions_email ON extensions (email);
     CREATE INDEX IF NOT EXISTS idx_extensions_pbx_id ON extensions (pbx_id);
+
+    -- Extensions an administrator deleted on purpose. PBX syncs skip them so a
+    -- deleted extension does not reappear; creating it again clears the entry.
+    CREATE TABLE IF NOT EXISTS ignored_extensions (
+      extension TEXT PRIMARY KEY,
+      reason TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
 
     CREATE TABLE IF NOT EXISTS shared_address_books (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

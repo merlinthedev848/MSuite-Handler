@@ -1,6 +1,6 @@
 {
   "name": "msuite-handler",
-  "version": "2.7.7",
+  "version": "2.7.8",
   "description": "MSuite Handler: Unified Communications, Provisioning Gateway, and GDPR Data Vault",
   "main": "dist/server.js",
   "bin": {

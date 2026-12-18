@@ -27,8 +27,7 @@ export interface PbxSyncConfig {
 // Backwards-compatible alias for existing callers
 export type AmiConfig = PbxSyncConfig;
 
-export interface SyncedExtension {
-  extension: string;
+export interface SyncedExtension {  extension: string;
   displayName: string;
   username: string;
   password?: string;
@@ -174,6 +173,18 @@ export function resolvePbxSyncPort(
     if (port && !belongsToOtherEngine(port)) return port;
   }
   return ami ? DEFAULT_AMI_PORT : DEFAULT_REST_API_PORT;
+}
+
+/** Extensions an administrator deleted on purpose; PBX syncs must not recreate them. */
+export function filterIgnoredExtensions(exts: SyncedExtension[]): SyncedExtension[] {
+  try {
+    const rows = systemDb.prepare('SELECT extension FROM ignored_extensions').all() as { extension: string }[];
+    if (rows.length === 0) return exts;
+    const ignored = new Set(rows.map(r => String(r.extension).trim()));
+    return exts.filter(ext => !ignored.has(ext.extension));
+  } catch {
+    return exts;
+  }
 }
 
 /**
@@ -747,7 +758,7 @@ export async function syncExtensionsFromYeastarApi(
   // Those already have a SIP password and must never be rotated.
   const pbxHasSecret = new Set<string>();
 
-  const extensions: SyncedExtension[] = [];
+  let extensions: SyncedExtension[] = [];
   for (const item of extlist) {
     const extNumber = String(item.number || item.extnumber || item.extid || item.extension || '').trim();
     if (!extNumber || !/^\d{2,10}$/.test(extNumber)) continue;
@@ -875,6 +886,9 @@ export async function syncExtensionsFromYeastarApi(
       hasVoicemail: hasVm
     });
   }
+
+  // Extensions deleted by an administrator stay deleted until they are re-added.
+  extensions = filterIgnoredExtensions(extensions);
 
   if (extensions.length === 0) {
     return { success: true, count: 0, message: 'Connected to Yeastar PBX, but 0 valid extension numbers could be parsed.' };
@@ -1101,9 +1115,11 @@ export async function syncExtensionsFromAsterisk(
     };
 
     // Store whatever the PBX returned (secrets are encrypted at rest with AES-256-GCM)
-    const complete = (found: SyncedExtension[]) => {
+    const complete = (foundAll: SyncedExtension[]) => {
       if (completed) return;
       completed = true;
+      // Extensions deleted by an administrator stay deleted until they are re-added.
+      const found = filterIgnoredExtensions(foundAll);
       cleanup();
 
       if (found.length === 0) {
