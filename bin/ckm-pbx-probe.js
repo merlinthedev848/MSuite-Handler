@@ -270,7 +270,7 @@ function amiProbe({ host, port, username, secret, ext }) {
         loggedIn = true;
         buffer = '';
         sendActions();
-        setTimeout(() => finish({ ok: true }), 6000);
+        setTimeout(() => finish({ ok: true, findings }), 6000);
         return;
       }
       if (sent) {
@@ -281,6 +281,7 @@ function amiProbe({ host, port, username, secret, ext }) {
     socket.connect(port, host);
   }).then((summary) => {
     console.log(`AMI probe ${host}:${port} as "${username}" -> ${summary.ok ? 'login accepted' : `FAILED: ${summary.error}`}`);
+    const findings = summary.findings || [];
     if (findings.length === 0) {
       console.log('  no Secret/password/config values were returned by the read actions.');
     } else {
