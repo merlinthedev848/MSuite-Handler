@@ -77,8 +77,7 @@ export function isWebSha256Hash(value: string | null | undefined): boolean {
  * MSuite SIP explicitly rejects any 64-character hex value as a "web portal
  * hash" before attempting SIP registration. The handler must therefore never
  * store such a value as a provisionable SIP secret and must not return it from
- * provisioning; real SIP secrets come from the PBX or are rotated to a
- * non-hex value on the PBX first.
+ * provisioning; real plaintext SIP secrets must come from the PBX sync API/AMI.
  */
 export function isUsableSipSecret(value: string | null | undefined): boolean {
   const s = String(value ?? '').trim();

@@ -1067,11 +1067,9 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
       continue;
     }
 
-    const ampPasswordMatch = trimmed.match(/^\/AMPUSER\/(\d{2,8})\/password\s*:\s*(.+)/i);
-    if (ampPasswordMatch) {
-      addOrUpdateExt(ampPasswordMatch[1], undefined, undefined, ampPasswordMatch[2].trim());
-      continue;
-    }
+    // NOTE: /AMPUSER/<ext>/password is NOT the SIP registration secret (it is
+    // the portal/voicemail password and is commonly the extension number).
+    // Only /AMPUSER/<ext>/secret is the FreePBX SIP credential.
 
     // 2. FreePBX / Asterisk AstDB: /AMPUSER/709/email : user@example.com
     const ampEmailMatch = trimmed.match(/^\/AMPUSER\/(\d{2,8})\/email\s*:\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
@@ -1103,7 +1101,7 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
     } else if (trimmed.startsWith('Email:') || trimmed.startsWith('UserEmail:')) {
       const parts = trimmed.split(':');
       currentEmail = parts.slice(1).join(':').trim() || '';
-    } else if (trimmed.startsWith('Secret:') || trimmed.startsWith('MD5Secret:')) {
+    } else if (trimmed.startsWith('Secret:')) {
       const parts = trimmed.split(':');
       currentSecret = parts.slice(1).join(':').trim() || '';
     } else if (trimmed.startsWith('Exten:')) {

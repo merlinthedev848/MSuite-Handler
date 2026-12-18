@@ -1613,7 +1613,7 @@
         </td>
         <td>
           ${ext.has_web_hash ? `
-            <span class="badge badge-danger" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Invalid 64-char web hash rejected by MSuite SIP. Click to set real SIP password or use PIN to rotate.">⚠️ Web Hash</span>
+            <span class="badge badge-danger" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="Invalid 64-char web hash rejected by MSuite SIP. Click to set real SIP password.">⚠️ Web Hash</span>
           ` : (ext.password_missing || !ext.sip_password) ? `
             <span class="badge badge-warning" style="font-size:11px; cursor:pointer;" onclick="window.editExtensionPassword('${jsAttr(ext.extension)}')" title="No SIP registration password stored. Click to set.">⚠️ No Secret</span>
           ` : `
