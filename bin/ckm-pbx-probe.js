@@ -239,7 +239,8 @@ function amiProbe({ host, port, username, secret, ext }) {
         'Action: Command\r\nCommand: database show AMPUSER\r\n\r\n',
         'Action: GetConfig\r\nFilename: sip_additional.conf\r\n\r\n',
         'Action: GetConfig\r\nFilename: sip.conf\r\n\r\n',
-        'Action: GetConfig\r\nFilename: pjsip.auth.conf\r\n\r\n'
+        'Action: GetConfig\r\nFilename: pjsip.auth.conf\r\n\r\n',
+        'Action: GetConfig\r\nFilename: pjsip.conf\r\n\r\n'
       ];
       if (ext) {
         actions.push(

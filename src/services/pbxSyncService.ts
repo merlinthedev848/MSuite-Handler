@@ -1137,6 +1137,7 @@ export async function syncExtensionsFromAsterisk(
       }
       // Whole-config pull: covers PJSIP auths and FreePBX chan_sip regardless of naming
       socket.write(`Action: GetConfig\r\nFilename: pjsip.auth.conf\r\n\r\n`);
+      socket.write(`Action: GetConfig\r\nFilename: pjsip.conf\r\n\r\n`);
       socket.write(`Action: GetConfig\r\nFilename: sip_additional.conf\r\n\r\n`);
       socket.write(`Action: GetConfig\r\nFilename: sip.conf\r\n\r\n`);
 
