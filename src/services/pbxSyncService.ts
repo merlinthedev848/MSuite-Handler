@@ -769,7 +769,7 @@ export async function syncExtensionsFromYeastarApi(
       if (normalized) disallowedSecretValues.add(normalized);
     }
 
-    const displayName = String(item.username || item.displayname || item.name || item.callerid || `Extension ${extNumber}`).trim();
+    const displayName = String(item.displayname || item.display_name || item.fullname || item.full_name || item.username || item.name || item.callerid || extNumber).trim();
 
     // 1. K2 registerpassword is the SIP registration credential. Prefer that
     //    exact field, then fall back to other plaintext secret-shaped fields.
@@ -934,7 +934,10 @@ export async function syncExtensionsFromYeastarApi(
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(extension) DO UPDATE SET
         sip_username = excluded.sip_username,
-        display_name = excluded.display_name,
+        display_name = CASE
+          WHEN excluded.display_name = '' OR excluded.display_name = excluded.extension OR excluded.display_name = ('Extension ' || excluded.extension)
+          THEN extensions.display_name
+          ELSE excluded.display_name END,
         email = CASE WHEN excluded.email != '' THEN excluded.email ELSE extensions.email END,
         sip_password = excluded.sip_password,
         pbx_id = excluded.pbx_id,
@@ -1121,7 +1124,10 @@ export async function syncExtensionsFromAsterisk(
           INSERT INTO extensions (extension, sip_username, sip_password, display_name, email, pbx_id)
           VALUES (?, ?, ?, ?, ?, ?)
           ON CONFLICT(extension) DO UPDATE SET
-            display_name = excluded.display_name,
+            display_name = CASE
+              WHEN excluded.display_name = '' OR excluded.display_name = excluded.extension OR excluded.display_name = ('Extension ' || excluded.extension)
+              THEN extensions.display_name
+              ELSE excluded.display_name END,
             email = CASE WHEN excluded.email != '' THEN excluded.email ELSE extensions.email END,
             sip_password = excluded.sip_password,
             pbx_id = excluded.pbx_id
@@ -1365,19 +1371,23 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
     const cleanExt = cleanExtDigits(ext);
     if (!cleanExt) return;
     const cleanPassword = isUsableSipSecretForExtension(password, cleanExt) ? String(password).trim() : '';
+    // Never invent a name: placeholders ("Extension 500" or the bare number) are
+    // replaced as soon as the PBX provides a real one.
+    const isPlaceholderName = (value: string | undefined): boolean =>
+      !value || value === cleanExt || value === `Extension ${cleanExt}`;
 
     let existing = extMap.get(cleanExt);
     if (!existing) {
       existing = {
         extension: cleanExt,
         username: cleanExt,
-        displayName: name || `Extension ${cleanExt}`,
+        displayName: name || cleanExt,
         password: cleanPassword,
         email: email || ''
       };
       extMap.set(cleanExt, existing);
     } else {
-      if (name && name !== `Extension ${cleanExt}` && (!existing.displayName || existing.displayName.startsWith('Extension '))) {
+      if (name && isPlaceholderName(existing.displayName)) {
         existing.displayName = name;
       }
       if (email && !existing.email) {
@@ -1448,7 +1458,11 @@ function parseAmiOutput(raw: string): SyncedExtension[] {
       continue;
     }
     if (/^(?:Callerid|Description)\s*:/i.test(trimmed)) {
-      currentName = trimmed.slice(trimmed.indexOf(':') + 1).trim().replace(/["<>]/g, '');
+      const raw = trimmed.slice(trimmed.indexOf(':') + 1).trim();
+      // '"Chris Kendall" <500>' means the name is Chris Kendall, not 'Chris Kendall 500'.
+      const quoted = raw.match(/^"([^"]+)"/);
+      const candidate = (quoted ? quoted[1] : raw.replace(/<[^>]*>/g, '').replace(/["]/g, '')).trim();
+      if (candidate && !/^\d{2,10}$/.test(candidate)) currentName = candidate;
       continue;
     }
     if (/^(?:Email|UserEmail)\s*:/i.test(trimmed)) {

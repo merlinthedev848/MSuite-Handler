@@ -450,6 +450,13 @@ try {
   systemDb.prepare("UPDATE pbx_instances SET sip_port = 5060 WHERE sip_port = 5080").run();
 } catch {}
 
+// Generated placeholder names ("Extension 500") are not real user names and used to
+// leak into the global address book. Reduce them to the extension number; a real
+// name from the PBX will replace it on the next sync.
+try {
+  systemDb.prepare("UPDATE extensions SET display_name = extension WHERE display_name = '' OR display_name = ('Extension ' || extension)").run();
+} catch {}
+
 // No PBX core is created automatically: an empty list means the Global Settings
 // (server_config) values are used until an administrator connects a core.
 // Older releases seeded an untouched "default" core; remove that fake default.
