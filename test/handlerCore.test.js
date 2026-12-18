@@ -688,7 +688,7 @@ async function startFakeAmiServer(username, secret) {
         }
         if (!listed && /^Action: (ExtensionStateList|SIPpeers|PJSIPShowEndpoints)/m.test(action)) {
           listed = true;
-          socket.write('Event: EndpointDetail\r\nDescription: Test User\r\nObjectName: 101\r\n\r\n');
+          socket.write('Event: EndpointDetail\r\nDescription: Test User\r\nObjectName: 101\r\nAuths: 101-auth\r\n\r\n');
           socket.write('Event: EndpointDetailComplete\r\nEventList: Complete\r\n\r\n');
         }
       }
@@ -728,6 +728,7 @@ test('pbxSyncService: AMI sync logs in over the Asterisk Manager Interface and i
 
     assert.ok(server.actions.some((action) => /^Action: Login\r\nUsername: admin/m.test(action)), 'a Login action must be sent');
     assert.ok(server.actions.some((action) => /^Action: SIPshowpeer/m.test(action)), 'a per-peer secret query must be sent when the listing has no secret');
+    assert.ok(server.actions.some((action) => /Command: pjsip show auth 101-auth/.test(action)), 'the real PJSIP auth object name from the listing must be queried');
   } finally {
     systemDb.prepare('DELETE FROM extensions WHERE extension = ?').run('101');
     await server.stop();

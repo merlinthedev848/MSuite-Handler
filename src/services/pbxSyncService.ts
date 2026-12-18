@@ -135,7 +135,7 @@ function recoverSecretsFromLocalBackups(extensionList: string[]): Map<string, st
   }
   return recovered;
 }
-const AMI_TIMEOUT_MS = 10000;
+const AMI_TIMEOUT_MS = 20000;
 // Ports served by the Yeastar REST API / web stack. They never speak AMI, so an
 // AMI engine pointed at one of them connects and then times out waiting for a banner.
 const REST_API_PORTS = new Set([443, 8088, 8260]);
@@ -1218,7 +1218,8 @@ export async function syncExtensionsFromAsterisk(
     // ask it for every extension (same standard for all) before storing.
     const finishList = () => {
       if (completed || phase !== 'list') return;
-      listedExtensions = parseAmiOutput(buffer);
+      const listingRaw = buffer;
+      listedExtensions = parseAmiOutput(listingRaw);
       buffer = '';
       const missing = listedExtensions.filter(ext => !ext.password);
       if (missing.length === 0) {
@@ -1226,11 +1227,18 @@ export async function syncExtensionsFromAsterisk(
         return;
       }
 
+      // PJSIP auth objects are usually named <ext>-auth (from 'Auths:'/'InAuth:'),
+      // so query the real object name instead of only the bare extension.
+      const authNames = parseAuthObjectNames(listingRaw);
+
       phase = 'secrets';
       for (const ext of missing) {
-        // chan_sip structured peer + CLI, and PJSIP auth objects
+        const authName = authNames.get(ext.extension);
+        // chan_sip structured peer + CLI
         socket.write(`Action: SIPshowpeer\r\nPeer: ${ext.extension}\r\n\r\n`);
         socket.write(`Action: Command\r\nCommand: sip show peer ${ext.extension}\r\n\r\n`);
+        // PJSIP auth object (real name first, bare extension as fallback)
+        if (authName) socket.write(`Action: Command\r\nCommand: pjsip show auth ${authName}\r\n\r\n`);
         socket.write(`Action: Command\r\nCommand: pjsip show auth ${ext.extension}\r\n\r\n`);
       }
       // Whole-config pull: covers PJSIP auths and FreePBX chan_sip regardless of naming
@@ -1338,6 +1346,33 @@ export async function syncExtensionsFromAsterisk(
 }
 
 /**
+ * Maps extensions to their PJSIP auth object names from endpoint listings:
+ *  - 'ObjectName: 807' + 'Auths: 807-auth'   (PJSIPShowEndpoints events)
+ *  - 'Endpoint: 807/...' + 'InAuth: 807-auth/807'  (pjsip show endpoints CLI)
+ */
+function parseAuthObjectNames(raw: string): Map<string, string> {
+  const map = new Map<string, string>();
+  let current = '';
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    const owner = trimmed.match(/^ObjectName\s*:\s*(\d{2,10})\b/i) || trimmed.match(/^Endpoint\s*:\s*(\d{2,10})\b/i);
+    if (owner) {
+      current = owner[1];
+      continue;
+    }
+
+    const auths = trimmed.match(/^(?:In)?Auths?\s*:\s*([^\s,]+)/i);
+    if (auths && current) {
+      const authName = auths[1].split('/')[0].trim();
+      if (authName) map.set(current, authName);
+    }
+  }
+  return map;
+}
+
+/**
  * Extracts SIP secrets from per-extension and full-config AMI replies:
  *  - SIPshowpeer / "sip show peer": "Peer: 807" or "* Name : 807" followed by "Secret : ..."
  *  - PJSIP auth listings: "Auth: 807/..." followed by "password: ..."
@@ -1373,14 +1408,16 @@ function parsePeerSecrets(raw: string): Map<string, string> {
     }
 
     const owner = trimmed.match(/^\*?\s*(?:Peer|Name|ObjectName)\s*:\s*(\d{2,10})\b/i)
-      || trimmed.match(/^Auth\s*:\s*(\d{2,10})\b/i);
+      || trimmed.match(/^Auth\s*:\s*(\d{2,10})\b/i)
+      || trimmed.match(/^auth_id\s*:\s*(\d{2,10})\b/i)
+      || trimmed.match(/^username\s*:\s*(\d{2,10})\b/i);
     if (owner) {
       current = owner[1];
       continue;
     }
 
     const secret = trimmed.match(/^Secret\s*:\s*(\S+)/i) || trimmed.match(/^password\s*:\s*(\S+)/i);
-    if (secret && current && isUsableSipSecretForExtension(secret[1], current)) {
+    if (secret && current && secret[1] && !/^<.*>$/.test(secret[1])) {
       secrets.set(current, secret[1]);
     }
   }

@@ -277,6 +277,13 @@ function amiProbe({ host, port, username, secret, ext }) {
         buffer = '';
         sendActions();
         setTimeout(() => {
+          // Ask for the auth objects discovered in the endpoint listing (e.g. 807-auth).
+          const authNames = [...new Set([...buffer.matchAll(/^\s*(?:In)?Auths?\s*:\s*([^\s,\/]+)/gim)].map((m) => m[1]))].slice(0, 10);
+          for (const authName of authNames) {
+            socket.write(`Action: Command\r\nCommand: pjsip show auth ${authName}\r\n\r\n`);
+          }
+        }, 2500);
+        setTimeout(() => {
           // Scan the whole accumulated response: TCP chunks can split AMI lines.
           scan(buffer);
           finish({ ok: true, findings, raw: buffer });
