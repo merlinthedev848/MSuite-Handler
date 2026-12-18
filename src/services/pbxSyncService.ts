@@ -893,7 +893,9 @@ export async function syncExtensionsFromYeastarApi(
       const backupPlain = !existingPlain ? (backupRecovery.get(ext.extension) || '') : '';
       const incomingPlain = String(ext.password || '').trim();
       const hasValidIncoming = isUsableSipSecretForExtension(incomingPlain, ext.extension);
-      const recoveredPlain = incomingPlain || existingPlain || backupPlain;
+      // Never let an unusable PBX value (for example Yeastar's 64-hex API value)
+      // shadow a valid secret already stored locally or recovered from backup.
+      const recoveredPlain = hasValidIncoming ? incomingPlain : (existingPlain || backupPlain);
 
       const finalStoredSecret = isUsableSipSecretForExtension(recoveredPlain, ext.extension)
         ? encryptSecret(recoveredPlain)
